@@ -1,75 +1,165 @@
-# Plan : Ameliorations Backoffice Nepting
+# Backoffice Nepting - etat du projet
 
-## 1. Purger les transactions de test
-- Supprimer les 2 transactions `test-uuid-001` et `test-uuid-002` via un endpoint `DELETE /api/admin/purge-test`
-- Executer une fois au deploiement
+Mis a jour le 30/08/2026. Ce fichier remplace le plan d'ameliorations du
+09/07/2026, dont les 9 items sont livres (recapitulatif en fin de document).
 
-## 2. Securite - Authentification dashboard
-- Ajouter un middleware basic auth sur toutes les routes GET (dashboard)
-- Variables `AUTH_USER` et `AUTH_PASSWORD` dans `.env`
-- Les routes POST `/api/transactions` et `/api/sessions` restent protegees par token API
+## Architecture
 
-## 3. Securite - Token API pour ingestion
-- Ajouter variable `API_TOKEN` dans `.env`
-- Middleware qui verifie `Authorization: Bearer <token>` ou `x-api-key` sur les POST
-- Mettre a jour le workflow n8n pour envoyer le header
+Conteneur unique `nepting` (docker-compose), Node 20 + Express 4 + SQLite
+(better-sqlite3, mode WAL). Deux dependances seulement, aucun framework front :
+le dashboard est du HTML/CSS/JS servi en statique, Chart.js est vendorise en
+local (`public/js/vendor/`) plutot que charge depuis un CDN.
 
-## 4. Graphique journalier (Chart.js)
-- Ajouter Chart.js via CDN dans `index.html`
-- Nouveau canvas entre les stats cards et les filtres
-- Bar chart empile : acceptees (vert) / refusees (rouge) par jour
-- Ligne superposee : montant total par jour
-- 30 derniers jours, mis a jour avec le refresh
+Le volume Docker `nepting_data` monte `/app/data` : base, WAL et sauvegardes y
+vivent et survivent a un rebuild de l'image.
 
-## 5. Export CSV
-- Nouvel endpoint `GET /api/export/csv` avec les memes filtres que GET /transactions
-- Bouton "Exporter CSV" dans la barre de filtres
-- Genere un CSV avec les colonnes principales (date, montant, type, statut, carte, terminal, commercant)
+```
+app/
+  server.js              middlewares (auth, rate limit, CSRF d'origine), routage, demarrage
+  routes/api.js          handlers d'ingestion + dashboardRouter
+  services/database.js   acces SQLite, migrations, statements memoises
+  services/backup.js     sauvegarde quotidienne + retention
+  services/logger.js     logs JSON une ligne sur stdout/stderr
+  db/schema.sql          schema (CREATE TABLE IF NOT EXISTS)
+  public/                dashboard, page de login, CSS, JS, Chart.js vendorise
+```
 
-## 6. Notifications visuelles pour refus
-- Systeme de toast notifications en bas a droite
-- Au refresh, comparer le nombre de transactions avec le precedent
-- Si nouvelles transactions refusees : toast rouge "X transaction(s) refusee(s)"
-- Notification sonore optionnelle (beep court)
+## Ordre des middlewares (server.js)
 
-## 7. Dark/Light mode
-- Ajouter un jeu de CSS variables `[data-theme="light"]`
-- Toggle dans le header
-- Preference sauvegardee dans localStorage
+L'ordre compte : tout ce qui est declare apres `app.use(dashboardAuth)` est
+protege par la session. Les deux endpoints d'ingestion sont montes **avant**,
+car ils s'authentifient par cle API et non par session.
 
-## 8. Alertes anomalies
-- Nouvel endpoint `GET /api/alerts` qui calcule :
-  - Taux de refus sur la derniere heure > 50%
-  - Terminal silencieux depuis > 4h (si actif recemment)
-- Bandeau d'alerte en haut du dashboard quand alertes actives
-- Verifie a chaque refresh
+1. `trust proxy` selon `TRUST_PROXY` (Nginx Proxy Manager devant l'appli)
+2. parsers JSON / urlencoded, `x-powered-by` desactive
+3. `POST /api/transactions` et `/api/sessions` : `ingestRateLimit` + `apiKeyAuth`
+4. routes publiques : `/health`, `/login.html`, `POST /login` (rate limite), `/logout`
+5. `dashboardAuth` puis `sameOriginOnly`
+6. statiques proteges + `dashboardRouter` monte sur `/api`
+7. gestionnaire d'erreurs : reponse JSON, jamais une trace Express
 
-## 9. Backup SQLite
-- Script `backup.sh` qui copie la DB dans `/app/data/backups/`
-- Retention 7 jours
-- Cron integre via node-cron (tous les jours a 2h)
-- Ajouter `node-cron` dans package.json
+## Endpoints
 
-## 10. Fichiers modifies
+**Ingestion** (cle API : `Authorization: Bearer` ou `x-api-key`)
 
-**Nouveaux :**
-- `app/services/auth.js` - Middleware auth
-- `app/services/backup.js` - Cron backup
+| Methode | Route | Role |
+|---|---|---|
+| POST | `/api/transactions` | notification IPN |
+| POST | `/api/sessions` | notification ISN |
 
-**Modifies :**
-- `.env` - AUTH_USER, AUTH_PASSWORD, API_TOKEN
-- `app/package.json` - Ajouter node-cron
-- `app/server.js` - Brancher auth middleware, backup cron
-- `app/routes/api.js` - Token check sur POST, export CSV, alerts, purge
-- `app/services/database.js` - getAlerts(), exportCSV(), purgeTest()
-- `app/public/index.html` - Chart canvas, theme toggle, toast container, alert banner
-- `app/public/css/style.css` - Light theme, toast, alert, chart styles
-- `app/public/js/app.js` - Chart, notifications, theme toggle, export, alerts
+**Dashboard** (session signee, cookie HttpOnly)
 
-## 11. Ordre d'implementation
+| Methode | Route | Role |
+|---|---|---|
+| GET | `/api/transactions` | liste filtree + paginee |
+| GET | `/api/transactions/export` | export CSV (plafonne par `EXPORT_MAX_ROWS`) |
+| GET | `/api/transactions/:uuid` | detail |
+| GET | `/api/sessions`, `/api/sessions/:id`, `/api/sessions/:id/transactions` | sessions |
+| GET | `/api/stats` | KPI, sparklines 12 j, anomalies |
+| GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
+| GET | `/api/filters` | valeurs disponibles pour les filtres |
+| GET | `/api/notifications` | journal des notifications recues |
+| POST | `/api/replay/:id` | rejoue une notification vers un serveur enregistre |
+| GET/POST/DELETE | `/api/merchants`, `/api/merchants/:id` | commercants |
+| GET | `/api/merchants/:merchantId/info` | fiche commercant |
+| GET/POST/DELETE | `/api/servers`, `/api/servers/:id` | serveurs de replay |
+| GET | `/api/backups` | liste des sauvegardes (verification) |
 
-1. Purge test data + securite (auth + token)
-2. Backend : alerts, export CSV, backup
-3. Frontend : chart, export button, toasts, theme toggle, alert banner
-4. Rebuild Docker + test
-5. Mise a jour n8n (header API token)
+## Points a connaitre avant de modifier
+
+- **`date_time` est en heure locale du terminal.** Le conteneur doit partager le
+  meme fuseau (`TZ`), sinon les stats "aujourd'hui" et le seuil d'inactivite des
+  TPE se decalent. `neptingToMillis()` interprete dans le fuseau du serveur.
+- **Le mot de passe fait foi en base, pas dans `.env`.** `AUTH_PASS` ne sert
+  qu'a l'amorcage au premier demarrage ; ensuite le hash stocke gagne, et un
+  changement de mot de passe invalide toutes les sessions en cours
+  (`password_changed_at`).
+- **La base est en WAL.** Une copie du seul fichier `.sqlite` est quasi vide :
+  les donnees sont dans le `-wal`. Toute sauvegarde doit passer par l'API
+  `sqlite3_backup` (`db.backupTo()`), jamais par un `cp`.
+- **Les statements sont memoises par texte SQL** (`q()` dans database.js) :
+  construire du SQL dynamique avec des valeurs interpolees ferait exploser le
+  cache, il faut garder les parametres lies.
+- **Tout ce qui vient d'une notification est echappe cote client** (`esc()`) :
+  uuid, numero de serie et identifiant commercant sont des donnees externes.
+
+## Sauvegarde de la base
+
+`services/backup.js`, demarre par `backup.start()` :
+
+- sauvegarde a chaud via `sqlite3_backup`, ecriture sous `.tmp` puis `rename`
+  (un backup interrompu ne laisse jamais de fichier tronque qui passerait pour
+  valide) ;
+- destination `/app/data/backups`, nommage `nepting-AAAAMMJJ-HHMMSS.sqlite` ;
+- declenchement quotidien a `BACKUP_HOUR`, replanifie a chaque execution par
+  `setTimeout` plutot qu'un `setInterval` de 24 h : l'heure reste juste au
+  passage heure d'ete/hiver ;
+- rattrapage au demarrage si aucune sauvegarde du jour (idempotent, une par
+  jour maximum) ;
+- retention `BACKUP_RETENTION_DAYS`, **la plus recente est toujours conservee**
+  meme si tout est perime.
+
+Restauration : arreter le conteneur, remplacer `/app/data/nepting.sqlite` par
+la sauvegarde, supprimer les fichiers `-wal` et `-shm` residuels, redemarrer.
+
+## Variables d'environnement
+
+`.env` n'est pas versionne (`.gitignore`). Liste de reference :
+
+| Variable | Defaut | Role |
+|---|---|---|
+| `PORT`, `NODE_ENV`, `LOG_LEVEL` | 3000, -, info | service et verbosite des logs |
+| `DB_PATH` | `app/data/nepting.sqlite` | emplacement de la base |
+| `TZ` | Europe/Paris | doit correspondre a l'heure locale des TPE |
+| `API_KEY` | - | authentification des POST d'ingestion |
+| `AUTH_USER`, `AUTH_PASS` | - | amorcage du compte dashboard uniquement |
+| `SESSION_SECRET` | - | signature des jetons de session |
+| `SESSION_MAX_AGE_HOURS` | 24 | duree de validite d'une session |
+| `MIN_PASSWORD_LENGTH` | 8 | longueur exigee au changement de mot de passe |
+| `TRUST_PROXY` | - | proxys de confiance, determine l'IP client reelle |
+| `COOKIE_SECURE` | - | force le drapeau Secure si le proxy ne passe pas `X-Forwarded-Proto` |
+| `RATE_LIMIT_MAX` | 120 | notifications par minute et par IP |
+| `LOGIN_RATE_LIMIT_MAX` | 10 | tentatives de connexion par 15 min et par IP |
+| `EXPORT_MAX_ROWS` | 50000 | plafond de lignes d'un export CSV |
+| `LOG_RETENTION_DAYS` | 90 | purge de `notification_log` |
+| `REFUSAL_RATE_THRESHOLD` | 30 | seuil d'alerte taux de refus (%) |
+| `TERMINAL_INACTIVE_HOURS` | 4 | seuil d'alerte terminal silencieux |
+| `BACKUP_HOUR` | 2 | heure locale de la sauvegarde quotidienne |
+| `BACKUP_RETENTION_DAYS` | 7 | retention des sauvegardes |
+
+## Deploiement
+
+```sh
+docker compose build      # sans coupure
+docker compose up -d      # recree le conteneur, quelques secondes d'arret
+docker compose logs -f nepting
+```
+
+Verifications apres deploiement : `docker compose ps` doit afficher `healthy`,
+les logs doivent contenir `Next backup scheduled`, et `GET /api/backups` doit
+repondre 401 sans session / 200 avec.
+
+## Pistes ouvertes (non planifiees)
+
+- Pas de `.env.example` alors que `.gitignore` le prevoit deja (`!.env.example`).
+- Restauration manuelle uniquement, aucun outillage.
+- Aucun test automatise (pas de framework de test dans `package.json`).
+- Les toasts de refus du plan initial n'ont jamais ete faits : l'intention est
+  couverte par la barre d'anomalies et la tuile KPI en alerte.
+
+## Historique : plan du 09/07/2026 (livre)
+
+| # | Item | Livre sous |
+|---|---|---|
+| 1 | Purge des transactions de test | - |
+| 2 | Authentification du dashboard | sessions signees, `login.html`, mot de passe en base |
+| 3 | Cle API pour l'ingestion | `apiKeyAuth` + rate limiting |
+| 4 | Graphique journalier | Chart.js vendorise |
+| 5 | Export CSV | `GET /api/transactions/export` |
+| 6 | Signalement des refus | barre d'anomalies + tuile KPI (pas de toasts) |
+| 7 | Theme clair / sombre | CSS variables + localStorage |
+| 8 | Alertes anomalies | integrees a `GET /api/stats` |
+| 9 | Sauvegarde SQLite | `services/backup.js` (30/08/2026) |
+
+Le projet a depasse ce plan depuis : commercants, serveurs de replay, rejeu de
+notifications, sparklines, purge de retention des logs.
