@@ -22,6 +22,9 @@ app/
   services/logger.js     logs JSON une ligne sur stdout/stderr
   db/schema.sql          schema (CREATE TABLE IF NOT EXISTS)
   public/                dashboard, page de login, CSS, JS, Chart.js vendorise
+scripts/
+  test-restore.sh        verifie qu'une sauvegarde est restaurable
+  restore-check.js       verifications executees dans le conteneur jetable
 ```
 
 ## Ordre des middlewares (server.js)
@@ -102,6 +105,17 @@ car ils s'authentifient par cle API et non par session.
 Restauration : arreter le conteneur, remplacer `/app/data/nepting.sqlite` par
 la sauvegarde, supprimer les fichiers `-wal` et `-shm` residuels, redemarrer.
 
+**Verifier une sauvegarde** : `scripts/test-restore.sh` la remonte dans un
+conteneur jetable (`--rm --network none`, volume monte en lecture seule),
+demarre l'application dessus et compare les volumetries a la production. La
+production n'est jamais modifiee. `BACKUP_FILE=...` cible une sauvegarde
+precise, sinon la plus recente. A rejouer apres toute modification de
+`services/backup.js` ou du schema.
+
+Le hash du mot de passe vit dans `app_settings` : c'est la table dont l'oubli
+rendrait le dashboard inaccessible apres restauration, le script la verifie
+explicitement.
+
 ## Variables d'environnement
 
 `.env` n'est pas versionne (`.gitignore`) ; `.env.example` a la racine sert de
@@ -142,14 +156,13 @@ repondre 401 sans session / 200 avec.
 
 ## Pistes ouvertes (non planifiees)
 
-- **Restauration non outillee.** La procedure ci-dessus est manuelle et n'a
-  jamais ete jouee en conditions reelles : une sauvegarde qu'on n'a pas
-  restauree une fois n'est pas une sauvegarde verifiee. Un script qui remonte
-  le dernier backup dans un conteneur jetable et compte les lignes suffirait.
-- **Aucun test automatise.** Pas de framework de test dans `package.json` ; le
-  service de backup a ete valide par un script jetable, pas par une suite
-  rejouable. Les fonctions pures (`neptingToMillis`, `localDayPrefix`, parsing
+- **Aucun test unitaire.** Pas de framework de test dans `package.json` : seule
+  la restauration est outillee (`scripts/test-restore.sh`), le reste n'a aucune
+  couverture. Les fonctions pures (`neptingToMillis`, `localDayPrefix`, parsing
   des filtres) sont les premieres candidates.
+- **La restauration reelle reste manuelle.** Le script prouve qu'une sauvegarde
+  est restaurable, il ne remet pas la production en etat : c'est volontaire, il
+  ne doit jamais ecrire sur le volume de production.
 - **Pas de rotation ni d'archivage des logs applicatifs.** Les logs partent sur
   stdout et dependent entierement du driver de log Docker ; seul le contenu de
   `notification_log` est purge (`LOG_RETENTION_DAYS`).
