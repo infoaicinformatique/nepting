@@ -104,7 +104,8 @@ la sauvegarde, supprimer les fichiers `-wal` et `-shm` residuels, redemarrer.
 
 ## Variables d'environnement
 
-`.env` n'est pas versionne (`.gitignore`). Liste de reference :
+`.env` n'est pas versionne (`.gitignore`) ; `.env.example` a la racine sert de
+modele et doit rester synchronise avec ce tableau.
 
 | Variable | Defaut | Role |
 |---|---|---|
@@ -141,11 +142,21 @@ repondre 401 sans session / 200 avec.
 
 ## Pistes ouvertes (non planifiees)
 
-- Pas de `.env.example` alors que `.gitignore` le prevoit deja (`!.env.example`).
-- Restauration manuelle uniquement, aucun outillage.
-- Aucun test automatise (pas de framework de test dans `package.json`).
-- Les toasts de refus du plan initial n'ont jamais ete faits : l'intention est
-  couverte par la barre d'anomalies et la tuile KPI en alerte.
+- **Restauration non outillee.** La procedure ci-dessus est manuelle et n'a
+  jamais ete jouee en conditions reelles : une sauvegarde qu'on n'a pas
+  restauree une fois n'est pas une sauvegarde verifiee. Un script qui remonte
+  le dernier backup dans un conteneur jetable et compte les lignes suffirait.
+- **Aucun test automatise.** Pas de framework de test dans `package.json` ; le
+  service de backup a ete valide par un script jetable, pas par une suite
+  rejouable. Les fonctions pures (`neptingToMillis`, `localDayPrefix`, parsing
+  des filtres) sont les premieres candidates.
+- **Pas de rotation ni d'archivage des logs applicatifs.** Les logs partent sur
+  stdout et dependent entierement du driver de log Docker ; seul le contenu de
+  `notification_log` est purge (`LOG_RETENTION_DAYS`).
+
+Ecart assume, sans suite prevue : les toasts de refus du plan initial n'ont
+jamais ete faits, l'intention est couverte par la barre d'anomalies et la tuile
+KPI en alerte.
 
 ## Historique : plan du 09/07/2026 (livre)
 
