@@ -1,0 +1,882 @@
+const Database = require('better-sqlite3');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const logger = require('./logger');
+
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'nepting.sqlite');
+
+// Ensure data directory exists
+const dbDir = path.dirname(DB_PATH);
+if (!fs.existsSync(dbDir)) {
+  fs.mkdirSync(dbDir, { recursive: true });
+}
+
+const db = new Database(DB_PATH);
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+// Initialize schema
+const schema = fs.readFileSync(path.join(__dirname, '..', 'db', 'schema.sql'), 'utf8');
+db.exec(schema);
+
+// --- Migrations (bases creees avant l'ajout d'une colonne) ---
+
+function addColumnIfMissing(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (cols.some(c => c.name === column)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  logger.info('Schema migrated', { table, column });
+  return true;
+}
+
+addColumnIfMissing('transactions', 'application_name', 'TEXT');
+
+logger.info('Database initialized', { path: DB_PATH });
+
+// --- Cache de statements prepares ---
+// better-sqlite3 recompile le SQL a chaque prepare(). Les requetes construites
+// dynamiquement (filtres, tri) sont donc memoisees par texte SQL.
+
+const stmtCache = new Map();
+
+function q(sql) {
+  let stmt = stmtCache.get(sql);
+  if (!stmt) {
+    stmt = db.prepare(sql);
+    stmtCache.set(sql, stmt);
+  }
+  return stmt;
+}
+
+// --- Definition des colonnes ingerees ---
+
+const TRANSACTION_COLUMNS = [
+  'uuid', 'transaction_id', 'id_generic_transaction',
+  'amount', 'tips_amount', 'donation_amount',
+  'currency', 'currency_code',
+  'transaction_type', 'transaction_status', 'transaction_detailed_status',
+  'input_mode', 'mean_of_payment', 'mean_of_payment_expiration_date',
+  'bin8', 'scheme', 'id_brand', 'aid',
+  'authorisation_number', 'authorisation_response_code', 'authorisation_response_details',
+  'merchant', 'merchant_identifier', 'id_merchant', 'merchant_contract', 'merchant_transaction_identifier',
+  'card_acceptor_identification_code',
+  'serial_number', 'model', 'pos_alias', 'terminal_manufacturer_id', 'application_name', 'cashier_id',
+  'date_time', 'date_time_gmt', 'system_date_time_iso',
+  'brand_label', 'store_label', 'store_id',
+  'customer_ticket', 'merchant_ticket',
+  'offline', 'mobile_device', 'test_transaction',
+  'private_data', 'bank_code', 'issuer_country_code',
+  'unique_transaction_identifier', 'original_unique_transaction_identifier',
+  'raw_data'
+];
+
+const SESSION_COLUMNS = [
+  'session_number', 'sequence_number', 'terminal_identification',
+  'session_date_time', 'session_system_gmt_time_ms',
+  'first_transaction_time', 'last_transaction_time',
+  'merchant_name', 'merchant_label', 'merchant_contract', 'merchant_category_code', 'id_merchant',
+  'brand_name', 'brand_label',
+  'currency', 'currency_code',
+  'nb_debit', 'nb_refund', 'nb_debit_abandonned', 'nb_reversal_debit', 'nb_reversal_refund', 'nb_trs',
+  'total_amount_debit', 'total_amount_refund', 'total_amount_reversal_debit', 'total_amount_reversal_refund',
+  'status', 'full_receipt', 'raw_data'
+];
+
+// --- Prepared statements ---
+
+// L'ISN transmet des transactions PARTIELLES (transactionList[] ne porte que 8
+// champs, sans terminal ni reseau). Un INSERT OR IGNORE laisserait ces lignes
+// tronquees masquer definitivement l'IPN complet arrivant ensuite. On fusionne
+// donc : toute valeur non nulle ecrase l'ancienne, une valeur absente (NULL)
+// ne detruit jamais une donnee deja connue. C'est aussi ce qui rend le rejeu
+// (/api/replay) reellement utile.
+function buildTransactionUpsert() {
+  const cols = TRANSACTION_COLUMNS.join(', ');
+  const values = TRANSACTION_COLUMNS.map(c => '@' + c).join(', ');
+  const updates = TRANSACTION_COLUMNS
+    .filter(c => c !== 'uuid' && c !== 'raw_data')
+    .map(c => `${c} = COALESCE(excluded.${c}, ${c})`);
+  // On conserve la charge utile la plus complete plutot que la plus recente.
+  updates.push(`raw_data = CASE
+      WHEN excluded.raw_data IS NOT NULL
+       AND length(excluded.raw_data) > length(COALESCE(raw_data, '')) THEN excluded.raw_data
+      ELSE raw_data END`);
+  return db.prepare(
+    `INSERT INTO transactions (${cols}) VALUES (${values})
+     ON CONFLICT(uuid) DO UPDATE SET ${updates.join(', ')}`
+  );
+}
+
+function buildSessionUpsert() {
+  const cols = SESSION_COLUMNS.join(', ');
+  const values = SESSION_COLUMNS.map(c => '@' + c).join(', ');
+  const updates = SESSION_COLUMNS
+    .filter(c => c !== 'session_number' && c !== 'terminal_identification')
+    .map(c => `${c} = COALESCE(excluded.${c}, ${c})`);
+  return db.prepare(
+    `INSERT INTO sessions (${cols}) VALUES (${values})
+     ON CONFLICT(session_number, terminal_identification) DO UPDATE SET ${updates.join(', ')}`
+  );
+}
+
+const upsertTransaction = buildTransactionUpsert();
+const upsertSession = buildSessionUpsert();
+const insertSessionPlain = db.prepare(
+  `INSERT INTO sessions (${SESSION_COLUMNS.join(', ')})
+   VALUES (${SESSION_COLUMNS.map(c => '@' + c).join(', ')})`
+);
+const selectSessionByKey = db.prepare(
+  'SELECT id FROM sessions WHERE session_number = ? AND terminal_identification = ?'
+);
+
+const insertNotificationLog = db.prepare(`
+  INSERT INTO notification_log (notification_type, raw_body, source_ip, http_status, processing_notes)
+  VALUES (@notification_type, @raw_body, @source_ip, @http_status, @processing_notes)
+`);
+
+// --- Helpers de mapping ---
+
+// Une valeur absente doit rester NULL : c'est ce qui permet a l'upsert de
+// distinguer "non communique" de "remis a zero". Un `|| 0` ici effacerait le
+// montant d'un pourboire des qu'une notification partielle arriverait.
+function num(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function str(v) {
+  if (v === undefined || v === null || v === '') return null;
+  return String(v);
+}
+
+function bool(v) {
+  if (v === undefined || v === null) return null;
+  return v ? 1 : 0;
+}
+
+// Les specs IPN et ISN donnent l'uuid comme obligatoire. S'il manque quand meme,
+// on derive une cle deterministe des champs identifiants : sans elle la
+// contrainte UNIQUE ne s'applique pas (SQLite considere les NULL distincts) et
+// chaque renvoi de la meme transaction creerait un doublon.
+function synthesizeUuid(raw) {
+  const seed = JSON.stringify([
+    raw.transactionId ?? null,
+    raw.idGeneric_Transaction ?? null,
+    raw.dateTime ?? null,
+    raw.serialNumber ?? null,
+    raw.amount ?? raw.transactionAmount ?? null,
+    raw.merchantTransactionIdentifier ?? null
+  ]);
+  return 'auto-' + crypto.createHash('sha1').update(seed).digest('hex');
+}
+
+function mapTransaction(raw) {
+  let uuid = str(raw.uuid);
+  if (!uuid) {
+    uuid = synthesizeUuid(raw);
+    logger.warn('Transaction sans uuid, cle deterministe generee', { uuid, transactionId: raw.transactionId });
+  }
+  return {
+    uuid,
+    transaction_id: num(raw.transactionId),
+    id_generic_transaction: num(raw.idGeneric_Transaction),
+    amount: num(raw.amount ?? raw.transactionAmount),
+    tips_amount: num(raw.tipsAmount),
+    donation_amount: num(raw.donationAmount),
+    currency: str(raw.currency),
+    currency_code: str(raw.currencyCode),
+    transaction_type: str(raw.transactionType),
+    transaction_status: str(raw.transactionStatus),
+    transaction_detailed_status: str(raw.transactionDetailedStatus),
+    input_mode: str(raw.inputMode),
+    mean_of_payment: str(raw.meanOfPayment),
+    mean_of_payment_expiration_date: str(raw.meanOfPaymentExpirationDate),
+    bin8: str(raw.bin8),
+    scheme: str(raw.scheme),
+    id_brand: str(raw.idBrand),
+    aid: str(raw.aid),
+    authorisation_number: str(raw.authorisationNumber),
+    authorisation_response_code: str(raw.authorisationResponseCode),
+    authorisation_response_details: str(raw.authorisationResponseDetails),
+    merchant: str(raw.merchant),
+    merchant_identifier: str(raw.merchantIdentifier),
+    id_merchant: str(raw.idMerchant),
+    merchant_contract: str(raw.merchantContract),
+    merchant_transaction_identifier: str(raw.merchantTransactionIdentifier),
+    card_acceptor_identification_code: str(raw.cardAcceptorIdentificationCode),
+    serial_number: str(raw.serialNumber),
+    model: str(raw.model),
+    pos_alias: str(raw.posAlias),
+    terminal_manufacturer_id: str(raw.terminalManufacturerID),
+    application_name: str(raw.applicationName),
+    cashier_id: str(raw.cashierId),
+    date_time: str(raw.dateTime),
+    date_time_gmt: str(raw.dateTimeGMT),
+    system_date_time_iso: str(raw.systemDateTimeIso),
+    brand_label: str(raw.brandLabel),
+    store_label: str(raw.storeLabel),
+    store_id: str(raw.storeId),
+    customer_ticket: str(raw.customerTicket),
+    merchant_ticket: str(raw.merchantTicket),
+    offline: bool(raw.offline),
+    mobile_device: bool(raw.mobileDevice),
+    test_transaction: bool(raw.testTransaction),
+    private_data: str(raw.privateData),
+    bank_code: str(raw.bankCode),
+    issuer_country_code: str(raw.issuerCountryCode),
+    unique_transaction_identifier: str(raw.uniqueTransactionIdentifier),
+    original_unique_transaction_identifier: str(raw.originalUniqueTransactionIdentifier),
+    raw_data: JSON.stringify(raw)
+  };
+}
+
+function mapSession(raw) {
+  return {
+    session_number: num(raw.sessionNumber),
+    sequence_number: str(raw.sequenceNumber),
+    terminal_identification: str(raw.terminalIdentification),
+    session_date_time: str(raw.sessionDateTime),
+    session_system_gmt_time_ms: num(raw.sessionSystemGMTTimeMS),
+    first_transaction_time: str(raw.firstTransactionAppliLocalTime),
+    last_transaction_time: str(raw.lastTransactionAppliLocalTime),
+    merchant_name: str(raw.merchantName),
+    merchant_label: str(raw.merchantLabel),
+    merchant_contract: str(raw.merchantContract),
+    merchant_category_code: str(raw.merchantCategoryCode),
+    id_merchant: num(raw.idMerchant),
+    brand_name: str(raw.brandName),
+    brand_label: str(raw.brandLabel),
+    currency: str(raw.currencyAlphabeticalCode ?? raw.currency),
+    currency_code: str(raw.currencyNumericalCode ?? raw.currencyCode),
+    nb_debit: num(raw.nbDebit),
+    nb_refund: num(raw.nbRefund),
+    nb_debit_abandonned: num(raw.nbDebitAbandonned),
+    nb_reversal_debit: num(raw.nbReversalDebit),
+    nb_reversal_refund: num(raw.nbReversalRefund),
+    nb_trs: num(raw.nbTRS),
+    total_amount_debit: num(raw.totalAmountDebit),
+    total_amount_refund: num(raw.totalAmountRefund),
+    total_amount_reversal_debit: num(raw.totalAmountReversalDebit),
+    total_amount_reversal_refund: num(raw.totalAmountReversalRefund),
+    status: str(raw.status),
+    full_receipt: str(raw.fullReceipt),
+    raw_data: JSON.stringify(raw)
+  };
+}
+
+// --- Ingestion ---
+
+const countTransactions = db.prepare('SELECT COUNT(*) AS c FROM transactions');
+
+// Un upsert ne permet pas de distinguer insertion et mise a jour ligne a ligne
+// (changes vaut 1 dans les deux cas) : on compare le nombre de lignes avant et
+// apres le lot, dans la meme transaction SQLite.
+const ingestTransactionList = db.transaction((transactions) => {
+  const before = countTransactions.get().c;
+  for (const tx of transactions) {
+    upsertTransaction.run(mapTransaction(tx));
+  }
+  const inserted = countTransactions.get().c - before;
+  return { inserted, updated: transactions.length - inserted };
+});
+
+function parseList(value) {
+  const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+  if (parsed === null || parsed === undefined) return [];
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+function ingestIPN(body) {
+  let transactions = [];
+
+  if (body.transactionList) {
+    transactions = parseList(body.transactionList);
+  } else if (body.data) {
+    transactions = parseList(body.data);
+  } else if (body.uuid) {
+    transactions = [body];
+  }
+
+  if (transactions.length === 0) {
+    return { inserted: 0, updated: 0, total: 0 };
+  }
+
+  const { inserted, updated } = ingestTransactionList(transactions);
+  return { inserted, updated, total: transactions.length };
+}
+
+function ingestISN(body) {
+  const mapped = mapSession(body);
+
+  let sessionId;
+  if (mapped.session_number !== null && mapped.terminal_identification !== null) {
+    // UPSERT et non INSERT OR REPLACE : REPLACE supprime puis reinsere la ligne,
+    // ce qui change son id a chaque renvoi de la meme remise.
+    upsertSession.run(mapped);
+    const row = selectSessionByKey.get(mapped.session_number, mapped.terminal_identification);
+    sessionId = row ? row.id : null;
+  } else {
+    // Sans ces deux champs la contrainte UNIQUE ne s'applique pas : on insere
+    // en signalant le probleme plutot que de creer un doublon silencieux.
+    logger.warn('Session sans sessionNumber ou terminalIdentification, deduplication impossible', {
+      sessionNumber: mapped.session_number,
+      terminal: mapped.terminal_identification
+    });
+    sessionId = insertSessionPlain.run(mapped).lastInsertRowid;
+  }
+
+  let txInserted = 0;
+  let txUpdated = 0;
+  if (body.transactionList) {
+    const list = parseList(body.transactionList);
+    if (list.length > 0) {
+      const res = ingestTransactionList(list);
+      txInserted = res.inserted;
+      txUpdated = res.updated;
+    }
+  }
+
+  return { sessionId, txInserted, txUpdated };
+}
+
+function logNotification(type, rawBody, sourceIp, httpStatus, notes) {
+  return insertNotificationLog.run({
+    notification_type: type,
+    raw_body: rawBody === null || rawBody === undefined
+      ? null
+      : (typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody)),
+    source_ip: sourceIp || null,
+    http_status: httpStatus || 200,
+    processing_notes: notes || null
+  });
+}
+
+// --- Dates locales ---
+// date_time est l'heure LOCALE du terminal (AAAAMMJJHHMMSS). Comparer a une
+// date UTC (toISOString) decale les stats "aujourd'hui" entre minuit et 2h en
+// heure francaise. On formate donc dans le fuseau du serveur (TZ du conteneur).
+
+function localDayPrefix(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}${m}${d}`;
+}
+
+// Convertit un horodatage Nepting local (AAAAMMJJHHMMSS) en millisecondes,
+// interprete dans le fuseau local du serveur.
+function neptingToMillis(dt) {
+  if (!dt || dt.length < 14) return null;
+  const year = Number(dt.slice(0, 4));
+  const month = Number(dt.slice(4, 6));
+  const day = Number(dt.slice(6, 8));
+  const hour = Number(dt.slice(8, 10));
+  const min = Number(dt.slice(10, 12));
+  const sec = Number(dt.slice(12, 14));
+  if ([year, month, day, hour, min, sec].some(n => !Number.isFinite(n))) return null;
+  const ms = new Date(year, month - 1, day, hour, min, sec).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// --- Sorting whitelist ---
+
+const ALLOWED_SORT_COLUMNS = {
+  date_time: 'date_time',
+  amount: 'amount',
+  tips_amount: 'tips_amount',
+  transaction_type: 'transaction_type',
+  transaction_status: 'transaction_status',
+  scheme: 'scheme',
+  serial_number: 'serial_number',
+  merchant: 'merchant',
+  input_mode: 'input_mode',
+  mean_of_payment: 'mean_of_payment'
+};
+
+function buildTransactionFilters({ status, type, scheme, terminal, dateFrom, dateTo, search }) {
+  const where = [];
+  const params = {};
+
+  if (status) { where.push('t.transaction_status = @status'); params.status = status; }
+  if (type) { where.push('t.transaction_type = @type'); params.type = type; }
+  if (scheme) { where.push('t.scheme = @scheme'); params.scheme = scheme; }
+  if (terminal) { where.push('t.serial_number = @terminal'); params.terminal = terminal; }
+  if (dateFrom) { where.push('t.date_time >= @dateFrom'); params.dateFrom = dateFrom; }
+  if (dateTo) { where.push('t.date_time <= @dateTo'); params.dateTo = dateTo; }
+  if (search) {
+    where.push('(t.mean_of_payment LIKE @search OR t.merchant LIKE @search OR t.uuid LIKE @search OR t.authorisation_number LIKE @search)');
+    params.search = `%${search}%`;
+  }
+
+  return { clause: where.length > 0 ? 'WHERE ' + where.join(' AND ') : '', params };
+}
+
+// Sous-requete correlee plutot que LEFT JOIN : une transaction peut tomber dans
+// la plage horaire de deux remises qui se chevauchent, et le JOIN la dupliquait
+// alors que le COUNT(*) associe, lui, ne comptait qu'une ligne (pagination et
+// total incoherents).
+// Le COALESCE reprend le repli de buildSessionTimeRange (journee de la remise
+// quand l'ISN n'a pas transmis first/lastTransactionAppliLocalTime) : sans lui,
+// la colonne "Remise" restait vide alors que l'ouverture de la remise, elle,
+// listait bien ses transactions.
+const SESSION_LOOKUP = `
+  LEFT JOIN sessions s ON s.id = (
+    SELECT s2.id FROM sessions s2
+    WHERE s2.terminal_identification IN (t.serial_number, t.pos_alias)
+      AND t.date_time >= COALESCE(s2.first_transaction_time, substr(s2.session_date_time, 1, 8) || '000000')
+      AND t.date_time <= COALESCE(s2.last_transaction_time, substr(s2.session_date_time, 1, 8) || '235959')
+    ORDER BY s2.session_date_time DESC, s2.id DESC
+    LIMIT 1
+  )`;
+
+function getTransactions({ page = 1, limit = 50, status, type, scheme, terminal, dateFrom, dateTo, search, sortBy, sortDir = 'desc' } = {}) {
+  const { clause, params } = buildTransactionFilters({ status, type, scheme, terminal, dateFrom, dateTo, search });
+  const offset = (page - 1) * limit;
+
+  const sortColumn = ALLOWED_SORT_COLUMNS[sortBy] || 'date_time';
+  const sortDirection = sortDir === 'asc' ? 'ASC' : 'DESC';
+
+  const countRow = q(`SELECT COUNT(*) as total FROM transactions t ${clause}`).get(params);
+  const rows = q(`
+    SELECT t.*, s.id as session_id, s.session_number as session_number,
+           s.terminal_identification as session_terminal
+    FROM transactions t
+    ${SESSION_LOOKUP}
+    ${clause}
+    ORDER BY t.${sortColumn} ${sortDirection}, t.id DESC
+    LIMIT @limit OFFSET @offset
+  `).all({ ...params, limit, offset });
+
+  return {
+    transactions: rows,
+    total: countRow.total,
+    page,
+    limit,
+    pages: Math.ceil(countRow.total / limit)
+  };
+}
+
+function getTransaction(uuid) {
+  return db.prepare('SELECT * FROM transactions WHERE uuid = ?').get(uuid);
+}
+
+function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
+  const offset = (page - 1) * limit;
+  const countRow = db.prepare('SELECT COUNT(*) as total FROM sessions').get();
+  const rows = db.prepare('SELECT * FROM sessions ORDER BY session_date_time DESC, id DESC LIMIT ? OFFSET ?')
+    .all(limit, offset);
+
+  if (splitByApp) {
+    rows.forEach(session => {
+      if (!session.terminal_identification) {
+        session.applications = [];
+        return;
+      }
+      const term = buildSessionTerminalClause(session.terminal_identification);
+      const time = buildSessionTimeRange(session);
+
+      session.applications = q(`
+        SELECT
+          COALESCE(scheme, 'Inconnu') as scheme,
+          COUNT(*) as nb_trs,
+          SUM(CASE WHEN transaction_type NOT IN ('Refund', 'REFUND', 'Credit') AND transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as total_debit,
+          SUM(CASE WHEN transaction_type IN ('Refund', 'REFUND', 'Credit') THEN amount ELSE 0 END) as total_refund
+        FROM transactions
+        WHERE ${term.clause}
+          ${time.clause}
+        GROUP BY scheme
+        ORDER BY scheme
+      `).all({ ...term.params, ...time.params });
+    });
+  }
+
+  return {
+    sessions: rows,
+    total: countRow.total,
+    page,
+    limit,
+    pages: Math.ceil(countRow.total / limit)
+  };
+}
+
+function getSession(id) {
+  return db.prepare('SELECT * FROM sessions WHERE id = ?').get(id);
+}
+
+function buildSessionTerminalClause(termId) {
+  return {
+    clause: '(serial_number = @termId OR pos_alias = @termId)',
+    params: { termId }
+  };
+}
+
+function buildSessionTimeRange(session) {
+  const startTime = session.first_transaction_time ||
+    (session.session_date_time ? session.session_date_time.substring(0, 8) + '000000' : null);
+  const endTime = session.last_transaction_time ||
+    (session.session_date_time ? session.session_date_time.substring(0, 8) + '235959' : null);
+  if (startTime && endTime) {
+    return { clause: 'AND date_time >= @startTime AND date_time <= @endTime', params: { startTime, endTime } };
+  }
+  return { clause: '', params: {} };
+}
+
+function getSessionTransactions(id) {
+  const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(id);
+  if (!session || !session.terminal_identification) return [];
+
+  const term = buildSessionTerminalClause(session.terminal_identification);
+  const time = buildSessionTimeRange(session);
+
+  return q(`
+    SELECT uuid, date_time, amount, tips_amount, transaction_type, transaction_status,
+           transaction_detailed_status, scheme, mean_of_payment, input_mode,
+           serial_number, model, pos_alias, merchant, authorisation_number
+    FROM transactions
+    WHERE ${term.clause}
+      ${time.clause}
+    ORDER BY date_time ASC
+  `).all({ ...term.params, ...time.params });
+}
+
+function getStats() {
+  const total = db.prepare('SELECT COUNT(*) as count FROM transactions').get();
+  const totalAmount = db.prepare("SELECT COALESCE(SUM(amount), 0) as sum FROM transactions WHERE transaction_status = 'ACCEPTED'").get();
+  const accepted = db.prepare("SELECT COUNT(*) as count FROM transactions WHERE transaction_status = 'ACCEPTED'").get();
+  const refused = db.prepare("SELECT COUNT(*) as count FROM transactions WHERE transaction_status = 'REFUSED'").get();
+  const tips = db.prepare('SELECT COALESCE(SUM(tips_amount), 0) as sum FROM transactions WHERE tips_amount > 0').get();
+  const tipsCount = db.prepare('SELECT COUNT(*) as count FROM transactions WHERE tips_amount > 0').get();
+  const terminals = db.prepare('SELECT COUNT(DISTINCT serial_number) as count FROM transactions WHERE serial_number IS NOT NULL').get();
+
+  const todayPrefix = localDayPrefix();
+  const todayTotal = db.prepare('SELECT COUNT(*) as count FROM transactions WHERE date_time LIKE ?').get(todayPrefix + '%');
+  const todayAmount = db.prepare("SELECT COALESCE(SUM(amount), 0) as sum FROM transactions WHERE date_time LIKE ? AND transaction_status = 'ACCEPTED'").get(todayPrefix + '%');
+
+  return {
+    total: total.count,
+    totalAmount: totalAmount.sum,
+    accepted: accepted.count,
+    refused: refused.count,
+    tips: tips.sum,
+    tipsCount: tipsCount.count,
+    terminals: terminals.count,
+    todayTotal: todayTotal.count,
+    todayAmount: todayAmount.sum
+  };
+}
+
+function getStatsDaily({ days = 30 } = {}) {
+  return db.prepare(`
+    SELECT
+      substr(date_time, 1, 8) as day,
+      COUNT(*) as count,
+      SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN 1 ELSE 0 END) as accepted,
+      SUM(CASE WHEN transaction_status = 'REFUSED' THEN 1 ELSE 0 END) as refused,
+      SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as amount
+    FROM transactions
+    WHERE date_time IS NOT NULL
+    GROUP BY substr(date_time, 1, 8)
+    ORDER BY day DESC
+    LIMIT ?
+  `).all(days);
+}
+
+// Serie dense des N derniers jours pour les sparklines des tuiles KPI.
+// getStatsDaily saute les journees sans transaction, ce qui deformerait la
+// courbe : on genere ici la liste complete des jours locaux et on y projette
+// les comptages.
+function getSparkline({ days = 12 } = {}) {
+  const today = new Date();
+  const dayList = [];
+  for (let i = days - 1; i >= 0; i--) {
+    dayList.push(localDayPrefix(new Date(today.getFullYear(), today.getMonth(), today.getDate() - i)));
+  }
+
+  const rows = db.prepare(`
+    SELECT substr(date_time, 1, 8) as day,
+           COUNT(*) as count,
+           SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as amount
+    FROM transactions
+    WHERE date_time >= ? AND date_time <= ?
+    GROUP BY substr(date_time, 1, 8)
+  `).all(dayList[0] + '000000', dayList[dayList.length - 1] + '235959');
+
+  const byDay = new Map(rows.map(r => [r.day, r]));
+  return dayList.map(day => {
+    const row = byDay.get(day);
+    return { day, count: row ? row.count : 0, amount: row ? (row.amount || 0) : 0 };
+  });
+}
+
+function getStatsSchemes() {
+  return db.prepare(`
+    SELECT
+      COALESCE(scheme, 'INCONNU') as scheme,
+      COUNT(*) as count,
+      SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as amount
+    FROM transactions
+    GROUP BY scheme
+    ORDER BY count DESC
+  `).all();
+}
+
+function getStatsTerminals() {
+  return db.prepare(`
+    SELECT
+      COALESCE(serial_number, 'INCONNU') as serial_number,
+      COALESCE(model, '') as model,
+      COALESCE(pos_alias, '') as pos_alias,
+      COUNT(*) as count,
+      SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as amount,
+      MAX(date_time) as last_transaction
+    FROM transactions
+    GROUP BY serial_number
+    ORDER BY count DESC
+  `).all();
+}
+
+function getFilterOptions() {
+  const types = db.prepare('SELECT DISTINCT transaction_type FROM transactions WHERE transaction_type IS NOT NULL ORDER BY transaction_type').all();
+  const schemes = db.prepare('SELECT DISTINCT scheme FROM transactions WHERE scheme IS NOT NULL ORDER BY scheme').all();
+  const terminals = db.prepare(`
+    SELECT serial_number, MAX(model) as model, MAX(pos_alias) as pos_alias
+    FROM transactions
+    WHERE serial_number IS NOT NULL
+    GROUP BY serial_number
+    ORDER BY serial_number
+  `).all();
+  return {
+    types: types.map(r => r.transaction_type),
+    schemes: schemes.map(r => r.scheme),
+    terminals: terminals.map(r => ({ serial_number: r.serial_number, model: r.model, pos_alias: r.pos_alias }))
+  };
+}
+
+// --- Notification log ---
+
+function getNotifications({ page = 1, limit = 50, type } = {}) {
+  const where = [];
+  const params = {};
+  if (type) { where.push('notification_type = @type'); params.type = type; }
+  const whereClause = where.length > 0 ? 'WHERE ' + where.join(' AND ') : '';
+  const offset = (page - 1) * limit;
+
+  const countRow = q(`SELECT COUNT(*) as total FROM notification_log ${whereClause}`).get(params);
+  const rows = q(`SELECT id, notification_type, source_ip, http_status, processing_notes, created_at
+    FROM notification_log ${whereClause} ORDER BY created_at DESC, id DESC LIMIT @limit OFFSET @offset`)
+    .all({ ...params, limit, offset });
+
+  return { notifications: rows, total: countRow.total, page, limit, pages: Math.ceil(countRow.total / limit) };
+}
+
+function getNotification(id) {
+  return db.prepare('SELECT * FROM notification_log WHERE id = ?').get(id);
+}
+
+function cleanupOldNotifications() {
+  const days = parseInt(process.env.LOG_RETENTION_DAYS) || 90;
+  const result = db.prepare(
+    "DELETE FROM notification_log WHERE created_at < datetime('now', '-' || ? || ' days')"
+  ).run(days);
+  if (result.changes > 0) {
+    logger.info('Cleaned up old notification logs', { deleted: result.changes, retentionDays: days });
+  }
+  return result.changes;
+}
+
+// --- Merchants CRUD ---
+
+function getMerchants() {
+  return db.prepare('SELECT * FROM merchants ORDER BY created_at DESC').all();
+}
+
+function addMerchant(merchantId, label) {
+  return db.prepare('INSERT INTO merchants (merchant_id, label) VALUES (?, ?)').run(merchantId, label || null);
+}
+
+function deleteMerchant(id) {
+  return db.prepare('DELETE FROM merchants WHERE id = ?').run(id);
+}
+
+// --- Merchant info (nombre de TPE + application de paiement) ---
+
+const merchantTerminalsStmt = db.prepare(`
+  SELECT t.serial_number, t.model, t.pos_alias, t.application_name, t.raw_data,
+         agg.tx_count, agg.last_transaction
+  FROM (
+    SELECT serial_number, COUNT(*) as tx_count, MAX(date_time) as last_transaction
+    FROM transactions
+    WHERE id_merchant = @merchantId AND serial_number IS NOT NULL
+    GROUP BY serial_number
+  ) agg
+  JOIN transactions t
+    ON t.serial_number = agg.serial_number
+   AND t.date_time = agg.last_transaction
+   AND t.id_merchant = @merchantId
+  GROUP BY agg.serial_number
+  ORDER BY agg.last_transaction DESC
+`);
+
+function getMerchantInfo(merchantId) {
+  // Une seule requete : la jointure sur MAX(date_time) rapporte directement la
+  // derniere transaction de chaque terminal (avant : une requete par terminal).
+  const rows = merchantTerminalsStmt.all({ merchantId });
+
+  const tpes = rows.map(t => {
+    // applicationName est un champ IPN documente, desormais stocke en colonne.
+    // Aucun numero de version n'existe dans les specs IPN/ISN : on tente
+    // quelques noms plausibles dans la charge brute au cas ou Nepting en
+    // ajouterait un (les specs se reservent ce droit), sinon c'est null.
+    let applicationVersion = null;
+    if (t.raw_data) {
+      try {
+        const raw = JSON.parse(t.raw_data);
+        applicationVersion = raw.applicationVersion || raw.softwareVersion
+          || raw.appVersion || raw.terminalSoftwareVersion || null;
+      } catch (e) { /* charge brute illisible : on ignore */ }
+    }
+
+    return {
+      serial_number: t.serial_number,
+      model: t.model || '',
+      pos_alias: t.pos_alias || '',
+      tx_count: t.tx_count,
+      last_transaction: t.last_transaction,
+      application_name: t.application_name,
+      application_version: applicationVersion
+    };
+  });
+
+  return {
+    merchant_id: merchantId,
+    tpe_count: tpes.length,
+    tpes
+  };
+}
+
+// --- Servers CRUD ---
+
+function getServers() {
+  return db.prepare('SELECT * FROM servers ORDER BY created_at DESC').all();
+}
+
+function addServer(url, label) {
+  return db.prepare('INSERT INTO servers (url, label) VALUES (?, ?)').run(url, label || null);
+}
+
+function deleteServer(id) {
+  return db.prepare('DELETE FROM servers WHERE id = ?').run(id);
+}
+
+// --- Reglages persistants + authentification ---
+// Le mot de passe etait ecrit dans /app/.env, fichier absent du conteneur
+// (.dockerignore l'exclut, docker-compose passe par env_file) : le changement
+// etait perdu au redemarrage alors que l'UI annoncait un succes. Il est
+// desormais stocke hache dans la base, donc dans le volume Docker.
+
+const getSettingStmt = db.prepare('SELECT value FROM app_settings WHERE key = ?');
+const setSettingStmt = db.prepare(`
+  INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+  ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+`);
+
+function getSetting(key) {
+  const row = getSettingStmt.get(key);
+  return row ? row.value : null;
+}
+
+function setSetting(key, value) {
+  setSettingStmt.run(key, value);
+}
+
+const SCRYPT_KEYLEN = 64;
+
+function hashPassword(plain) {
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync(String(plain), salt, SCRYPT_KEYLEN);
+  return `scrypt$${salt.toString('hex')}$${derived.toString('hex')}`;
+}
+
+function verifyPasswordHash(plain, stored) {
+  if (!stored) return false;
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  let salt, expected;
+  try {
+    salt = Buffer.from(parts[1], 'hex');
+    expected = Buffer.from(parts[2], 'hex');
+  } catch (e) {
+    return false;
+  }
+  if (expected.length !== SCRYPT_KEYLEN) return false;
+  const derived = crypto.scryptSync(String(plain), salt, SCRYPT_KEYLEN);
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+// AUTH_PASS ne sert qu'a l'amorcage : une fois le hash en base, il fait
+// autorite et la variable d'environnement est ignoree.
+function bootstrapPassword() {
+  if (getSetting('auth_password_hash')) return false;
+  const initial = process.env.AUTH_PASS;
+  if (!initial) {
+    logger.warn('AUTH_PASS absent et aucun mot de passe en base : connexion impossible');
+    return false;
+  }
+  setSetting('auth_password_hash', hashPassword(initial));
+  setSetting('password_changed_at', String(Date.now()));
+  logger.info('Mot de passe dashboard initialise depuis AUTH_PASS');
+  return true;
+}
+
+function verifyPassword(plain) {
+  if (!plain) return false;
+  return verifyPasswordHash(plain, getSetting('auth_password_hash'));
+}
+
+function setPassword(plain) {
+  setSetting('auth_password_hash', hashPassword(plain));
+  // Invalide toutes les sessions en cours : un jeton emis avant ce changement
+  // ne doit plus donner acces au dashboard.
+  setSetting('password_changed_at', String(Date.now()));
+}
+
+function getPasswordChangedAt() {
+  const value = getSetting('password_changed_at');
+  const ts = value ? Number(value) : NaN;
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+module.exports = {
+  ingestIPN,
+  ingestISN,
+  logNotification,
+  getTransactions,
+  getTransaction,
+  getSessions,
+  getSession,
+  getSessionTransactions,
+  getStats,
+  getSparkline,
+  getStatsDaily,
+  getStatsSchemes,
+  getStatsTerminals,
+  getFilterOptions,
+  getNotifications,
+  getNotification,
+  cleanupOldNotifications,
+  getMerchants,
+  addMerchant,
+  deleteMerchant,
+  getMerchantInfo,
+  getServers,
+  addServer,
+  deleteServer,
+  localDayPrefix,
+  neptingToMillis,
+  bootstrapPassword,
+  verifyPassword,
+  setPassword,
+  getPasswordChangedAt
+};

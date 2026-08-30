@@ -1,0 +1,1635 @@
+const App = (() => {
+  let currentPage = 1;
+  let sessPage = 1;
+  let refreshTimer = null;
+  let lastSeenTotal = null;
+  let currentSort = { column: null, dir: 'desc' };
+  let chartDaily = null, chartSchemes = null, chartTerminals = null;
+  let sessSplitByApp = false;
+  const REFRESH_INTERVAL = 30000;
+
+  // --- Column definitions ---
+
+  function paymentModeLabel(tx) {
+    const scheme = (tx.scheme || '').toUpperCase();
+    const input = (tx.input_mode || '').toUpperCase();
+    if (!scheme && !input) return '-';
+    const isContactless = input.includes('CONTACTLESS') || input.includes('CLESS') || input.includes('NFC');
+    const schemeName = scheme || 'Inconnu';
+    return isContactless ? schemeName + ' Sans Contact' : schemeName;
+  }
+
+  const COLUMN_DEFS = [
+    { key: 'date_time', label: 'Date', sortable: true, sortKey: 'date_time', defaultVisible: true,
+      render: tx => formatDate(tx.date_time) },
+    { key: 'amount', label: 'Montant', sortable: true, sortKey: 'amount', defaultVisible: true,
+      render: tx => formatAmount(tx.amount), className: 'amount' },
+    { key: 'tips_amount', label: 'Pourboire', sortable: true, sortKey: 'tips_amount', defaultVisible: true,
+      render: tx => tx.tips_amount > 0 ? formatAmount(tx.tips_amount) : '-', className: 'amount' },
+    { key: 'donation_amount', label: 'Don', sortable: true, sortKey: 'donation_amount', defaultVisible: false,
+      render: tx => tx.donation_amount > 0 ? formatAmount(tx.donation_amount) : '-', className: 'amount' },
+    { key: 'transaction_type', label: 'Type', sortable: true, sortKey: 'transaction_type', defaultVisible: true,
+      render: tx => esc(tx.transaction_type) || '-' },
+    { key: 'transaction_status', label: 'Statut', sortable: true, sortKey: 'transaction_status', defaultVisible: true,
+      render: tx => statusBadge(tx.transaction_status) },
+    { key: 'transaction_detailed_status', label: 'Detail', sortable: false, defaultVisible: true,
+      render: tx => esc(detailedStatusLabel(tx.transaction_detailed_status)),
+      style: 'font-size:11px;color:var(--text-dim)' },
+    { key: 'payment_mode', label: 'Mode paiement', sortable: false, defaultVisible: true,
+      render: tx => esc(paymentModeLabel(tx)) },
+    { key: 'scheme', label: 'Reseau', sortable: true, sortKey: 'scheme', defaultVisible: false,
+      render: tx => esc(tx.scheme) || '-' },
+    { key: 'mean_of_payment', label: 'Carte', sortable: true, sortKey: 'mean_of_payment', defaultVisible: true,
+      render: tx => esc(tx.mean_of_payment) || '-',
+      style: 'font-family:monospace;font-size:12px' },
+    { key: 'mean_of_payment_expiration_date', label: 'Expiration carte', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.mean_of_payment_expiration_date) || '-' },
+    { key: 'bin8', label: 'BIN8', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.bin8) || '-', style: 'font-family:monospace;font-size:12px' },
+    { key: 'id_brand', label: 'Marque carte', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.id_brand) || '-' },
+    { key: 'aid', label: 'AID', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.aid) || '-', style: 'font-family:monospace;font-size:12px' },
+    { key: 'bank_code', label: 'Code banque', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.bank_code) || '-' },
+    { key: 'issuer_country_code', label: 'Pays emetteur', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.issuer_country_code) || '-' },
+    { key: 'input_mode', label: 'Saisie', sortable: true, sortKey: 'input_mode', defaultVisible: false,
+      render: tx => esc(tx.input_mode) || '-' },
+    { key: 'serial_number', label: 'Terminal', sortable: true, sortKey: 'serial_number', defaultVisible: true,
+      render: tx => esc(tx.pos_alias || tx.model || tx.serial_number) || '-',
+      titleFn: tx => tx.serial_number || '' },
+    { key: 'pos_alias', label: 'Alias terminal', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.pos_alias) || '-' },
+    { key: 'model', label: 'Modele terminal', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.model) || '-' },
+    { key: 'terminal_manufacturer_id', label: 'Fabricant', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.terminal_manufacturer_id) || '-' },
+    { key: 'merchant', label: 'Commercant', sortable: true, sortKey: 'merchant', defaultVisible: true,
+      render: tx => esc(tx.merchant) || '-' },
+    { key: 'merchant_identifier', label: 'ID commercant', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.merchant_identifier) || '-', style: 'font-family:monospace;font-size:12px' },
+    { key: 'id_merchant', label: 'Ref commercant', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.id_merchant) || '-' },
+    { key: 'merchant_contract', label: 'Contrat', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.merchant_contract) || '-' },
+    { key: 'merchant_transaction_identifier', label: 'Ref TX commercant', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.merchant_transaction_identifier) || '-' },
+    { key: 'brand_label', label: 'Enseigne', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.brand_label) || '-' },
+    { key: 'store_label', label: 'Magasin', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.store_label) || '-' },
+    { key: 'cashier_id', label: 'Caissier', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.cashier_id) || '-' },
+    { key: 'authorisation_number', label: 'N. autorisation', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.authorisation_number) || '-' },
+    { key: 'authorisation_response_code', label: 'Code reponse', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.authorisation_response_code) || '-' },
+    { key: 'authorisation_response_details', label: 'Details reponse', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.authorisation_response_details) || '-' },
+    { key: 'uuid', label: 'UUID', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.uuid) || '-', style: 'font-family:monospace;font-size:11px' },
+    { key: 'transaction_id', label: 'ID transaction', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.transaction_id) || '-' },
+    { key: 'date_time_gmt', label: 'Date GMT', sortable: false, defaultVisible: false,
+      render: tx => formatDate(tx.date_time_gmt) },
+    { key: 'currency', label: 'Devise', sortable: false, defaultVisible: false,
+      render: tx => esc(tx.currency) || '-' },
+    { key: 'offline', label: 'Hors ligne', sortable: false, defaultVisible: false,
+      render: tx => tx.offline ? 'Oui' : 'Non' },
+    { key: 'test_transaction', label: 'Transaction test', sortable: false, defaultVisible: false,
+      render: tx => tx.test_transaction ? 'Oui' : 'Non' },
+    { key: 'session_number', label: 'Remise', sortable: false, defaultVisible: true,
+      render: tx => tx.session_id
+        ? `<a href="#" data-session-id="${esc(tx.session_id)}">${esc(tx.session_number)}</a> <span style="color:var(--text-dim)">(${esc(tx.session_terminal)})</span>`
+        : '-',
+      style: 'font-size:12px' },
+  ];
+
+  const DEFAULT_VISIBLE = COLUMN_DEFS.filter(c => c.defaultVisible).map(c => c.key);
+  let visibleColumns = [];
+
+  function loadVisibleColumns() {
+    try {
+      const saved = localStorage.getItem('nepting-visible-columns');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          visibleColumns = parsed.filter(k => COLUMN_DEFS.some(c => c.key === k));
+          if (visibleColumns.length > 0) return;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    visibleColumns = DEFAULT_VISIBLE.slice();
+  }
+
+  function saveVisibleColumns() {
+    localStorage.setItem('nepting-visible-columns', JSON.stringify(visibleColumns));
+  }
+
+  function getVisibleColumnDefs() {
+    return visibleColumns.map(k => COLUMN_DEFS.find(c => c.key === k)).filter(Boolean);
+  }
+
+  // --- Column chooser ---
+
+  function toggleColumnChooser() {
+    const dropdown = document.getElementById('columnChooserDropdown');
+    if (dropdown.classList.contains('open')) {
+      closeColumnChooser();
+    } else {
+      renderColumnChooser();
+      dropdown.classList.add('open');
+    }
+  }
+
+  function closeColumnChooser() {
+    const dropdown = document.getElementById('columnChooserDropdown');
+    if (dropdown) dropdown.classList.remove('open');
+  }
+
+  function renderColumnChooser() {
+    const list = document.getElementById('ccList');
+    const visibleDefs = visibleColumns
+      .map(k => COLUMN_DEFS.find(c => c.key === k))
+      .filter(Boolean);
+    const hiddenDefs = COLUMN_DEFS.filter(c => !visibleColumns.includes(c.key));
+
+    list.innerHTML = '';
+
+    if (visibleDefs.length > 0) {
+      const secLabel = document.createElement('div');
+      secLabel.className = 'cc-section-label';
+      secLabel.textContent = 'Visibles';
+      list.appendChild(secLabel);
+
+      visibleDefs.forEach((col, i) => {
+        const item = document.createElement('div');
+        item.className = 'cc-item';
+        item.draggable = true;
+        item.dataset.key = col.key;
+        item.dataset.index = i;
+
+        const grip = document.createElement('span');
+        grip.className = 'cc-grip';
+        grip.textContent = '\u2807';
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.autocomplete = 'off';
+        cb.value = col.key;
+        cb.checked = true;
+
+        const span = document.createElement('span');
+        span.textContent = col.label;
+
+        item.appendChild(grip);
+        item.appendChild(cb);
+        item.appendChild(span);
+        list.appendChild(item);
+
+        cb.addEventListener('change', () => onColumnToggle(cb));
+        item.addEventListener('dragstart', onCcDragStart);
+        item.addEventListener('dragover', onCcDragOver);
+        item.addEventListener('dragleave', onCcDragLeave);
+        item.addEventListener('drop', onCcDrop);
+        item.addEventListener('dragend', onCcDragEnd);
+      });
+    }
+
+    if (hiddenDefs.length > 0) {
+      if (visibleDefs.length > 0) {
+        const sep = document.createElement('div');
+        sep.className = 'cc-separator';
+        list.appendChild(sep);
+      }
+      const secLabel = document.createElement('div');
+      secLabel.className = 'cc-section-label';
+      secLabel.textContent = 'Masquees';
+      list.appendChild(secLabel);
+
+      hiddenDefs.forEach(col => {
+        const item = document.createElement('div');
+        item.className = 'cc-item';
+        item.dataset.key = col.key;
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.autocomplete = 'off';
+        cb.value = col.key;
+        cb.checked = false;
+
+        const span = document.createElement('span');
+        span.textContent = col.label;
+
+        item.appendChild(cb);
+        item.appendChild(span);
+        list.appendChild(item);
+
+        cb.addEventListener('change', () => onColumnToggle(cb));
+      });
+    }
+  }
+
+  function onCcDragStart(e) {
+    const item = e.currentTarget;
+    item.classList.add('cc-dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', item.dataset.index);
+  }
+
+  function onCcDragOver(e) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const item = e.currentTarget;
+    if (!item.classList.contains('cc-dragging')) {
+      item.classList.add('cc-drag-over');
+    }
+  }
+
+  function onCcDragLeave(e) {
+    e.currentTarget.classList.remove('cc-drag-over');
+  }
+
+  function onCcDrop(e) {
+    e.preventDefault();
+    const target = e.currentTarget;
+    target.classList.remove('cc-drag-over');
+    const fromIndex = parseInt(e.dataTransfer.getData('text/plain'), 10);
+    const toIndex = parseInt(target.dataset.index, 10);
+    if (isNaN(fromIndex) || isNaN(toIndex) || fromIndex === toIndex) return;
+    const moved = visibleColumns.splice(fromIndex, 1)[0];
+    visibleColumns.splice(toIndex, 0, moved);
+    saveVisibleColumns();
+    renderColumnChooser();
+    renderTransactionThead();
+    loadTransactions();
+  }
+
+  function onCcDragEnd(e) {
+    e.currentTarget.classList.remove('cc-dragging');
+    document.querySelectorAll('.cc-item.cc-drag-over').forEach(el => {
+      el.classList.remove('cc-drag-over');
+    });
+  }
+
+  function onColumnToggle(checkbox) {
+    const key = checkbox.value;
+    if (checkbox.checked) {
+      if (!visibleColumns.includes(key)) {
+        visibleColumns.push(key);
+      }
+    } else {
+      visibleColumns = visibleColumns.filter(k => k !== key);
+    }
+    // If sorted column is hidden, reset sort
+    if (currentSort.column) {
+      const stillVisible = visibleColumns.some(k => {
+        const def = COLUMN_DEFS.find(c => c.key === k);
+        return def && def.sortable && def.sortKey === currentSort.column;
+      });
+      if (!stillVisible) {
+        currentSort = { column: null, dir: 'desc' };
+      }
+    }
+    saveVisibleColumns();
+    renderColumnChooser();
+    renderTransactionThead();
+    loadTransactions();
+  }
+
+  function resetColumns() {
+    visibleColumns = DEFAULT_VISIBLE.slice();
+    currentSort = { column: null, dir: 'desc' };
+    saveVisibleColumns();
+    renderColumnChooser();
+    renderTransactionThead();
+    loadTransactions();
+  }
+
+  // --- Dynamic thead ---
+
+  function renderTransactionThead() {
+    const cols = getVisibleColumnDefs();
+    const thead = document.getElementById('txThead');
+    thead.innerHTML = '<tr>' + cols.map(col => {
+      if (col.sortable) {
+        return `<th class="sortable" data-sort="${esc(col.sortKey)}">${esc(col.label)}</th>`;
+      }
+      return `<th>${esc(col.label)}</th>`;
+    }).join('') + '</tr>';
+    updateSortIndicators();
+  }
+
+  // --- Helpers ---
+
+  function formatAmount(centimes) {
+    if (centimes == null) return '-';
+    return (centimes / 100).toFixed(2).replace('.', ',') + ' \u20AC';
+  }
+
+  function formatDate(dt) {
+    if (!dt) return '-';
+    if (dt.length >= 14) {
+      return dt.slice(6, 8) + '/' + dt.slice(4, 6) + '/' + dt.slice(0, 4) +
+        ' ' + dt.slice(8, 10) + ':' + dt.slice(10, 12) + ':' + dt.slice(12, 14);
+    }
+    if (dt.includes('T') || dt.includes('-')) {
+      const d = new Date(dt);
+      return d.toLocaleString('fr-FR');
+    }
+    return dt;
+  }
+
+  function statusBadge(status) {
+    if (!status) return '<span class="badge badge-unknown">-</span>';
+    const cls = status === 'ACCEPTED' ? 'badge-accepted' : status === 'REFUSED' ? 'badge-refused' : 'badge-unknown';
+    // Toute valeur autre que ACCEPTED/REFUSED vient telle quelle de la
+    // notification : elle doit etre echappee comme le reste.
+    const label = status === 'ACCEPTED' ? 'Acceptee' : status === 'REFUSED' ? 'Refusee' : esc(status);
+    return `<span class="badge ${cls}">${label}</span>`;
+  }
+
+  function detailedStatusLabel(ds) {
+    const map = {
+      'OkOffline': 'OK Offline', 'OkOnline': 'OK Online', 'OkReferral': 'OK Referral',
+      'OkForcedAfterAuthorization': 'OK Force apres auth', 'OkForcedBeforeAuthorization': 'OK Force avant auth',
+      'KoOffline': 'KO Offline', 'KoOnline': 'KO Online',
+      'RefusedOffline': 'Refuse offline', 'RefusedOnline': 'Refuse online',
+      'RefusedAfterReferral': 'Refuse apres referral', 'UserAbort': 'Abandon utilisateur',
+      'ForbiddenOffline': 'Interdit offline', 'ForbiddenOnline': 'Interdit online',
+      'Unknown': 'Inconnu'
+    };
+    return map[ds] || ds || '-';
+  }
+
+  // textContent/innerHTML n'echappe ni " ni ' : les valeurs issues des
+  // notifications (uuid, numero de serie, id commercant...) etaient injectees
+  // dans des attributs HTML, ou un simple guillemet suffisait a sortir du
+  // contexte. On echappe donc explicitement les cinq caracteres significatifs.
+  const ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+  function esc(str) {
+    if (str == null) return '';
+    return String(str).replace(/[&<>"']/g, ch => ESCAPE_MAP[ch]);
+  }
+
+  function dateToNepting(dateStr) {
+    if (!dateStr) return null;
+    return dateStr.replace(/-/g, '') + '000000';
+  }
+
+  function dateToNeptingEnd(dateStr) {
+    if (!dateStr) return null;
+    return dateStr.replace(/-/g, '') + '235959';
+  }
+
+  // --- Reseau ---
+
+  async function api(url) {
+    let res;
+    try {
+      res = await fetch(url, { headers: { Accept: 'application/json' } });
+    } catch (e) {
+      throw new Error('Serveur injoignable');
+    }
+    if (res.status === 401) {
+      window.location.href = '/login.html';
+      throw new Error('Non authentifie');
+    }
+    if (!res.ok) {
+      // Le code lisait directement res.json() : une erreur serveur renvoyait
+      // {error:...}, et l'appelant plantait plus loin sur data.transactions
+      // sans que rien ne s'affiche.
+      let detail = 'HTTP ' + res.status;
+      try {
+        const body = await res.json();
+        if (body && body.error) detail = body.error;
+      } catch (e) { /* corps non JSON */ }
+      throw new Error(detail);
+    }
+    return res.json();
+  }
+
+  async function apiSend(url, method, payload) {
+    const options = { method, headers: { Accept: 'application/json' } };
+    if (payload !== undefined) {
+      options.headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(payload);
+    }
+    let res;
+    try {
+      res = await fetch(url, options);
+    } catch (e) {
+      throw new Error('Serveur injoignable');
+    }
+    if (res.status === 401) {
+      window.location.href = '/login.html';
+      throw new Error('Non authentifie');
+    }
+    let body = null;
+    try { body = await res.json(); } catch (e) { /* corps vide */ }
+    if (!res.ok) throw new Error((body && body.error) || 'HTTP ' + res.status);
+    return body;
+  }
+
+  // --- Signalement d'erreur ---
+
+  function showError(message) {
+    const bar = document.getElementById('globalError');
+    if (!bar) return;
+    bar.textContent = 'Erreur : ' + message;
+    bar.hidden = false;
+  }
+
+  function clearError() {
+    const bar = document.getElementById('globalError');
+    if (bar) bar.hidden = true;
+  }
+
+  // Enrobe un chargement asynchrone : l'erreur est affichee au lieu de laisser
+  // l'interface figee sur une promesse rejetee.
+  async function guard(label, fn) {
+    try {
+      const result = await fn();
+      clearError();
+      return result;
+    } catch (e) {
+      if (e && e.message === 'Non authentifie') return undefined;
+      console.error(label, e);
+      showError(label + ' : ' + (e && e.message ? e.message : e));
+      return undefined;
+    }
+  }
+
+  // --- Sparklines ---
+
+  // Courbe de tendance sur 12 points, tracee en SVG (aucune bibliotheque, et
+  // compatible avec une CSP stricte puisqu'il n'y a pas de script en ligne).
+  // La ligne porte la teinte de mise en retrait, le point courant l'accent.
+  function sparklineSvg(values) {
+    if (!values || values.length < 2) return '';
+    // Largeur du viewBox proche de la largeur reelle rendue : l'etirement
+    // horizontal reste voisin de 1, donc le point de fin ne s'ovalise pas.
+    const W = 200, H = 28, PAD = 3;
+    const max = Math.max(...values);
+    const min = Math.min(...values);
+    const span = max - min || 1;
+    const stepX = (W - PAD * 2) / (values.length - 1);
+
+    const points = values.map((v, i) => {
+      const x = PAD + i * stepX;
+      const y = PAD + (H - PAD * 2) * (1 - (v - min) / span);
+      return [x, y];
+    });
+
+    const line = points.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+    const area = `${PAD},${H - PAD} ${line} ${(W - PAD).toFixed(1)},${H - PAD}`;
+    const last = points[points.length - 1];
+
+    return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+      <polygon class="spark-area" points="${area}"></polygon>
+      <polyline class="spark-line" vector-effect="non-scaling-stroke" points="${line}"></polyline>
+      <circle class="spark-dot" vector-effect="non-scaling-stroke"
+              cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="2.5"></circle>
+    </svg>`;
+  }
+
+  // --- Theme ---
+
+  function initTheme() {
+    const saved = localStorage.getItem('nepting-theme');
+    if (saved === 'light') {
+      document.body.classList.add('light');
+      document.getElementById('themeToggle').textContent = '\u2600';
+    }
+  }
+
+  function toggleTheme() {
+    const isLight = document.body.classList.toggle('light');
+    localStorage.setItem('nepting-theme', isLight ? 'light' : 'dark');
+    document.getElementById('themeToggle').textContent = isLight ? '\u2600' : '\u263E';
+    // Re-render charts with updated colors if charts tab is active
+    if (document.querySelector('.tab.active').dataset.tab === 'stats') {
+      loadCharts();
+    }
+  }
+
+  // Les couleurs des graphiques viennent des memes jetons CSS que le reste de
+  // l'interface : un seul endroit a modifier, et le basculement clair/sombre
+  // reste coherent.
+  function cssVar(name) {
+    return getComputedStyle(document.body).getPropertyValue(name).trim();
+  }
+
+  function getChartColors() {
+    return {
+      surface: cssVar('--surface'),
+      grid: cssVar('--gridline'),
+      axis: cssVar('--axis'),
+      text: cssVar('--text-dim'),
+      legend: cssVar('--text-muted'),
+      good: cssVar('--good'),
+      critical: cssVar('--critical'),
+      accent: cssVar('--accent'),
+      // Ordre fixe : une serie garde sa teinte quel que soit son rang.
+      series: [1, 2, 3, 4, 5, 6].map(i => cssVar('--series-' + i))
+    };
+  }
+
+  // Chrome commun : grille en filet plein (jamais pointille), axes en retrait,
+  // infobulles sur la surface de la carte.
+  function chartChrome(colors) {
+    return {
+      legend: {
+        labels: {
+          color: colors.legend,
+          usePointStyle: true,
+          pointStyle: 'circle',
+          boxWidth: 8,
+          boxHeight: 8,
+          padding: 16,
+          font: { size: 12 }
+        }
+      },
+      tooltip: {
+        backgroundColor: colors.surface,
+        titleColor: cssVar('--text'),
+        bodyColor: colors.legend,
+        borderColor: cssVar('--border-strong'),
+        borderWidth: 1,
+        padding: 10,
+        cornerRadius: 8,
+        usePointStyle: true,
+        boxPadding: 4
+      }
+    };
+  }
+
+  function axisStyle(colors, extra) {
+    return Object.assign({
+      border: { color: colors.axis },
+      grid: { color: colors.grid, drawTicks: false, lineWidth: 1 },
+      ticks: { color: colors.text, font: { size: 11 }, padding: 8 }
+    }, extra || {});
+  }
+
+  // --- Stats ---
+
+  function loadStats() {
+    return guard('Chargement des statistiques', renderStats);
+  }
+
+  async function renderStats() {
+    const stats = await api('/api/stats');
+
+    // Anomaly bar
+    let anomalyHtml = '';
+    if (stats.anomalies) {
+      if (stats.anomalies.highRefusalRate) {
+        anomalyHtml += `<div class="anomaly-bar">&#9888; Taux de refus eleve : ${esc(stats.anomalies.refusalRate)}% (seuil : ${stats.anomalies.refusalThreshold}%)</div>`;
+      }
+      if (stats.anomalies.inactiveTerminals.length > 0) {
+        const names = stats.anomalies.inactiveTerminals.map(t => t.pos_alias || t.serial_number).join(', ');
+        anomalyHtml += `<div class="anomaly-bar">&#9888; Terminaux inactifs depuis ${stats.anomalies.inactiveThresholdHours}h : ${esc(names)}</div>`;
+      }
+    }
+    document.getElementById('anomalyBar').innerHTML = anomalyHtml;
+
+    const highRefusal = stats.anomalies && stats.anomalies.highRefusalRate;
+
+    const spark = stats.spark || [];
+    const sparkCounts = spark.map(d => d.count);
+    const sparkAmounts = spark.map(d => d.amount);
+    const pct = n => stats.total ? (n / stats.total * 100).toFixed(1).replace('.', ',') + ' %' : '0 %';
+
+    document.getElementById('statsCards').innerHTML = `
+      <div class="stat-card accent">
+        <div class="label">Transactions</div>
+        <div class="value">${stats.total}</div>
+        <div class="sub">${stats.todayTotal} aujourd'hui</div>
+        ${sparklineSvg(sparkCounts)}
+      </div>
+      <div class="stat-card green">
+        <div class="label">Montant total</div>
+        <div class="value">${formatAmount(stats.totalAmount)}</div>
+        <div class="sub">${formatAmount(stats.todayAmount)} aujourd'hui</div>
+        ${sparklineSvg(sparkAmounts)}
+      </div>
+      <div class="stat-card green">
+        <div class="label">Acceptees</div>
+        <div class="value">${stats.accepted}</div>
+        <div class="sub">${pct(stats.accepted)} des transactions</div>
+      </div>
+      <div class="stat-card red ${highRefusal ? 'anomaly' : ''}">
+        <div class="label">Refusees</div>
+        <div class="value">${stats.refused}</div>
+        <div class="sub">${pct(stats.refused)} des transactions</div>
+        ${highRefusal ? '<span class="warning-icon">&#9888;</span>' : ''}
+      </div>
+      <div class="stat-card yellow">
+        <div class="label">Pourboires</div>
+        <div class="value">${formatAmount(stats.tips)}</div>
+        <div class="sub">sur ${stats.tipsCount} transaction${stats.tipsCount > 1 ? 's' : ''}</div>
+      </div>
+      <div class="stat-card purple">
+        <div class="label">Terminaux actifs</div>
+        <div class="value">${stats.terminals}</div>
+        <div class="sub">ayant transmis au moins une transaction</div>
+      </div>
+    `;
+
+    // New badge
+    if (lastSeenTotal !== null && stats.total > lastSeenTotal) {
+      const newCount = stats.total - lastSeenTotal;
+      const badge = document.getElementById('newBadge');
+      badge.textContent = newCount + ' nouvelle' + (newCount > 1 ? 's' : '');
+      badge.style.display = 'inline-block';
+    }
+    lastSeenTotal = stats.total;
+  }
+
+  // --- Filters ---
+
+  function loadFilters() {
+    return guard('Chargement des filtres', renderFilters);
+  }
+
+  async function renderFilters() {
+    const data = await api('/api/filters');
+    const typeSelect = document.getElementById('filterType');
+    data.types.forEach(t => {
+      const opt = document.createElement('option');
+      opt.value = t; opt.textContent = t;
+      typeSelect.appendChild(opt);
+    });
+    const schemeSelect = document.getElementById('filterScheme');
+    data.schemes.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s; opt.textContent = s;
+      schemeSelect.appendChild(opt);
+    });
+    const termSelect = document.getElementById('filterTerminal');
+    data.terminals.forEach(t => {
+      const opt = document.createElement('option');
+      opt.value = t.serial_number;
+      opt.textContent = t.pos_alias || t.model || t.serial_number;
+      termSelect.appendChild(opt);
+    });
+  }
+
+  function getFilterParams() {
+    const params = new URLSearchParams();
+    params.set('page', currentPage);
+    params.set('limit', 50);
+    const status = document.getElementById('filterStatus').value;
+    const type = document.getElementById('filterType').value;
+    const scheme = document.getElementById('filterScheme').value;
+    const terminal = document.getElementById('filterTerminal').value;
+    const dateFrom = document.getElementById('filterDateFrom').value;
+    const dateTo = document.getElementById('filterDateTo').value;
+    const search = document.getElementById('filterSearch').value.trim();
+    if (status) params.set('status', status);
+    if (type) params.set('type', type);
+    if (scheme) params.set('scheme', scheme);
+    if (terminal) params.set('terminal', terminal);
+    if (dateFrom) params.set('dateFrom', dateToNepting(dateFrom));
+    if (dateTo) params.set('dateTo', dateToNeptingEnd(dateTo));
+    if (search) params.set('search', search);
+    if (currentSort.column) {
+      params.set('sortBy', currentSort.column);
+      params.set('sortDir', currentSort.dir);
+    }
+    return params.toString();
+  }
+
+  function applyFilters() {
+    currentPage = 1;
+    loadTransactions();
+  }
+
+  function resetFilters() {
+    document.getElementById('filterStatus').value = '';
+    document.getElementById('filterType').value = '';
+    document.getElementById('filterScheme').value = '';
+    document.getElementById('filterTerminal').value = '';
+    document.getElementById('filterDateFrom').value = '';
+    document.getElementById('filterDateTo').value = '';
+    document.getElementById('filterSearch').value = '';
+    currentPage = 1;
+    currentSort = { column: null, dir: 'desc' };
+    updateSortIndicators();
+    loadTransactions();
+  }
+
+  // --- Sorting ---
+
+  function handleSort(column) {
+    if (currentSort.column === column) {
+      currentSort.dir = currentSort.dir === 'desc' ? 'asc' : 'desc';
+    } else {
+      currentSort.column = column;
+      currentSort.dir = 'desc';
+    }
+    currentPage = 1;
+    updateSortIndicators();
+    loadTransactions();
+  }
+
+  function updateSortIndicators() {
+    document.querySelectorAll('th.sortable').forEach(th => {
+      th.classList.remove('sort-asc', 'sort-desc');
+      if (th.dataset.sort === currentSort.column) {
+        th.classList.add('sort-' + currentSort.dir);
+      }
+    });
+  }
+
+  // --- Transactions table ---
+
+  // Pendant un rechargement on attenue le rendu precedent au lieu de vider le
+  // tableau : pas de clignotement ni de saut de mise en page toutes les 30 s.
+  function withPendingState(bodyId, fn) {
+    const body = document.getElementById(bodyId);
+    if (body && body.children.length > 0) body.classList.add('is-loading');
+    return Promise.resolve(fn()).finally(() => {
+      if (body) body.classList.remove('is-loading');
+    });
+  }
+
+  function loadTransactions() {
+    return guard('Chargement des transactions', () => withPendingState('txBody', renderTransactions));
+  }
+
+  async function renderTransactions() {
+    // Hide new badge when user loads transactions
+    const badge = document.getElementById('newBadge');
+    if (badge) badge.style.display = 'none';
+
+    const data = await api('/api/transactions?' + getFilterParams());
+    const tbody = document.getElementById('txBody');
+    const cols = getVisibleColumnDefs();
+    const colCount = cols.length;
+
+    if (data.transactions.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="${colCount}">
+        <div class="empty-state">
+          <div class="icon">&#128179;</div>
+          <h3>Aucune transaction</h3>
+          <p>Les transactions apparaitront ici en temps reel</p>
+        </div>
+      </td></tr>`;
+    } else {
+      tbody.innerHTML = data.transactions.map(tx => {
+        const cells = cols.map(col => {
+          const attrs = [];
+          if (col.className) attrs.push(`class="${col.className}"`);
+          if (col.style) attrs.push(`style="${col.style}"`);
+          if (col.titleFn) attrs.push(`title="${esc(col.titleFn(tx))}"`);
+          return `<td ${attrs.join(' ')}>${col.render(tx)}</td>`;
+        }).join('');
+        return `<tr data-tx-uuid="${esc(tx.uuid)}">${cells}</tr>`;
+      }).join('');
+    }
+
+    document.getElementById('txInfo').textContent = `${data.total} transaction${data.total !== 1 ? 's' : ''}`;
+    renderPagination('txPagination', data.page, data.pages, (p) => { currentPage = p; loadTransactions(); });
+  }
+
+  // --- CSV export ---
+
+  function exportCSV() {
+    const params = getFilterParams();
+    window.location.href = '/api/transactions/export?' + params;
+  }
+
+  // --- Transaction detail modal ---
+
+  function showDetail(uuid) {
+    if (!uuid) return Promise.resolve();
+    return guard('Chargement de la transaction', () => renderDetail(uuid));
+  }
+
+  async function renderDetail(uuid) {
+    const tx = await api('/api/transactions/' + encodeURIComponent(uuid));
+    if (!tx || tx.error) return;
+
+    document.getElementById('modalTitle').textContent = 'Transaction ' + (tx.uuid || '').slice(0, 12) + '...';
+
+    let html = '<div class="detail-grid">';
+
+    html += `<div class="detail-section">
+      <h4>Transaction</h4>
+      ${detailRow('UUID', tx.uuid)}
+      ${detailRow('ID', tx.transaction_id)}
+      ${detailRow('Type', tx.transaction_type)}
+      ${detailRow('Statut', tx.transaction_status)}
+      ${detailRow('Detail statut', detailedStatusLabel(tx.transaction_detailed_status))}
+      ${detailRow('Date locale', formatDate(tx.date_time))}
+      ${detailRow('Date GMT', formatDate(tx.date_time_gmt))}
+      ${detailRow('Date systeme', tx.system_date_time_iso)}
+      ${detailRow('Mode saisie', tx.input_mode)}
+      ${detailRow('Hors ligne', tx.offline ? 'Oui' : 'Non')}
+      ${detailRow('Test', tx.test_transaction ? 'Oui' : 'Non')}
+    </div>`;
+
+    html += `<div class="detail-section">
+      <h4>Montants</h4>
+      ${detailRow('Montant', formatAmount(tx.amount))}
+      ${detailRow('Pourboire', formatAmount(tx.tips_amount))}
+      ${detailRow('Don', formatAmount(tx.donation_amount))}
+      ${detailRow('Devise', tx.currency + ' (' + tx.currency_code + ')')}
+    </div>`;
+
+    html += `<div class="detail-section">
+      <h4>Carte</h4>
+      ${detailRow('PAN masque', tx.mean_of_payment)}
+      ${detailRow('Expiration', tx.mean_of_payment_expiration_date)}
+      ${detailRow('BIN8', tx.bin8)}
+      ${detailRow('Reseau', tx.scheme)}
+      ${detailRow('Marque', tx.id_brand)}
+      ${detailRow('AID', tx.aid)}
+      ${detailRow('Banque', tx.bank_code)}
+      ${detailRow('Pays emetteur', tx.issuer_country_code)}
+    </div>`;
+
+    html += `<div class="detail-section">
+      <h4>Autorisation</h4>
+      ${detailRow('Numero', tx.authorisation_number)}
+      ${detailRow('Code reponse', tx.authorisation_response_code)}
+      ${detailRow('Details', tx.authorisation_response_details)}
+    </div>`;
+
+    html += `<div class="detail-section">
+      <h4>Terminal</h4>
+      ${detailRow('Modele', tx.model)}
+      ${detailRow('N serie', tx.serial_number)}
+      ${detailRow('Alias', tx.pos_alias)}
+      ${detailRow('Fabricant', tx.terminal_manufacturer_id)}
+      ${detailRow('Caissier', tx.cashier_id)}
+    </div>`;
+
+    html += `<div class="detail-section">
+      <h4>Commercant</h4>
+      ${detailRow('Nom', tx.merchant)}
+      ${detailRow('Identifiant', tx.merchant_identifier)}
+      ${detailRow('ID', tx.id_merchant)}
+      ${detailRow('Contrat', tx.merchant_contract)}
+      ${detailRow('Ref commercant', tx.merchant_transaction_identifier)}
+      ${detailRow('Enseigne', tx.brand_label)}
+      ${detailRow('Magasin', tx.store_label)}
+    </div>`;
+
+    if (tx.merchant_ticket) {
+      html += `<div class="detail-section ticket-section">
+        <h4>Ticket commercant</h4>
+        <div class="ticket">${esc(tx.merchant_ticket)}</div>
+      </div>`;
+    }
+    if (tx.customer_ticket) {
+      html += `<div class="detail-section ticket-section">
+        <h4>Ticket client</h4>
+        <div class="ticket">${esc(tx.customer_ticket)}</div>
+      </div>`;
+    }
+
+    html += '</div>';
+
+    document.getElementById('modalBody').innerHTML = html;
+    document.getElementById('modalOverlay').classList.add('active');
+  }
+
+  // --- Session detail modal ---
+
+  function showSessionDetail(id) {
+    if (!id) return Promise.resolve();
+    return guard('Chargement de la remise', () => renderSessionDetail(id));
+  }
+
+  async function renderSessionDetail(id) {
+    const safeId = encodeURIComponent(id);
+    const [s, txData] = await Promise.all([
+      api('/api/sessions/' + safeId),
+      api('/api/sessions/' + safeId + '/transactions')
+    ]);
+    if (!s || s.error) return;
+
+    document.getElementById('modalTitle').textContent = 'Session ' + (s.session_number || '') + ' - ' + (s.terminal_identification || '');
+
+    let html = '<div class="detail-grid">';
+
+    html += `<div class="detail-section">
+      <h4>Session</h4>
+      ${detailRow('Numero session', s.session_number)}
+      ${detailRow('Sequence', s.sequence_number)}
+      ${detailRow('Terminal', s.terminal_identification)}
+      ${detailRow('Date session', formatDate(s.session_date_time))}
+      ${detailRow('Premiere TX', formatDate(s.first_transaction_time))}
+      ${detailRow('Derniere TX', formatDate(s.last_transaction_time))}
+      ${detailRow('Statut', s.status)}
+    </div>`;
+
+    html += `<div class="detail-section">
+      <h4>Volumes</h4>
+      ${detailRow('Total TX', s.nb_trs)}
+      ${detailRow('Debits', s.nb_debit)}
+      ${detailRow('Remboursements', s.nb_refund)}
+      ${detailRow('Abandons', s.nb_debit_abandonned)}
+      ${detailRow('Annulations debit', s.nb_reversal_debit)}
+      ${detailRow('Annulations credit', s.nb_reversal_refund)}
+    </div>`;
+
+    html += `<div class="detail-section">
+      <h4>Montants</h4>
+      ${detailRow('Total debits', formatAmount(s.total_amount_debit))}
+      ${detailRow('Total remboursements', formatAmount(s.total_amount_refund))}
+      ${detailRow('Total annul. debit', formatAmount(s.total_amount_reversal_debit))}
+      ${detailRow('Total annul. credit', formatAmount(s.total_amount_reversal_refund))}
+      ${detailRow('Devise', s.currency)}
+    </div>`;
+
+    html += `<div class="detail-section">
+      <h4>Commercant</h4>
+      ${detailRow('Nom', s.merchant_label || s.merchant_name)}
+      ${detailRow('Contrat', s.merchant_contract)}
+      ${detailRow('MCC', s.merchant_category_code)}
+      ${detailRow('ID', s.id_merchant)}
+      ${detailRow('Enseigne', s.brand_label)}
+    </div>`;
+
+    // Transactions list
+    const txs = (txData && txData.transactions) || [];
+    html += `<div class="detail-section ticket-section">
+      <h4>Transactions associees (${txs.length})</h4>`;
+    if (txs.length > 0) {
+      html += `<div style="overflow-x:auto"><table class="session-tx-table">
+        <thead><tr>
+          <th>Date</th><th>Montant</th><th>Pourboire</th><th>Type</th><th>Statut</th><th>Reseau</th><th>Carte</th><th>Saisie</th>
+        </tr></thead><tbody>`;
+      txs.forEach(tx => {
+        html += `<tr class="session-tx-row" data-tx-uuid="${esc(tx.uuid)}">
+          <td>${formatDate(tx.date_time)}</td>
+          <td class="amount">${formatAmount(tx.amount)}</td>
+          <td class="amount">${tx.tips_amount > 0 ? formatAmount(tx.tips_amount) : '-'}</td>
+          <td>${esc(tx.transaction_type) || '-'}</td>
+          <td>${statusBadge(tx.transaction_status)}</td>
+          <td>${esc(tx.scheme) || '-'}</td>
+          <td style="font-family:monospace;font-size:12px">${esc(tx.mean_of_payment) || '-'}</td>
+          <td>${esc(tx.input_mode) || '-'}</td>
+        </tr>`;
+      });
+      html += '</tbody></table></div>';
+    } else {
+      html += '<p style="color:var(--text-dim);font-size:13px;padding:12px 0">Aucune transaction trouvee pour ce terminal sur cette periode</p>';
+    }
+    html += '</div>';
+
+    if (s.full_receipt) {
+      html += `<div class="detail-section ticket-section">
+        <h4>Ticket de telecollecte</h4>
+        <div class="ticket">${esc(s.full_receipt)}</div>
+      </div>`;
+    }
+
+    html += '</div>';
+
+    document.getElementById('modalBody').innerHTML = html;
+    document.getElementById('modalOverlay').classList.add('active');
+  }
+
+  function detailRow(label, value) {
+    const v = value != null && value !== '' && value !== 'null' ? esc(String(value)) : '-';
+    return `<div class="detail-row"><span class="label">${esc(label)}</span><span class="val">${v}</span></div>`;
+  }
+
+  function closeModal() {
+    document.getElementById('modalOverlay').classList.remove('active');
+  }
+
+  // --- Sessions ---
+
+  function toggleSessSplit() {
+    sessSplitByApp = !sessSplitByApp;
+    const btn = document.getElementById('sessSplitBtn');
+    if (btn) btn.classList.toggle('active', sessSplitByApp);
+    renderSessionThead();
+    loadSessions();
+  }
+
+  function renderSessionThead() {
+    const thead = document.getElementById('sessThead');
+    if (sessSplitByApp) {
+      thead.innerHTML = '<tr><th>Date</th><th>Session</th><th>Terminal</th><th>Commercant</th><th>Reseau</th><th>Nb TX</th><th>Debit</th><th>Remboursement</th><th>Statut</th></tr>';
+    } else {
+      thead.innerHTML = '<tr><th>Date</th><th>Session</th><th>Terminal</th><th>Commercant</th><th>Nb TX</th><th>Debit</th><th>Remboursement</th><th>Statut</th></tr>';
+    }
+  }
+
+  function loadSessions() {
+    return guard('Chargement des remises', () => withPendingState('sessBody', renderSessions));
+  }
+
+  async function renderSessions() {
+    let url = '/api/sessions?page=' + sessPage + '&limit=50';
+    if (sessSplitByApp) url += '&splitByApp=1';
+    const data = await api(url);
+    const tbody = document.getElementById('sessBody');
+    const colCount = sessSplitByApp ? 9 : 8;
+
+    if (data.sessions.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="${colCount}">
+        <div class="empty-state">
+          <div class="icon">&#128230;</div>
+          <h3>Aucune remise</h3>
+          <p>Les sessions de reglement apparaitront ici</p>
+        </div>
+      </td></tr>`;
+    } else if (sessSplitByApp) {
+      let html = '';
+      data.sessions.forEach(s => {
+        const apps = s.applications || [];
+        if (apps.length > 0) {
+          // One row per application
+          apps.forEach((app, i) => {
+            const isFirst = i === 0;
+            html += `<tr class="sess-app-row" data-session-id="${esc(s.id)}">
+              <td>${isFirst ? formatDate(s.session_date_time) : ''}</td>
+              <td>${isFirst ? esc(s.session_number) : ''}</td>
+              <td>${isFirst ? (esc(s.terminal_identification) || '-') : ''}</td>
+              <td>${isFirst ? (esc(s.merchant_name || s.merchant_label) || '-') : ''}</td>
+              <td><span class="badge badge-scheme">${esc(app.scheme)}</span></td>
+              <td>${app.nb_trs}</td>
+              <td class="amount">${formatAmount(app.total_debit)}</td>
+              <td class="amount">${formatAmount(app.total_refund)}</td>
+              <td>${isFirst ? (esc(s.status) || '-') : ''}</td>
+            </tr>`;
+          });
+        } else {
+          // No application data - show session totals as fallback
+          html += `<tr data-session-id="${esc(s.id)}">
+            <td>${formatDate(s.session_date_time)}</td>
+            <td>${esc(s.session_number)}</td>
+            <td>${esc(s.terminal_identification) || '-'}</td>
+            <td>${esc(s.merchant_name || s.merchant_label) || '-'}</td>
+            <td><span style="color:var(--text-dim)">-</span></td>
+            <td>${s.nb_trs || 0}</td>
+            <td class="amount">${formatAmount(s.total_amount_debit)}</td>
+            <td class="amount">${formatAmount(s.total_amount_refund)}</td>
+            <td>${esc(s.status) || '-'}</td>
+          </tr>`;
+        }
+      });
+      tbody.innerHTML = html;
+    } else {
+      tbody.innerHTML = data.sessions.map(s => `
+        <tr data-session-id="${esc(s.id)}">
+          <td>${formatDate(s.session_date_time)}</td>
+          <td>${esc(s.session_number)}</td>
+          <td>${esc(s.terminal_identification) || '-'}</td>
+          <td>${esc(s.merchant_name || s.merchant_label) || '-'}</td>
+          <td>${s.nb_trs || 0}</td>
+          <td class="amount">${formatAmount(s.total_amount_debit)}</td>
+          <td class="amount">${formatAmount(s.total_amount_refund)}</td>
+          <td>${esc(s.status) || '-'}</td>
+        </tr>
+      `).join('');
+    }
+
+    document.getElementById('sessInfo').textContent = `${data.total} remise${data.total !== 1 ? 's' : ''}`;
+    renderPagination('sessPagination', data.page, data.pages, (p) => { sessPage = p; loadSessions(); });
+  }
+
+  // --- Charts ---
+
+  function loadCharts() {
+    return guard('Chargement des graphiques', renderCharts);
+  }
+
+  // Chart.js mesure le canvas a la creation : si une carte est restee en mode
+  // tableau, son canvas est masque et le graphique naitrait avec une taille
+  // nulle. On repasse donc toutes les cartes en mode graphique avant de tracer.
+  function resetChartTables() {
+    document.querySelectorAll('.chart-container.showing-table')
+      .forEach(card => card.classList.remove('showing-table'));
+    document.querySelectorAll('.chart-table.open')
+      .forEach(table => table.classList.remove('open'));
+    document.querySelectorAll('[data-action="toggleChartTable"]').forEach(btn => {
+      btn.classList.remove('active');
+      btn.textContent = 'Tableau';
+    });
+  }
+
+  async function renderCharts() {
+    resetChartTables();
+    const [daily, schemes, terminals] = await Promise.all([
+      api('/api/stats/daily?days=30'),
+      api('/api/stats/schemes'),
+      api('/api/stats/terminals')
+    ]);
+
+    const colors = getChartColors();
+    const chrome = chartChrome(colors);
+
+    // --- Volume quotidien : colonnes empilees ---
+    // Accepte / refuse est un etat, pas une identite : ce sont les couleurs de
+    // statut (reservees), jamais des teintes de serie.
+    const dailyData = daily.slice().reverse();
+    const dailyLabels = dailyData.map(d => d.day.slice(6, 8) + '/' + d.day.slice(4, 6));
+
+    if (chartDaily) chartDaily.destroy();
+    chartDaily = new Chart(document.getElementById('chartDaily'), {
+      type: 'bar',
+      data: {
+        labels: dailyLabels,
+        datasets: [
+          {
+            label: 'Acceptees',
+            data: dailyData.map(d => d.accepted),
+            backgroundColor: colors.good
+          },
+          {
+            label: 'Refusees',
+            data: dailyData.map(d => d.refused),
+            backgroundColor: colors.critical
+          }
+        ].map(ds => Object.assign(ds, {
+          // Ecart de 2px dans la couleur de la surface : c'est le blanc qui
+          // separe les segments, pas un contour dessine autour des marques.
+          borderColor: colors.surface,
+          borderWidth: 2,
+          borderRadius: 4,
+          borderSkipped: false,
+          maxBarThickness: 24
+        }))
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: true,
+        scales: {
+          x: axisStyle(colors, { stacked: true, grid: { display: false } }),
+          y: axisStyle(colors, { stacked: true, beginAtZero: true })
+        },
+        plugins: chrome
+      }
+    });
+
+    renderChartTable('tableDaily',
+      ['Jour', 'Acceptees', 'Refusees', 'Total'],
+      dailyData.map(d => [
+        d.day.slice(6, 8) + '/' + d.day.slice(4, 6) + '/' + d.day.slice(0, 4),
+        d.accepted, d.refused, d.count
+      ]));
+
+    // --- Repartition par reseau : anneau ---
+    // Part d'un tout, vu d'un coup d'oeil : au-dela de 6 segments les classes
+    // adjacentes se confondent, la queue est donc repliee sur "Autres".
+    const MAX_SLICES = 6;
+    let sliceData = schemes.slice(0, MAX_SLICES).map(s => ({ scheme: s.scheme, count: s.count }));
+    if (schemes.length > MAX_SLICES) {
+      const rest = schemes.slice(MAX_SLICES).reduce((sum, s) => sum + s.count, 0);
+      sliceData = sliceData.slice(0, MAX_SLICES - 1);
+      sliceData.push({ scheme: 'Autres', count: rest + schemes[MAX_SLICES - 1].count });
+    }
+
+    if (chartSchemes) chartSchemes.destroy();
+    chartSchemes = new Chart(document.getElementById('chartSchemes'), {
+      type: 'doughnut',
+      data: {
+        labels: sliceData.map(s => s.scheme),
+        datasets: [{
+          data: sliceData.map(s => s.count),
+          backgroundColor: sliceData.map((s, i) => colors.series[i]),
+          borderColor: colors.surface,
+          borderWidth: 2
+        }]
+      },
+      options: {
+        responsive: true,
+        cutout: '62%',
+        plugins: {
+          legend: Object.assign({ position: 'bottom' }, chrome.legend),
+          tooltip: chrome.tooltip
+        }
+      }
+    });
+
+    const schemeTotal = schemes.reduce((sum, s) => sum + s.count, 0) || 1;
+    renderChartTable('tableSchemes',
+      ['Reseau', 'Transactions', 'Part', 'Montant accepte'],
+      schemes.map(s => [
+        s.scheme, s.count,
+        (s.count / schemeTotal * 100).toFixed(1).replace('.', ',') + ' %',
+        formatAmount(s.amount)
+      ]));
+
+    // --- Activite par terminal : barres horizontales ---
+    // Une seule serie : une seule couleur pour toutes les barres, et pas de
+    // legende (le titre dit deja ce qui est trace).
+    if (chartTerminals) chartTerminals.destroy();
+    chartTerminals = new Chart(document.getElementById('chartTerminals'), {
+      type: 'bar',
+      data: {
+        labels: terminals.map(t => t.pos_alias || t.model || t.serial_number),
+        datasets: [{
+          label: 'Transactions',
+          data: terminals.map(t => t.count),
+          backgroundColor: colors.series[0],
+          borderRadius: 4,
+          maxBarThickness: 24
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        scales: {
+          x: axisStyle(colors, { beginAtZero: true }),
+          y: axisStyle(colors, { grid: { display: false } })
+        },
+        plugins: { legend: { display: false }, tooltip: chrome.tooltip }
+      }
+    });
+
+    renderChartTable('tableTerminals',
+      ['Terminal', 'N. serie', 'Transactions', 'Montant accepte'],
+      terminals.map(t => [
+        t.pos_alias || t.model || t.serial_number, t.serial_number, t.count, formatAmount(t.amount)
+      ]));
+  }
+
+  // Jumeau tabulaire de chaque graphique : aucune valeur n'est accessible
+  // uniquement par la couleur ou par une infobulle.
+  function renderChartTable(id, headers, rows) {
+    const container = document.getElementById(id);
+    if (!container) return;
+    if (rows.length === 0) {
+      container.innerHTML = '<p style="font-size:13px;color:var(--text-dim)">Aucune donnee</p>';
+      return;
+    }
+    container.innerHTML = '<table><thead><tr>' +
+      headers.map(h => `<th>${esc(h)}</th>`).join('') +
+      '</tr></thead><tbody>' +
+      rows.map(r => '<tr>' + r.map(c => `<td>${esc(c)}</td>`).join('') + '</tr>').join('') +
+      '</tbody></table>';
+  }
+
+  function toggleChartTable(button) {
+    const container = document.getElementById(button.dataset.chartTable);
+    const card = button.closest('.chart-container');
+    if (!container || !card) return;
+    const open = container.classList.toggle('open');
+    card.classList.toggle('showing-table', open);
+    button.classList.toggle('active', open);
+    button.textContent = open ? 'Graphique' : 'Tableau';
+  }
+
+  // --- Pagination ---
+
+  function renderPagination(containerId, page, pages, callback) {
+    const container = document.getElementById(containerId);
+    if (pages <= 1) { container.innerHTML = ''; return; }
+
+    container.innerHTML = `
+      <button ${page <= 1 ? 'disabled' : ''} data-page="${page - 1}">&laquo; Prec</button>
+      <span class="page-info">Page ${page} / ${pages}</span>
+      <button ${page >= pages ? 'disabled' : ''} data-page="${page + 1}">Suiv &raquo;</button>
+    `;
+
+    container.querySelectorAll('button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const p = parseInt(btn.dataset.page);
+        if (p >= 1 && p <= pages) callback(p);
+      });
+    });
+  }
+
+  // --- Tabs ---
+
+  function initTabs() {
+    document.querySelectorAll('.tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+        document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+        tab.classList.add('active');
+        document.getElementById('section-' + tab.dataset.tab).classList.add('active');
+
+        if (tab.dataset.tab === 'sessions') loadSessions();
+        if (tab.dataset.tab === 'stats') loadCharts();
+        if (tab.dataset.tab === 'settings') loadSettings();
+      });
+    });
+  }
+
+  // --- Auto-refresh ---
+
+  function startRefresh() {
+    refreshTimer = setInterval(() => {
+      loadStats();
+      const activeTab = document.querySelector('.tab.active').dataset.tab;
+      if (activeTab === 'transactions') {
+        loadTransactions();
+      } else if (activeTab === 'sessions') {
+        loadSessions();
+      }
+      // Charts don't auto-refresh (no need, they show historical data)
+      updateTimestamp();
+    }, REFRESH_INTERVAL);
+  }
+
+  function updateTimestamp() {
+    document.getElementById('lastUpdate').textContent =
+      'MAJ ' + new Date().toLocaleTimeString('fr-FR');
+  }
+
+  // --- Logout ---
+
+  function logout() {
+    window.location.href = '/logout';
+  }
+
+  // --- Keyboard ---
+
+  function initKeyboard() {
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeColumnChooser();
+        closeModal();
+      }
+    });
+    document.getElementById('modalOverlay').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeModal();
+    });
+    document.getElementById('filterSearch').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') applyFilters();
+    });
+    document.addEventListener('click', (e) => {
+      const wrapper = document.getElementById('columnChooserWrapper');
+      if (wrapper && !wrapper.contains(e.target)) {
+        closeColumnChooser();
+      }
+    });
+  }
+
+  // --- Delegation d'evenements ---
+  // Les gestionnaires etaient poses en attributs onclick="App.x('...')", ce qui
+  // melait donnees et code (une apostrophe dans un uuid ou un id commercant
+  // suffisait a injecter du JavaScript) et interdisait toute CSP stricte.
+  // Tout passe desormais par des attributs data-* et des ecouteurs delegues.
+
+  const ACTIONS = {
+    applyFilters: () => applyFilters(),
+    resetFilters: () => resetFilters(),
+    resetColumns: () => resetColumns(),
+    toggleColumnChooser: () => toggleColumnChooser(),
+    toggleTheme: () => toggleTheme(),
+    toggleSessSplit: () => toggleSessSplit(),
+    exportCSV: () => exportCSV(),
+    logout: () => logout(),
+    closeModal: () => closeModal(),
+    addMerchant: () => addMerchant(),
+    addServer: () => addServer(),
+    deleteMerchant: (el) => deleteMerchant(el.dataset.id),
+    deleteServer: (el) => deleteServer(el.dataset.id),
+    merchantInfo: (el) => showMerchantInfo(el.dataset.merchantId, el.dataset.merchantLabel),
+    toggleChartTable: (el) => toggleChartTable(el)
+  };
+
+  function initActions() {
+    document.addEventListener('click', (e) => {
+      const actionEl = e.target.closest('[data-action]');
+      if (actionEl) {
+        const handler = ACTIONS[actionEl.dataset.action];
+        if (handler) {
+          e.preventDefault();
+          handler(actionEl);
+        }
+        return;
+      }
+
+      const sortEl = e.target.closest('th.sortable[data-sort]');
+      if (sortEl) {
+        handleSort(sortEl.dataset.sort);
+        return;
+      }
+
+      // Un lien "Remise" a l'interieur d'une ligne de transaction doit ouvrir
+      // la remise, pas la transaction.
+      const sessionEl = e.target.closest('[data-session-id]');
+      if (sessionEl) {
+        e.preventDefault();
+        showSessionDetail(sessionEl.dataset.sessionId);
+        return;
+      }
+
+      const txEl = e.target.closest('[data-tx-uuid]');
+      if (txEl) {
+        e.preventDefault();
+        const uuid = txEl.dataset.txUuid;
+        // Depuis le detail d'une remise : on referme avant d'ouvrir la
+        // transaction, pour reutiliser la meme fenetre modale.
+        if (txEl.classList.contains('session-tx-row')) {
+          closeModal();
+          setTimeout(() => showDetail(uuid), 200);
+        } else {
+          showDetail(uuid);
+        }
+      }
+    });
+
+    const passwordForm = document.getElementById('passwordForm');
+    if (passwordForm) {
+      passwordForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        changePassword();
+      });
+    }
+  }
+
+  // --- Settings ---
+
+  function loadSettings() {
+    return guard('Chargement de la configuration', renderSettings);
+  }
+
+  async function renderSettings() {
+    const [merchants, servers] = await Promise.all([
+      api('/api/merchants'),
+      api('/api/servers')
+    ]);
+
+    const merchantsBody = document.getElementById('merchantsBody');
+    if (merchants.length === 0) {
+      merchantsBody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-dim)">Aucun ID commercant configure</td></tr>';
+    } else {
+      merchantsBody.innerHTML = merchants.map(m => `
+        <tr>
+          <td>${esc(m.label) || '-'}</td>
+          <td style="font-family:monospace">${esc(m.merchant_id)}</td>
+          <td><button class="btn btn-info btn-small" data-action="merchantInfo"
+              data-merchant-id="${esc(m.merchant_id)}"
+              data-merchant-label="${esc(m.label || m.merchant_id)}">&#9432; Info TPE</button></td>
+          <td><button class="btn btn-danger btn-small" data-action="deleteMerchant"
+              data-id="${esc(m.id)}">Supprimer</button></td>
+        </tr>
+      `).join('');
+    }
+
+    const serversBody = document.getElementById('serversBody');
+    if (servers.length === 0) {
+      serversBody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:var(--text-dim)">Aucun serveur configure</td></tr>';
+    } else {
+      serversBody.innerHTML = servers.map(s => `
+        <tr>
+          <td>${esc(s.label) || '-'}</td>
+          <td style="font-family:monospace">${esc(s.url)}</td>
+          <td><button class="btn btn-danger btn-small" data-action="deleteServer"
+              data-id="${esc(s.id)}">Supprimer</button></td>
+        </tr>
+      `).join('');
+    }
+  }
+
+  // Les mutations ignoraient totalement le resultat de fetch : un rejet du
+  // serveur (validation, session expiree) passait inapercu.
+  function addMerchant() {
+    return guard('Ajout du commercant', async () => {
+      const merchantId = document.getElementById('merchantId').value.trim();
+      const label = document.getElementById('merchantLabel').value.trim();
+      if (!merchantId) return;
+      await apiSend('/api/merchants', 'POST', { merchantId, label });
+      document.getElementById('merchantId').value = '';
+      document.getElementById('merchantLabel').value = '';
+      await renderSettings();
+    });
+  }
+
+  function deleteMerchant(id) {
+    return guard('Suppression du commercant', async () => {
+      await apiSend('/api/merchants/' + encodeURIComponent(id), 'DELETE');
+      await renderSettings();
+    });
+  }
+
+  function addServer() {
+    return guard('Ajout du serveur', async () => {
+      const url = document.getElementById('serverUrl').value.trim();
+      const label = document.getElementById('serverLabel').value.trim();
+      if (!url) return;
+      await apiSend('/api/servers', 'POST', { url, label });
+      document.getElementById('serverUrl').value = '';
+      document.getElementById('serverLabel').value = '';
+      await renderSettings();
+    });
+  }
+
+  function deleteServer(id) {
+    return guard('Suppression du serveur', async () => {
+      await apiSend('/api/servers/' + encodeURIComponent(id), 'DELETE');
+      await renderSettings();
+    });
+  }
+
+  function showMerchantInfo(merchantId, label) {
+    return guard('Chargement des TPE', () => renderMerchantInfo(merchantId, label));
+  }
+
+  async function renderMerchantInfo(merchantId, label) {
+    const info = await api('/api/merchants/' + encodeURIComponent(merchantId) + '/info');
+
+    document.getElementById('modalTitle').textContent = 'Info TPE - ' + (label || merchantId);
+
+    let html = '<div class="merchant-info-summary">';
+    html += `<div class="stat-card accent" style="margin-bottom:20px">
+      <div class="label">Nombre de TPE</div>
+      <div class="value">${info.tpe_count}</div>
+      <div class="sub">pour le commercant ${esc(merchantId)}</div>
+    </div>`;
+    html += '</div>';
+
+    if (info.tpes.length === 0) {
+      html += '<div class="empty-state" style="padding:30px"><div class="icon">&#128179;</div><h3>Aucun TPE trouve</h3><p>Aucune transaction enregistree pour ce commercant</p></div>';
+    } else {
+      html += '<table style="width:100%;border-collapse:collapse">';
+      html += '<thead><tr>';
+      html += '<th>Terminal</th><th>Modele</th><th>N Serie</th><th>Transactions</th><th>Derniere TX</th><th>Application Payment</th>';
+      html += '</tr></thead><tbody>';
+      info.tpes.forEach(t => {
+        const appInfo = [];
+        if (t.application_name) appInfo.push(esc(t.application_name));
+        if (t.application_version) appInfo.push('v' + esc(t.application_version));
+        const appStr = appInfo.length > 0 ? appInfo.join(' ') : '<span style="color:var(--text-dim)">-</span>';
+
+        html += `<tr>
+          <td>${esc(t.pos_alias) || '-'}</td>
+          <td>${esc(t.model) || '-'}</td>
+          <td style="font-family:monospace;font-size:12px">${esc(t.serial_number)}</td>
+          <td>${t.tx_count}</td>
+          <td>${formatDate(t.last_transaction)}</td>
+          <td>${appStr}</td>
+        </tr>`;
+      });
+      html += '</tbody></table>';
+    }
+
+    document.getElementById('modalBody').innerHTML = html;
+    document.getElementById('modalOverlay').classList.add('active');
+  }
+
+  async function changePassword() {
+    const msgEl = document.getElementById('passwordMsg');
+    const oldPassword = document.getElementById('oldPassword').value;
+    const newPassword = document.getElementById('newPassword').value;
+    const confirmPassword = document.getElementById('confirmPassword').value;
+
+    if (!oldPassword || !newPassword || !confirmPassword) {
+      msgEl.textContent = 'Veuillez remplir tous les champs';
+      msgEl.className = 'settings-msg error';
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      msgEl.textContent = 'Les mots de passe ne correspondent pas';
+      msgEl.className = 'settings-msg error';
+      return;
+    }
+
+    try {
+      await apiSend('/change-password', 'POST', { oldPassword, newPassword });
+      msgEl.textContent = 'Mot de passe modifie avec succes';
+      msgEl.className = 'settings-msg success';
+      document.getElementById('oldPassword').value = '';
+      document.getElementById('newPassword').value = '';
+      document.getElementById('confirmPassword').value = '';
+    } catch (e) {
+      msgEl.textContent = e.message || 'Erreur lors du changement';
+      msgEl.className = 'settings-msg error';
+    }
+  }
+
+  // --- Init ---
+
+  async function init() {
+    initTheme();
+    initTabs();
+    initKeyboard();
+    initActions();
+    loadVisibleColumns();
+    renderTransactionThead();
+    // guard() absorbe deja les erreurs : un appel en echec n'empeche plus les
+    // deux autres de s'afficher.
+    await Promise.all([loadStats(), loadFilters(), loadTransactions()]);
+    updateTimestamp();
+    startRefresh();
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+
+  // Expose uniquement ce qui reste utile depuis la console ; l'interface ne
+  // depend plus de cet objet global.
+  return {
+    applyFilters, resetFilters, showDetail, showSessionDetail,
+    closeModal, exportCSV, toggleTheme, logout, handleSort,
+    changePassword, addMerchant, deleteMerchant, addServer, deleteServer,
+    showMerchantInfo,
+    toggleColumnChooser, resetColumns,
+    toggleSessSplit
+  };
+})();

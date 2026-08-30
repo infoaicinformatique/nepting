@@ -1,0 +1,193 @@
+{
+  "name": "Nepting IPN/ISN Receiver",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "1af2c39e-5097-461c-b505-188757e7e9eb",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Webhook Nepting",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "webhookId": "1af2c39e-5097-461c-b505-188757e7e9eb",
+      "notes": "rawBody retire : le corps doit etre parse en JSON pour que le noeud IF puisse lire sessionNumber."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "condition-isn",
+              "leftValue": "={{ $json.body.sessionNumber !== undefined || $json.body.terminalIdentification !== undefined }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "IPN or ISN?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [470, 300],
+      "notes": "Branche VRAIE = ISN, branche FAUSSE = IPN. transactionList ne peut pas servir de discriminant : ce champ existe AUSSI dans l'ISN (spec ISN, niveau session), les remises partaient donc vers /api/transactions. La condition compare desormais un booleen a un operateur booleen, et non a la chaine \"true\" en mode strict."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://nepting:3055/api/sessions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.NEPTING_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "a1b2c3d4-0007-4000-8000-000000000007",
+      "name": "Send ISN to Backoffice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 180],
+      "notes": "x-api-key explicite : on ne depend plus du champ apitoken transmis par Nepting, qui peut etre vide (cf. exemples des specs). NEPTING_API_KEY doit valoir API_KEY du .env du backoffice."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://nepting:3055/api/transactions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.NEPTING_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "a1b2c3d4-0006-4000-8000-000000000006",
+      "name": "Send IPN to Backoffice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 420],
+      "notes": "x-api-key explicite : on ne depend plus du champ apitoken transmis par Nepting, qui peut etre vide (cf. exemples des specs). NEPTING_API_KEY doit valoir API_KEY du .env du backoffice."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\": \"true\"}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Respond OK to Nepting",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [950, 300],
+      "notes": "Place APRES les appels au backoffice. Il etait branche en parallele du webhook : Nepting recevait status=true meme backoffice arrete, supprimait la notification, et la transaction etait definitivement perdue. Si un appel HTTP echoue, ce noeud n'est jamais atteint, n8n renvoie une 5xx et Nepting rejoue automatiquement chaque minute pendant 4h."
+    }
+  ],
+  "connections": {
+    "Webhook Nepting": {
+      "main": [
+        [
+          {
+            "node": "IPN or ISN?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IPN or ISN?": {
+      "main": [
+        [
+          {
+            "node": "Send ISN to Backoffice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send IPN to Backoffice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send ISN to Backoffice": {
+      "main": [
+        [
+          {
+            "node": "Respond OK to Nepting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send IPN to Backoffice": {
+      "main": [
+        [
+          {
+            "node": "Respond OK to Nepting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "nepting"
+    },
+    {
+      "name": "monetique"
+    }
+  ]
+}

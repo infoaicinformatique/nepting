@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nepting - Monitoring TPE</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#9678;</text></svg>">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+
+  <header class="header">
+    <h1><span>&#9678;</span> Nepting TPE</h1>
+    <div class="header-right">
+      <button class="theme-toggle" id="themeToggle" data-action="toggleTheme" title="Changer le theme">&#9790;</button>
+      <div class="live-indicator">
+        <div class="live-dot"></div>
+        <span id="lastUpdate">--</span>
+      </div>
+      <button class="btn btn-small" data-action="logout">Deconnexion</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="transactions">Transactions</button>
+    <button class="tab" data-tab="sessions">Remises</button>
+    <button class="tab" data-tab="stats">Statistiques</button>
+    <button class="tab" data-tab="settings">Configuration</button>
+  </nav>
+
+  <main class="main">
+
+    <div id="globalError" class="error-bar" hidden></div>
+
+    <!-- TRANSACTIONS TAB -->
+    <section id="section-transactions" class="section active">
+
+      <div id="anomalyBar"></div>
+      <div class="stats-grid" id="statsCards"></div>
+
+      <div class="filters" id="filtersBar">
+        <div class="filter-group">
+          <label>Statut</label>
+          <select id="filterStatus">
+            <option value="">Tous</option>
+            <option value="ACCEPTED">Acceptees</option>
+            <option value="REFUSED">Refusees</option>
+          </select>
+        </div>
+        <div class="filter-group">
+          <label>Type</label>
+          <select id="filterType"><option value="">Tous</option></select>
+        </div>
+        <div class="filter-group">
+          <label>Reseau</label>
+          <select id="filterScheme"><option value="">Tous</option></select>
+        </div>
+        <div class="filter-group">
+          <label>Terminal</label>
+          <select id="filterTerminal"><option value="">Tous</option></select>
+        </div>
+        <div class="filter-group">
+          <label>Date debut</label>
+          <input type="date" id="filterDateFrom">
+        </div>
+        <div class="filter-group">
+          <label>Date fin</label>
+          <input type="date" id="filterDateTo">
+        </div>
+        <div class="filter-group">
+          <label>Recherche</label>
+          <input type="text" id="filterSearch" placeholder="Carte, UUID..." autocomplete="off">
+        </div>
+        <div class="filter-actions">
+          <button class="btn btn-primary" data-action="applyFilters">Filtrer</button>
+          <button class="btn" data-action="resetFilters">Reset</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <div class="table-header">
+          <h3>Transactions <span class="new-badge" id="newBadge" style="display:none"></span></h3>
+          <div class="table-header-actions">
+            <div class="column-chooser-wrapper" id="columnChooserWrapper">
+              <button class="btn btn-small" data-action="toggleColumnChooser" title="Choisir les colonnes">&#9881; Colonnes</button>
+              <div class="column-chooser-dropdown" id="columnChooserDropdown">
+                <div class="cc-header">Colonnes visibles</div>
+                <div class="cc-list" id="ccList"></div>
+                <div class="cc-footer">
+                  <button class="btn btn-small" data-action="resetColumns">Reinitialiser</button>
+                </div>
+              </div>
+            </div>
+            <button class="btn btn-small" data-action="exportCSV">&#128229; CSV</button>
+            <span class="table-info" id="txInfo"></span>
+          </div>
+        </div>
+        <div style="overflow-x: auto;">
+          <table>
+            <thead id="txThead"></thead>
+            <tbody id="txBody"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="txPagination"></div>
+      </div>
+
+    </section>
+
+    <!-- SESSIONS TAB -->
+    <section id="section-sessions" class="section">
+
+      <div class="table-wrap">
+        <div class="table-header">
+          <h3>Remises / Sessions de reglement</h3>
+          <div class="table-header-actions">
+            <button class="btn btn-small btn-toggle" id="sessSplitBtn" data-action="toggleSessSplit" title="Ventiler par reseau">&#9881; Par reseau</button>
+            <span class="table-info" id="sessInfo"></span>
+          </div>
+        </div>
+        <div style="overflow-x: auto;">
+          <table>
+            <thead id="sessThead">
+              <tr>
+                <th>Date</th>
+                <th>Session</th>
+                <th>Terminal</th>
+                <th>Commercant</th>
+                <th>Nb TX</th>
+                <th>Debit</th>
+                <th>Remboursement</th>
+                <th>Statut</th>
+              </tr>
+            </thead>
+            <tbody id="sessBody"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="sessPagination"></div>
+      </div>
+
+    </section>
+
+    <!-- STATS TAB -->
+    <section id="section-stats" class="section">
+
+      <div class="charts-grid">
+        <div class="chart-container">
+          <div class="chart-header">
+            <h3>Volume quotidien (30 jours)</h3>
+            <button class="btn btn-small" data-action="toggleChartTable" data-chart-table="tableDaily">Tableau</button>
+          </div>
+          <canvas id="chartDaily"></canvas>
+          <div class="chart-table" id="tableDaily"></div>
+        </div>
+        <div class="chart-container">
+          <div class="chart-header">
+            <h3>Repartition par reseau</h3>
+            <button class="btn btn-small" data-action="toggleChartTable" data-chart-table="tableSchemes">Tableau</button>
+          </div>
+          <canvas id="chartSchemes"></canvas>
+          <div class="chart-table" id="tableSchemes"></div>
+        </div>
+        <div class="chart-container">
+          <div class="chart-header">
+            <h3>Activite par terminal</h3>
+            <button class="btn btn-small" data-action="toggleChartTable" data-chart-table="tableTerminals">Tableau</button>
+          </div>
+          <canvas id="chartTerminals"></canvas>
+          <div class="chart-table" id="tableTerminals"></div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- SETTINGS TAB -->
+    <section id="section-settings" class="section">
+
+      <div class="settings-grid">
+
+        <div class="settings-section">
+          <h3>Compte</h3>
+          <form id="passwordForm" autocomplete="off">
+            <div class="form-group">
+              <label for="oldPassword">Ancien mot de passe</label>
+              <input type="password" id="oldPassword" autocomplete="current-password">
+            </div>
+            <div class="form-group">
+              <label for="newPassword">Nouveau mot de passe</label>
+              <input type="password" id="newPassword" autocomplete="new-password">
+            </div>
+            <div class="form-group">
+              <label for="confirmPassword">Confirmer le mot de passe</label>
+              <input type="password" id="confirmPassword" autocomplete="new-password">
+            </div>
+            <button type="submit" class="btn btn-primary">Changer le mot de passe</button>
+            <div id="passwordMsg" class="settings-msg"></div>
+          </form>
+        </div>
+
+        <div class="settings-section">
+          <h3>ID Commercants</h3>
+          <div class="settings-add-row">
+            <input type="text" id="merchantLabel" placeholder="Label (optionnel)">
+            <input type="text" id="merchantId" placeholder="ID commercant">
+            <button class="btn btn-add" data-action="addMerchant">+ Ajouter</button>
+          </div>
+          <table class="settings-table">
+            <thead>
+              <tr>
+                <th>Label</th>
+                <th>ID Commercant</th>
+                <th></th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="merchantsBody"></tbody>
+          </table>
+        </div>
+
+        <div class="settings-section">
+          <h3>Serveurs Nepting</h3>
+          <div class="settings-add-row">
+            <input type="text" id="serverLabel" placeholder="Label (optionnel)">
+            <input type="text" id="serverUrl" placeholder="URL du serveur">
+            <button class="btn btn-add" data-action="addServer">+ Ajouter</button>
+          </div>
+          <table class="settings-table">
+            <thead>
+              <tr>
+                <th>Label</th>
+                <th>URL</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="serversBody"></tbody>
+          </table>
+        </div>
+
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- Transaction / Session Detail Modal -->
+  <div class="modal-overlay" id="modalOverlay">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="modalTitle">Detail</h2>
+        <button class="modal-close" data-action="closeModal">&times;</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <script src="/js/vendor/chart.umd.min.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

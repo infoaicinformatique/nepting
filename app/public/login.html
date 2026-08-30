@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nepting - Connexion</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#9678;</text></svg>">
+  <link rel="stylesheet" href="/css/style.css">
+  <style>
+    .login-container {
+      display: flex; justify-content: center; align-items: center;
+      min-height: 100vh; padding: var(--s5);
+    }
+    .login-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius-lg); padding: var(--s10) var(--s8);
+      max-width: 400px; width: 100%; box-shadow: var(--shadow-lg);
+    }
+    .login-card h1 {
+      margin-bottom: var(--s2); font-size: 19px; font-weight: 600;
+      letter-spacing: -0.01em;
+      display: flex; align-items: center; gap: var(--s3);
+    }
+    /* Meme pastille de marque que dans l'en-tete du dashboard */
+    .login-card h1 span {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 36px; height: 36px; border-radius: 11px;
+      background: var(--accent-wash); color: var(--accent); font-size: 19px;
+    }
+    .login-card .subtitle {
+      color: var(--text-dim); margin-bottom: var(--s8); font-size: 13px;
+    }
+    .login-card label {
+      display: block; font-size: 11px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.05em; color: var(--text-dim); margin-bottom: 6px;
+    }
+    .login-card input[type="text"],
+    .login-card input[type="password"] {
+      width: 100%; padding: 10px var(--s3);
+      border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+      background: var(--surface-sunken); color: var(--text); font-size: 14px;
+      margin-bottom: var(--s4); box-sizing: border-box;
+      font-family: inherit; transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .login-card input:focus {
+      outline: none; border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-wash);
+    }
+    .login-card button {
+      width: 100%; padding: 11px; border: none; border-radius: var(--radius-sm);
+      background: var(--accent); color: #fff; font-size: 14px; font-weight: 600;
+      font-family: inherit; cursor: pointer; margin-top: var(--s2);
+      transition: background 0.15s;
+      box-shadow: var(--shadow-sm);
+    }
+    .login-card button:hover { background: var(--accent-hover); }
+    .login-error {
+      background: var(--critical-wash); color: var(--critical);
+      border: 1px solid var(--critical);
+      padding: var(--s3); border-radius: var(--radius-sm);
+      margin-bottom: var(--s4); font-size: 13px; display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="login-container">
+    <div class="login-card">
+      <h1><span>&#9678;</span> Nepting TPE</h1>
+      <p class="subtitle">Monitoring des transactions</p>
+      <div class="login-error" id="loginError">Identifiants incorrects</div>
+      <form method="POST" action="/login">
+        <label for="username">Utilisateur</label>
+        <input type="text" id="username" name="username" required autocomplete="username">
+        <label for="password">Mot de passe</label>
+        <input type="password" id="password" name="password" required autocomplete="current-password">
+        <button type="submit">Se connecter</button>
+      </form>
+    </div>
+  </div>
+  <script src="/js/login.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Sauvegardes locales (dumps SQLite, copies avant rotation)
+backups/
+*.avant-*
+
+# Données runtime
+*.sqlite
+*.sqlite-journal
+*.db
+data/
+logs/
+*.log
+
+# Dépendances
+node_modules/
+
+# Divers
+.DS_Store

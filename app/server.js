@@ -1,0 +1,362 @@
+const express = require('express');
+const crypto = require('crypto');
+const path = require('path');
+const logger = require('./services/logger');
+const db = require('./services/database');
+const { ingestTransaction, ingestSession, dashboardRouter } = require('./routes/api');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const SESSION_SECRET = process.env.SESSION_SECRET;
+const SESSION_MAX_AGE_HOURS = parseInt(process.env.SESSION_MAX_AGE_HOURS) || 24;
+const SESSION_MAX_AGE_MS = SESSION_MAX_AGE_HOURS * 3600 * 1000;
+const MIN_PASSWORD_LENGTH = parseInt(process.env.MIN_PASSWORD_LENGTH) || 8;
+
+// --- Verifications de demarrage (fail-closed) ---
+
+if (!SESSION_SECRET || SESSION_SECRET === 'change-me-please') {
+  logger.error('SESSION_SECRET absent ou laisse a sa valeur par defaut : demarrage refuse');
+  process.exit(1);
+}
+if (!process.env.API_KEY) {
+  // Avant, une API_KEY absente desactivait silencieusement toute
+  // authentification sur les endpoints d'ingestion.
+  logger.error('API_KEY absente : les endpoints d\'ingestion seraient ouverts, demarrage refuse');
+  process.exit(1);
+}
+
+db.bootstrapPassword();
+
+// Derriere Nginx Proxy Manager : sans cela req.ip vaut l'IP du proxy et
+// X-Forwarded-For, lu brut, etait falsifiable (contournement du rate limit et
+// pollution des journaux).
+const rawTrustProxy = process.env.TRUST_PROXY;
+const TRUST_PROXY = !rawTrustProxy
+  ? 1
+  : (/^\d+$/.test(rawTrustProxy) ? parseInt(rawTrustProxy, 10) : rawTrustProxy);
+app.set('trust proxy', TRUST_PROXY);
+app.disable('x-powered-by');
+
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true }));
+
+// --- En-tetes de securite ---
+
+app.use((req, res, next) => {
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'",
+    "script-src 'self'",
+    // Les gabarits du dashboard posent des attributs style= en ligne.
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'"
+  ].join('; '));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
+
+// --- Session token helpers (HMAC-signed cookies) ---
+
+function b64urlEncode(str) {
+  return Buffer.from(str, 'utf8').toString('base64url');
+}
+
+function sign(payloadStr) {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(payloadStr).digest('hex');
+}
+
+function createSessionToken(username) {
+  const payload = JSON.stringify({ user: username, ts: Date.now() });
+  return b64urlEncode(payload) + '.' + sign(payload);
+}
+
+function verifySessionToken(token) {
+  if (!token) return null;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx === -1) return null;
+  const b64 = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+
+  let payloadStr;
+  try {
+    payloadStr = Buffer.from(b64, 'base64url').toString('utf8');
+  } catch (e) {
+    return null;
+  }
+
+  const expected = sign(payloadStr);
+  // timingSafeEqual leve une RangeError si les longueurs different : un cookie
+  // tronque ou non hexadecimal renvoyait une 500 sur toutes les pages, y
+  // compris la redirection vers le login.
+  const sigBuf = Buffer.from(sig, 'hex');
+  const expectedBuf = Buffer.from(expected, 'hex');
+  if (sigBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
+
+  let session;
+  try {
+    session = JSON.parse(payloadStr);
+  } catch (e) {
+    return null;
+  }
+  if (!session || typeof session.user !== 'string' || typeof session.ts !== 'number') return null;
+
+  // Expiration reellement verifiee cote serveur : le Max-Age du cookie n'est
+  // qu'une indication au navigateur.
+  const age = Date.now() - session.ts;
+  if (!Number.isFinite(age) || age < 0 || age > SESSION_MAX_AGE_MS) return null;
+
+  // Tout jeton emis avant le dernier changement de mot de passe est revoque.
+  if (session.ts < db.getPasswordChangedAt()) return null;
+
+  return session;
+}
+
+function parseCookies(header) {
+  const cookies = {};
+  if (!header) return cookies;
+  header.split(';').forEach(c => {
+    const idx = c.indexOf('=');
+    if (idx === -1) return;
+    const k = c.slice(0, idx).trim();
+    const v = c.slice(idx + 1).trim();
+    if (!k) return;
+    try {
+      cookies[k] = decodeURIComponent(v);
+    } catch (e) {
+      cookies[k] = v;
+    }
+  });
+  return cookies;
+}
+
+function sessionCookie(req, token, maxAgeSeconds) {
+  const secure = req.secure || process.env.COOKIE_SECURE === '1';
+  return `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}` +
+    (secure ? '; Secure' : '');
+}
+
+// --- API key auth middleware (POST ingestion endpoints) ---
+
+function safeEqual(a, b) {
+  const bufA = Buffer.from(String(a ?? ''), 'utf8');
+  const bufB = Buffer.from(String(b ?? ''), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function apiKeyAuth(req, res, next) {
+  const apiKey = process.env.API_KEY;
+  const provided = req.headers['x-api-key'] || (req.body && req.body.apitoken);
+  if (!safeEqual(provided, apiKey)) {
+    logger.warn('Invalid API key', { ip: req.ip, path: req.path });
+    // La trace est conservee sans le corps du message : un appelant non
+    // authentifie ne doit pas pouvoir remplir la base.
+    try {
+      db.logNotification(req.path.includes('sessions') ? 'ISN' : 'IPN', null, req.ip, 503,
+        'Rejet : cle API invalide ou absente');
+    } catch (e) {
+      logger.error('Impossible de journaliser le rejet', { error: e.message });
+    }
+    // 503 et non 401 : d'apres les specs IPN/ISN, tout code 300-499 fait
+    // conserver la notification pour un rejeu MANUEL (intervention du support),
+    // alors qu'un 5xx declenche le rejeu automatique toutes les minutes pendant
+    // 4h. Une cle mal configuree ne doit pas faire perdre les transactions.
+    return res.status(503).json({ error: 'Ingestion indisponible' });
+  }
+  next();
+}
+
+// --- Rate limiting middleware (in-memory) ---
+
+const RATE_LIMIT_WINDOW = 60000;
+const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX) || 120;
+const LOGIN_RATE_LIMIT_MAX = parseInt(process.env.LOGIN_RATE_LIMIT_MAX) || 10;
+const LOGIN_RATE_LIMIT_WINDOW = 15 * 60000;
+
+function createRateLimiter({ windowMs, max, onLimit }) {
+  const hits = new Map();
+
+  setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of hits) {
+      if (now - entry.start > windowMs) hits.delete(key);
+    }
+  }, windowMs).unref();
+
+  return function rateLimit(req, res, next) {
+    const key = req.ip;
+    const now = Date.now();
+    let entry = hits.get(key);
+    if (!entry || now - entry.start > windowMs) {
+      entry = { start: now, count: 0 };
+      hits.set(key, entry);
+    }
+    entry.count++;
+    if (entry.count > max) {
+      logger.warn('Rate limit exceeded', { ip: key, path: req.path });
+      return onLimit(req, res);
+    }
+    next();
+  };
+}
+
+// Sur l'ingestion : 503 plutot que 429, pour la meme raison que ci-dessus
+// (un 4xx fait sortir la notification du rejeu automatique de Nepting).
+const ingestRateLimit = createRateLimiter({
+  windowMs: RATE_LIMIT_WINDOW,
+  max: RATE_LIMIT_MAX,
+  onLimit: (req, res) => res.status(503).json({ error: 'Trop de requetes, reessayez' })
+});
+
+const loginRateLimit = createRateLimiter({
+  windowMs: LOGIN_RATE_LIMIT_WINDOW,
+  max: LOGIN_RATE_LIMIT_MAX,
+  onLimit: (req, res) => res.redirect('/login.html?error=rate')
+});
+
+// --- Dashboard auth middleware ---
+
+function dashboardAuth(req, res, next) {
+  const cookies = parseCookies(req.headers.cookie);
+  const session = verifySessionToken(cookies.session);
+  if (session && session.user) {
+    req.session = session;
+    return next();
+  }
+  if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Not authenticated' });
+  res.redirect('/login.html');
+}
+
+// Defense en profondeur au-dessus de SameSite=Strict : on refuse une requete
+// mutante dont l'Origin annonce un autre site.
+function sameOriginOnly(req, res, next) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  const origin = req.headers.origin;
+  if (!origin) return next();
+  const expected = `${req.protocol}://${req.headers.host}`;
+  if (origin !== expected) {
+    logger.warn('Origine croisee refusee', { origin, expected, path: req.path });
+    return res.status(403).json({ error: 'Origine non autorisee' });
+  }
+  next();
+}
+
+// =============================================
+// ROUTE REGISTRATION ORDER
+// =============================================
+
+// 1. Health check (unauthenticated)
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', uptime: process.uptime(), timestamp: new Date().toISOString() });
+});
+
+// 2. Login page assets (unauthenticated)
+app.get('/login.html', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'login.html'));
+});
+app.use('/css', express.static(path.join(__dirname, 'public', 'css')));
+app.get('/js/login.js', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'js', 'login.js'));
+});
+
+// 3. Login/logout endpoints (unauthenticated, mais limites en debit)
+app.post('/login', loginRateLimit, (req, res) => {
+  const { username, password } = req.body;
+  const authUser = process.env.AUTH_USER || 'admin';
+
+  if (username === authUser && db.verifyPassword(password)) {
+    const token = createSessionToken(username);
+    res.setHeader('Set-Cookie', sessionCookie(req, token, SESSION_MAX_AGE_HOURS * 3600));
+    return res.redirect('/');
+  }
+  logger.warn('Echec de connexion', { ip: req.ip, user: String(username || '').slice(0, 64) });
+  res.redirect('/login.html?error=1');
+});
+
+app.get('/logout', (req, res) => {
+  res.setHeader('Set-Cookie', sessionCookie(req, '', 0));
+  res.redirect('/login.html');
+});
+
+// 4. Ingestion endpoints (API key + rate limit, no dashboard auth)
+app.post('/api/transactions', ingestRateLimit, apiKeyAuth, ingestTransaction);
+app.post('/api/sessions', ingestRateLimit, apiKeyAuth, ingestSession);
+
+// 5. Dashboard auth for everything below
+app.use(dashboardAuth);
+app.use(sameOriginOnly);
+
+// 6. Change password (protected)
+app.post('/change-password', (req, res) => {
+  const { oldPassword, newPassword } = req.body;
+
+  if (!oldPassword || !newPassword) {
+    return res.status(400).json({ error: 'Ancien et nouveau mot de passe requis' });
+  }
+  if (!db.verifyPassword(oldPassword)) {
+    logger.warn('Changement de mot de passe refuse : ancien mot de passe incorrect', { ip: req.ip });
+    return res.status(403).json({ error: 'Ancien mot de passe incorrect' });
+  }
+  if (String(newPassword).length < MIN_PASSWORD_LENGTH) {
+    return res.status(400).json({
+      error: `Le nouveau mot de passe doit contenir au moins ${MIN_PASSWORD_LENGTH} caracteres`
+    });
+  }
+  if (newPassword === oldPassword) {
+    return res.status(400).json({ error: 'Le nouveau mot de passe doit etre different de l\'ancien' });
+  }
+
+  // Stocke hache dans la base, donc dans le volume Docker : le changement
+  // survit au redemarrage, contrairement a l'ecriture dans /app/.env qui
+  // echouait silencieusement.
+  db.setPassword(newPassword);
+
+  // setPassword revoque toutes les sessions : on en redonne une a l'auteur du
+  // changement pour ne pas le deconnecter.
+  const token = createSessionToken(req.session.user);
+  res.setHeader('Set-Cookie', sessionCookie(req, token, SESSION_MAX_AGE_HOURS * 3600));
+
+  logger.info('Password changed successfully', { user: req.session.user, ip: req.ip });
+  res.json({ success: true });
+});
+
+// 7. Protected static files
+app.use(express.static(path.join(__dirname, 'public')));
+
+// 8. Protected dashboard API routes
+app.use('/api', dashboardRouter);
+
+// 9. Gestionnaire d'erreurs : toute exception non rattrapee donne une reponse
+// JSON propre plutot qu'une trace Express.
+app.use((err, req, res, next) => {
+  logger.error('Erreur non rattrapee', { error: err.message, path: req.path });
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: 'Erreur interne' });
+});
+
+// --- Startup ---
+
+// Data retention cleanup on startup + every 24h
+db.cleanupOldNotifications();
+setInterval(() => db.cleanupOldNotifications(), 24 * 60 * 60 * 1000).unref();
+
+const server = app.listen(PORT, '0.0.0.0', () => {
+  logger.info(`Nepting backoffice started on port ${PORT}`, {
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
+  });
+});
+
+function shutdown(signal) {
+  logger.info('Arret demande', { signal });
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 10000).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

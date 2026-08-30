@@ -1,0 +1,28 @@
+services:
+  nepting:
+    build: ./app
+    container_name: nepting
+    restart: unless-stopped
+    env_file: .env
+    # date_time est l'heure locale du terminal : le conteneur doit partager le
+    # meme fuseau, sinon les stats "aujourd'hui" et le seuil d'inactivite des
+    # TPE sont decales.
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+    volumes:
+      - nepting_data:/app/data
+    networks:
+      - npm-network
+    healthcheck:
+      test: ["CMD", "node", "-e", "const p=process.env.PORT||3000;require('http').get({host:'127.0.0.1',port:p,path:'/health',timeout:4000},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  nepting_data:
+
+networks:
+  npm-network:
+    external: true

@@ -1,0 +1,402 @@
+const express = require('express');
+const db = require('../services/database');
+const logger = require('../services/logger');
+
+// --- Ingestion handlers (applied with apiKeyAuth + rateLimit in server.js) ---
+
+// Le journal etait ecrit AVANT le traitement avec un statut 200 code en dur,
+// puis une seconde fois en cas d'echec : chaque erreur laissait deux lignes
+// dont une marquee "succes". On journalise desormais une seule fois, avec le
+// statut reellement renvoye.
+function logSafely(type, body, ip, status, notes) {
+  try {
+    db.logNotification(type, body, ip, status, notes);
+  } catch (err) {
+    logger.error('Journalisation de la notification impossible', { error: err.message, type });
+  }
+}
+
+function ingestTransaction(req, res) {
+  const sourceIp = req.ip;
+  try {
+    const result = db.ingestIPN(req.body);
+    logSafely('IPN', req.body, sourceIp, 200,
+      `inserted=${result.inserted} updated=${result.updated} total=${result.total}`);
+    logger.info('IPN ingested', {
+      inserted: result.inserted, updated: result.updated, total: result.total, ip: sourceIp
+    });
+    // "status":"true" est la reponse attendue par l'IPN en mode simple
+    // (spec : 2xx + Content-Type json + ce corps, sinon rejeu manuel).
+    res.json({ status: 'true', success: true, ...result });
+  } catch (err) {
+    logger.error('IPN ingestion failed', { error: err.message, ip: sourceIp });
+    logSafely('IPN', req.body, sourceIp, 500, err.message);
+    // 5xx volontaire : Nepting rejoue automatiquement pendant 4h.
+    res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+function ingestSession(req, res) {
+  const sourceIp = req.ip;
+  try {
+    const result = db.ingestISN(req.body);
+    logSafely('ISN', req.body, sourceIp, 200,
+      `sessionId=${result.sessionId} txInserted=${result.txInserted} txUpdated=${result.txUpdated}`);
+    logger.info('ISN ingested', {
+      sessionId: result.sessionId, txInserted: result.txInserted, txUpdated: result.txUpdated, ip: sourceIp
+    });
+    res.json({ status: 'true', success: true, ...result });
+  } catch (err) {
+    logger.error('ISN ingestion failed', { error: err.message, ip: sourceIp });
+    logSafely('ISN', req.body, sourceIp, 500, err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+// --- Dashboard router (protected by dashboardAuth in server.js) ---
+
+const dashboardRouter = express.Router();
+
+// Normalise une saisie du formulaire de configuration : chaine, sans espaces
+// superflus, bornee en longueur.
+function cleanText(value, maxLength) {
+  if (value === undefined || value === null) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  return text.slice(0, maxLength);
+}
+
+const EXPORT_MAX_ROWS = parseInt(process.env.EXPORT_MAX_ROWS) || 50000;
+
+// Une cellule commencant par = + - @ (ou une tabulation) est interpretee comme
+// une formule par Excel et LibreOffice. Les valeurs viennent des notifications :
+// on les neutralise par une apostrophe, qui n'apparait pas a l'affichage.
+function csvCell(value) {
+  let text = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+  return '"' + text.replace(/"/g, '""') + '"';
+}
+
+// CSV export (must be before :uuid route)
+dashboardRouter.get('/transactions/export', (req, res) => {
+  try {
+    const result = db.getTransactions({
+      page: 1,
+      limit: EXPORT_MAX_ROWS,
+      status: req.query.status || null,
+      type: req.query.type || null,
+      scheme: req.query.scheme || null,
+      terminal: req.query.terminal || null,
+      dateFrom: req.query.dateFrom || null,
+      dateTo: req.query.dateTo || null,
+      search: req.query.search || null,
+      // Le tri choisi dans l'interface etait envoye mais ignore ici.
+      sortBy: req.query.sortBy || null,
+      sortDir: req.query.sortDir || 'desc'
+    });
+
+    // L'export etait tronque silencieusement au-dela de la limite.
+    if (result.total > result.transactions.length) {
+      logger.warn('Export CSV tronque', { exported: result.transactions.length, total: result.total });
+      res.setHeader('X-Export-Truncated', String(result.total - result.transactions.length));
+    }
+
+    const headers = ['Date', 'UUID', 'Montant (cts)', 'Pourboire (cts)', 'Type', 'Statut',
+      'Statut Detail', 'Reseau', 'Carte', 'Saisie', 'Terminal', 'Modele', 'Commercant', 'Autorisation'];
+    const rows = result.transactions.map(tx => [
+      tx.date_time, tx.uuid, tx.amount, tx.tips_amount, tx.transaction_type,
+      tx.transaction_status, tx.transaction_detailed_status, tx.scheme,
+      tx.mean_of_payment, tx.input_mode, tx.serial_number, tx.model,
+      tx.merchant, tx.authorisation_number
+    ]);
+
+    const csvContent = [headers, ...rows]
+      .map(row => row.map(csvCell).join(';'))
+      .join('\n');
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="transactions_' + new Date().toISOString().slice(0, 10) + '.csv"');
+    res.send('\uFEFF' + csvContent);
+  } catch (err) {
+    logger.error('Export CSV failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/transactions', (req, res) => {
+  try {
+    const result = db.getTransactions({
+      page: parseInt(req.query.page) || 1,
+      limit: parseInt(req.query.limit) || 50,
+      status: req.query.status || null,
+      type: req.query.type || null,
+      scheme: req.query.scheme || null,
+      terminal: req.query.terminal || null,
+      dateFrom: req.query.dateFrom || null,
+      dateTo: req.query.dateTo || null,
+      search: req.query.search || null,
+      sortBy: req.query.sortBy || null,
+      sortDir: req.query.sortDir || 'desc'
+    });
+    res.json(result);
+  } catch (err) {
+    logger.error('GET transactions failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/transactions/:uuid', (req, res) => {
+  try {
+    const tx = db.getTransaction(req.params.uuid);
+    if (!tx) return res.status(404).json({ error: 'Transaction not found' });
+    res.json(tx);
+  } catch (err) {
+    logger.error('GET transaction failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/sessions', (req, res) => {
+  try {
+    const result = db.getSessions({
+      page: parseInt(req.query.page) || 1,
+      limit: parseInt(req.query.limit) || 50,
+      splitByApp: req.query.splitByApp === '1'
+    });
+    res.json(result);
+  } catch (err) {
+    logger.error('GET sessions failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/sessions/:id', (req, res) => {
+  try {
+    const session = db.getSession(parseInt(req.params.id));
+    if (!session) return res.status(404).json({ error: 'Session not found' });
+    res.json(session);
+  } catch (err) {
+    logger.error('GET session failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/sessions/:id/transactions', (req, res) => {
+  try {
+    const session = db.getSession(parseInt(req.params.id));
+    if (!session) return res.status(404).json({ error: 'Session not found' });
+    const transactions = db.getSessionTransactions(parseInt(req.params.id));
+    res.json({ transactions, total: transactions.length });
+  } catch (err) {
+    logger.error('GET session transactions failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/stats', (req, res) => {
+  try {
+    const stats = db.getStats();
+    const terminalData = db.getStatsTerminals();
+
+    const refusalThreshold = parseInt(process.env.REFUSAL_RATE_THRESHOLD) || 30;
+    const inactiveHours = parseInt(process.env.TERMINAL_INACTIVE_HOURS) || 4;
+    const refusalRate = stats.total > 0 ? (stats.refused / stats.total * 100) : 0;
+
+    const now = Date.now();
+    const inactiveTerminals = terminalData.filter(t => {
+      // date_time est l'heure locale du terminal : neptingToMillis l'interprete
+      // dans le fuseau du serveur (TZ), sinon un decalage de 2h en France
+      // faussait un seuil exprime en heures.
+      const ms = db.neptingToMillis(t.last_transaction);
+      if (ms === null) return false;
+      return (now - ms) / (1000 * 60 * 60) > inactiveHours;
+    });
+
+    // Serie des 12 derniers jours pour les sparklines des tuiles KPI,
+    // renvoyee avec les stats pour eviter un second aller-retour.
+    stats.spark = db.getSparkline({ days: 12 });
+
+    stats.anomalies = {
+      highRefusalRate: refusalRate > refusalThreshold,
+      refusalRate: refusalRate.toFixed(1),
+      refusalThreshold,
+      inactiveTerminals: inactiveTerminals.map(t => ({
+        serial_number: t.serial_number,
+        pos_alias: t.pos_alias,
+        last_transaction: t.last_transaction
+      })),
+      inactiveThresholdHours: inactiveHours
+    };
+
+    res.json(stats);
+  } catch (err) {
+    logger.error('GET stats failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/stats/daily', (req, res) => {
+  try {
+    res.json(db.getStatsDaily({ days: parseInt(req.query.days) || 30 }));
+  } catch (err) {
+    logger.error('GET stats/daily failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/stats/schemes', (req, res) => {
+  try {
+    res.json(db.getStatsSchemes());
+  } catch (err) {
+    logger.error('GET stats/schemes failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/stats/terminals', (req, res) => {
+  try {
+    res.json(db.getStatsTerminals());
+  } catch (err) {
+    logger.error('GET stats/terminals failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/filters', (req, res) => {
+  try {
+    res.json(db.getFilterOptions());
+  } catch (err) {
+    logger.error('GET filters failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Notification log + replay
+dashboardRouter.get('/notifications', (req, res) => {
+  try {
+    const result = db.getNotifications({
+      page: parseInt(req.query.page) || 1,
+      limit: parseInt(req.query.limit) || 50,
+      type: req.query.type || null
+    });
+    res.json(result);
+  } catch (err) {
+    logger.error('GET notifications failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.post('/replay/:id', (req, res) => {
+  try {
+    const notif = db.getNotification(parseInt(req.params.id));
+    if (!notif) return res.status(404).json({ error: 'Notification not found' });
+    if (!notif.raw_body) {
+      // Les rejets d'authentification sont traces sans leur corps.
+      return res.status(400).json({ error: 'Notification sans contenu rejouable' });
+    }
+
+    let body;
+    try {
+      body = JSON.parse(notif.raw_body);
+    } catch (e) {
+      return res.status(400).json({ error: 'Contenu de la notification illisible (JSON invalide)' });
+    }
+    let result;
+    if (notif.notification_type === 'IPN') {
+      result = db.ingestIPN(body);
+    } else if (notif.notification_type === 'ISN') {
+      result = db.ingestISN(body);
+    } else {
+      return res.status(400).json({ error: 'Unknown notification type' });
+    }
+
+    logger.info('Notification replayed', { id: req.params.id, type: notif.notification_type });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    logger.error('Replay failed', { error: err.message, id: req.params.id });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Merchants CRUD ---
+
+dashboardRouter.get('/merchants', (req, res) => {
+  try {
+    res.json(db.getMerchants());
+  } catch (err) {
+    logger.error('GET merchants failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.post('/merchants', (req, res) => {
+  try {
+    const merchantId = cleanText(req.body.merchantId, 64);
+    const label = cleanText(req.body.label, 128);
+    if (!merchantId) return res.status(400).json({ error: 'merchantId is required' });
+    const result = db.addMerchant(merchantId, label);
+    res.json({ success: true, id: result.lastInsertRowid });
+  } catch (err) {
+    logger.error('POST merchants failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.get('/merchants/:merchantId/info', (req, res) => {
+  try {
+    const info = db.getMerchantInfo(req.params.merchantId);
+    res.json(info);
+  } catch (err) {
+    logger.error('GET merchant info failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.delete('/merchants/:id', (req, res) => {
+  try {
+    db.deleteMerchant(parseInt(req.params.id));
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('DELETE merchant failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Servers CRUD ---
+
+dashboardRouter.get('/servers', (req, res) => {
+  try {
+    res.json(db.getServers());
+  } catch (err) {
+    logger.error('GET servers failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.post('/servers', (req, res) => {
+  try {
+    const url = cleanText(req.body.url, 512);
+    const label = cleanText(req.body.label, 128);
+    if (!url) return res.status(400).json({ error: 'url is required' });
+    if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+      return res.status(400).json({ error: 'URL invalide (http:// ou https:// attendu)' });
+    }
+    const result = db.addServer(url, label);
+    res.json({ success: true, id: result.lastInsertRowid });
+  } catch (err) {
+    logger.error('POST servers failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.delete('/servers/:id', (req, res) => {
+  try {
+    db.deleteServer(parseInt(req.params.id));
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('DELETE server failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+module.exports = { ingestTransaction, ingestSession, dashboardRouter };
