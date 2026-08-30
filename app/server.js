@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const path = require('path');
 const logger = require('./services/logger');
 const db = require('./services/database');
+const backup = require('./services/backup');
 const { ingestTransaction, ingestSession, dashboardRouter } = require('./routes/api');
 
 const app = express();
@@ -346,6 +347,9 @@ app.use((err, req, res, next) => {
 // Data retention cleanup on startup + every 24h
 db.cleanupOldNotifications();
 setInterval(() => db.cleanupOldNotifications(), 24 * 60 * 60 * 1000).unref();
+
+// Sauvegarde quotidienne de la base (rattrapage au demarrage si besoin)
+backup.start();
 
 const server = app.listen(PORT, '0.0.0.0', () => {
   logger.info(`Nepting backoffice started on port ${PORT}`, {

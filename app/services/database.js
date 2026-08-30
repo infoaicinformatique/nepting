@@ -848,6 +848,15 @@ function getPasswordChangedAt() {
   return Number.isFinite(ts) ? ts : 0;
 }
 
+// --- Backup ---
+
+// Sauvegarde a chaud (sqlite3_backup) : la connexion reste utilisable pendant
+// la copie et le contenu du WAL est inclus. Le handle db n'est pas exporte
+// pour que services/backup.js n'ait pas a manipuler la connexion.
+function backupTo(destPath) {
+  return db.backup(destPath);
+}
+
 module.exports = {
   ingestIPN,
   ingestISN,
@@ -878,5 +887,7 @@ module.exports = {
   bootstrapPassword,
   verifyPassword,
   setPassword,
-  getPasswordChangedAt
+  getPasswordChangedAt,
+  backupTo,
+  DB_PATH
 };

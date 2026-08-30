@@ -1,5 +1,6 @@
 const express = require('express');
 const db = require('../services/database');
+const backup = require('../services/backup');
 const logger = require('../services/logger');
 
 // --- Ingestion handlers (applied with apiKeyAuth + rateLimit in server.js) ---
@@ -395,6 +396,23 @@ dashboardRouter.delete('/servers/:id', (req, res) => {
     res.json({ success: true });
   } catch (err) {
     logger.error('DELETE server failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Backups ---
+
+// Lecture seule : permet de verifier depuis le dashboard que la sauvegarde
+// quotidienne tourne, sans passer par un docker exec.
+dashboardRouter.get('/backups', (req, res) => {
+  try {
+    res.json({
+      directory: backup.BACKUP_DIR,
+      retentionDays: backup.RETENTION_DAYS,
+      backups: backup.listBackups()
+    });
+  } catch (err) {
+    logger.error('GET backups failed', { error: err.message });
     res.status(500).json({ error: err.message });
   }
 });
