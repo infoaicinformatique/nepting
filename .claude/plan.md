@@ -96,6 +96,14 @@ car ils s'authentifient par cle API et non par session.
   separation daltonisme, contraste) pour les deux themes. En theme clair trois
   series passent sous 3:1 : le secours obligatoire est le jumeau tabulaire sous
   chaque graphique, il ne doit pas disparaitre.
+- **Le tableau des remises a quatre gabarits a garder en phase** : l'entete
+  statique de `index.html`, celui que reconstruit `renderSessionThead()`, et les
+  trois gabarits de ligne (ventilee, repli sans ventilation, normale), plus le
+  `colspan` de l'etat vide. Ajouter une colonne sans toucher aux quatre decale
+  silencieusement le tableau ; `scripts/ui-check.js` compare le nombre de `th`
+  au nombre de cellules dans les deux modes.
+- **Une ligne cliquable doit le dire** : chevron `td.row-open` en fin de ligne
+  et attribut `title`. C'est le seul chemin vers les transactions d'une remise.
 - **Accepte / refuse est un etat, pas une identite** : ces deux couleurs
   viennent des statuts reserves (`--good`, `--critical`), jamais des teintes de
   serie, qui sont reservees aux reseaux et aux terminaux.

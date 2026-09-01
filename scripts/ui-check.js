@@ -71,11 +71,28 @@ const ROUTES = {
   },
   '/api/sessions': {
     sessions: [{
-      id: 1, session_number: 184, terminal_identification: 'SN1', session_date_time: '20260902020000',
-      merchant_name: 'Brasserie', nb_trs: 47, total_amount_debit: 128740, total_amount_refund: 0, status: 'CLOSED'
+      id: 7, session_number: 184, terminal_identification: 'SN1', session_date_time: '20260902020000',
+      first_transaction_time: '20260902081500', last_transaction_time: '20260902121000',
+      merchant_name: 'Brasserie', nb_trs: 4, total_amount_debit: 7755, total_amount_refund: 0,
+      status: 'CLOSED', currency: 'EUR'
     }],
     total: 1, page: 1, limit: 50, pages: 1
   },
+  '/api/sessions/7': {
+    id: 7, session_number: 184, terminal_identification: 'SN1', session_date_time: '20260902020000',
+    first_transaction_time: '20260902081500', last_transaction_time: '20260902121000',
+    merchant_name: 'Brasserie', nb_trs: 4, nb_debit: 3, nb_refund: 0,
+    total_amount_debit: 7755, total_amount_refund: 0, status: 'CLOSED', currency: 'EUR',
+    full_receipt: 'NEPTING\nTELECOLLECTE\n'
+  },
+  '/api/sessions/7/transactions': {
+    transactions: [
+      tx('tx-a', 'ACCEPTED', 2680), tx('tx-b', 'REFUSED', 1290),
+      tx('tx-c', 'ACCEPTED', 860), tx('tx-d', 'ACCEPTED', 4215)
+    ],
+    total: 4
+  },
+  '/api/transactions/tx-b': tx('tx-b', 'REFUSED', 1290),
   '/api/stats/daily': [
     { day: '20260902', count: 12, accepted: 11, refused: 1, amount: 34210 },
     { day: '20260901', count: 66, accepted: 64, refused: 2, amount: 181000 }
@@ -95,7 +112,23 @@ const ROUTES = {
 
 function respond(url) {
   const pathname = String(url).split('?')[0];
-  const body = Object.prototype.hasOwnProperty.call(ROUTES, pathname) ? ROUTES[pathname] : null;
+  let body = Object.prototype.hasOwnProperty.call(ROUTES, pathname) ? ROUTES[pathname] : null;
+
+  // La ventilation par reseau produit une ligne par reseau, avec un gabarit
+  // distinct : c'est une branche a part entiere, elle doit etre servie.
+  if (pathname === '/api/sessions' && /splitByApp=1/.test(String(url))) {
+    body = {
+      ...body,
+      sessions: body.sessions.map(s => ({
+        ...s,
+        applications: [
+          { scheme: 'CB', nb_trs: 3, total_debit: 6465, total_refund: 0 },
+          { scheme: 'VISA', nb_trs: 1, total_debit: 1290, total_refund: 0 }
+        ]
+      }))
+    };
+  }
+
   return Promise.resolve({
     ok: body !== null,
     status: body !== null ? 200 : 404,
@@ -244,11 +277,76 @@ setTimeout(() => {
         check('liste des colonnes remplie', $$('#ccList .cc-item').length > 5,
           $$('#ccList .cc-item').length + ' colonne(s)');
 
-        check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
+        // --- 10. Remises : de la liste au detail d'une transaction ---
+        $('.tab[data-tab="sessions"]').click();
 
-        timers.forEach(t => window.clearInterval(t));
-        console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
-        process.exit(fail === 0 ? 0 : 1);
+        setTimeout(() => {
+          const sessRows = $$('#sessBody tr[data-session-id]');
+          check('la remise est listee', sessRows.length === 1, sessRows.length + ' ligne(s)');
+          check('la ligne annonce qu\'elle s\'ouvre',
+            !!sessRows[0].getAttribute('title') && !!sessRows[0].querySelector('td.row-open'),
+            sessRows[0].getAttribute('title'));
+          check('le compteur de transactions est presente comme une action',
+            !!$('#sessBody .tx-count'), ($('#sessBody .tx-count') || {}).textContent);
+          check('autant de colonnes dans l\'entete que dans les lignes',
+            $$('#sessThead th').length === sessRows[0].children.length,
+            $$('#sessThead th').length + ' vs ' + sessRows[0].children.length);
+
+          // Ventilation par reseau : gabarit de ligne different, entete de 10
+          // colonnes. C'est la branche la plus facile a desynchroniser.
+          $('#sessSplitBtn').click();
+          setTimeout(() => {
+            const appRows = $$('#sessBody tr.sess-app-row');
+            check('ventilation par reseau : une ligne par reseau', appRows.length === 2,
+              appRows.length + ' ligne(s)');
+            check('ventilation : entete et lignes toujours alignes',
+              $$('#sessThead th').length === appRows[0].children.length &&
+              appRows[0].children.length === 10,
+              $$('#sessThead th').length + ' vs ' + appRows[0].children.length);
+            check('ventilation : le chevron n\'apparait que sur la premiere ligne du lot',
+              !!appRows[0].querySelector('td.row-open') && !appRows[1].querySelector('td.row-open'));
+
+            $('#sessSplitBtn').click();
+            setTimeout(runDrill, 80);
+          }, 120);
+
+          function runDrill() {
+          const rows2 = $$('#sessBody tr[data-session-id]');
+          rows2[0].click();
+          setTimeout(() => {
+            check('un clic sur la remise ouvre sa fiche', $('#modalOverlay').classList.contains('active'));
+            check('le titre nomme la remise', /184/.test($('#modalTitle').textContent), $('#modalTitle').textContent);
+
+            const txRows = $$('#modalBody tr.session-tx-row');
+            check('toutes les transactions de la remise sont listees', txRows.length === 4,
+              txRows.length + ' transaction(s)');
+            check('le compteur annonce le bon nombre',
+              /Transactions associees \(4\)/.test($('#modalBody').textContent));
+            check('le refus ressort dans la liste',
+              $$('#modalBody .session-tx-table .status-ko').length === 1 &&
+              $$('#modalBody tr.session-tx-row.refused').length === 1);
+            check('chaque ligne annonce qu\'elle s\'ouvre',
+              txRows.every(r => r.getAttribute('title') && r.querySelector('td.row-open')));
+
+            txRows[1].click();
+            setTimeout(() => {
+              check('un clic sur une transaction ouvre son detail',
+                $('#modalOverlay').classList.contains('active'));
+              check('c\'est bien la transaction cliquee',
+                /tx-b/.test($('#modalBody').textContent), $('#modalTitle').textContent);
+              check('la fiche detaillee est complete',
+                $$('#modalBody .detail-section').length >= 4,
+                $$('#modalBody .detail-section').length + ' bloc(s)');
+
+              check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
+
+              timers.forEach(t => window.clearInterval(t));
+              console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
+              process.exit(fail === 0 ? 0 : 1);
+            }, 400);
+          }, 80);
+          }
+        }, 80);
       }, 50);
     }, 50);
   }, 50);

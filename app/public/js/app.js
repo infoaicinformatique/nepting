@@ -1077,20 +1077,26 @@ const App = (() => {
     html += `<div class="detail-section ticket-section">
       <h4>Transactions associees (${txs.length})</h4>`;
     if (txs.length > 0) {
+      html += '<p class="panel-hint" style="margin-bottom:8px">Cliquez une transaction pour ouvrir son detail</p>';
       html += `<div style="overflow-x:auto"><table class="session-tx-table">
         <thead><tr>
-          <th>Date</th><th>Montant</th><th>Pourboire</th><th>Type</th><th>Statut</th><th>Reseau</th><th>Carte</th><th>Saisie</th>
+          <th>Date</th><th class="amount">Montant</th><th class="amount">Pourboire</th><th>Type</th>
+          <th>Statut</th><th>Reseau</th><th>Carte</th><th>Saisie</th>
+          <th><span class="sr-only">Ouvrir</span></th>
         </tr></thead><tbody>`;
       txs.forEach(tx => {
-        html += `<tr class="session-tx-row" data-tx-uuid="${esc(tx.uuid)}">
+        const refused = tx.transaction_status === 'REFUSED' ? ' refused' : '';
+        html += `<tr class="session-tx-row${refused}" data-tx-uuid="${esc(tx.uuid)}"
+                     title="Voir le detail de cette transaction">
           <td>${formatDate(tx.date_time)}</td>
           <td class="amount">${formatAmount(tx.amount)}</td>
           <td class="amount">${tx.tips_amount > 0 ? formatAmount(tx.tips_amount) : '-'}</td>
           <td>${esc(tx.transaction_type) || '-'}</td>
           <td>${statusBadge(tx.transaction_status)}</td>
           <td>${esc(tx.scheme) || '-'}</td>
-          <td style="font-family:monospace;font-size:12px">${esc(tx.mean_of_payment) || '-'}</td>
+          <td class="cell-mono">${esc(tx.mean_of_payment) || '-'}</td>
           <td>${esc(tx.input_mode) || '-'}</td>
+          ${SESSION_OPEN_CELL}
         </tr>`;
       });
       html += '</tbody></table></div>';
@@ -1131,13 +1137,28 @@ const App = (() => {
     loadSessions();
   }
 
+  // Le nombre de transactions est le vrai point d'entree vers leur liste :
+  // on le presente comme une action et non comme un chiffre de plus.
+  function sessionTxCount(s) {
+    const n = s.nb_trs || 0;
+    if (!n) return '<span style="color:var(--text-dim)">0</span>';
+    return `<span class="tx-count">${n}</span>`;
+  }
+
+  // La derniere colonne ne porte pas de donnee : elle signale que la ligne
+  // s'ouvre. Sans elle, rien n'indiquait qu'une remise est cliquable, alors
+  // que c'est le seul chemin vers ses transactions.
+  const SESSION_OPEN_CELL =
+    '<td class="row-open" aria-hidden="true">&rsaquo;</td>';
+
   function renderSessionThead() {
     const thead = document.getElementById('sessThead');
-    if (sessSplitByApp) {
-      thead.innerHTML = '<tr><th>Date</th><th>Session</th><th>Terminal</th><th>Commercant</th><th>Reseau</th><th>Nb TX</th><th>Debit</th><th>Remboursement</th><th>Statut</th></tr>';
-    } else {
-      thead.innerHTML = '<tr><th>Date</th><th>Session</th><th>Terminal</th><th>Commercant</th><th>Nb TX</th><th>Debit</th><th>Remboursement</th><th>Statut</th></tr>';
-    }
+    const scheme = sessSplitByApp ? '<th>Reseau</th>' : '';
+    thead.innerHTML =
+      '<tr><th>Date</th><th>Session</th><th>Terminal</th><th>Commercant</th>' + scheme +
+      '<th class="amount">Nb TX</th><th class="amount">Debit</th>' +
+      '<th class="amount">Remboursement</th><th>Statut</th>' +
+      '<th><span class="sr-only">Ouvrir</span></th></tr>';
   }
 
   function loadSessions() {
@@ -1149,7 +1170,8 @@ const App = (() => {
     if (sessSplitByApp) url += '&splitByApp=1';
     const data = await api(url);
     const tbody = document.getElementById('sessBody');
-    const colCount = sessSplitByApp ? 9 : 8;
+    const colCount = sessSplitByApp ? 10 : 9;
+    const openHint = 'Voir le detail de la remise et ses transactions';
 
     if (data.sessions.length === 0) {
       tbody.innerHTML = `<tr><td colspan="${colCount}">
@@ -1167,45 +1189,48 @@ const App = (() => {
           // One row per application
           apps.forEach((app, i) => {
             const isFirst = i === 0;
-            html += `<tr class="sess-app-row" data-session-id="${esc(s.id)}">
+            html += `<tr class="sess-app-row" data-session-id="${esc(s.id)}" title="${openHint}">
               <td>${isFirst ? formatDate(s.session_date_time) : ''}</td>
               <td>${isFirst ? esc(s.session_number) : ''}</td>
               <td>${isFirst ? (esc(s.terminal_identification) || '-') : ''}</td>
               <td>${isFirst ? (esc(s.merchant_name || s.merchant_label) || '-') : ''}</td>
               <td><span class="badge badge-scheme">${esc(app.scheme)}</span></td>
-              <td>${app.nb_trs}</td>
+              <td class="amount">${app.nb_trs}</td>
               <td class="amount">${formatAmount(app.total_debit)}</td>
               <td class="amount">${formatAmount(app.total_refund)}</td>
               <td>${isFirst ? (esc(s.status) || '-') : ''}</td>
+              ${isFirst ? SESSION_OPEN_CELL : '<td></td>'}
             </tr>`;
           });
         } else {
           // No application data - show session totals as fallback
-          html += `<tr data-session-id="${esc(s.id)}">
+          html += `<tr data-session-id="${esc(s.id)}" title="${openHint}">
             <td>${formatDate(s.session_date_time)}</td>
             <td>${esc(s.session_number)}</td>
             <td>${esc(s.terminal_identification) || '-'}</td>
             <td>${esc(s.merchant_name || s.merchant_label) || '-'}</td>
             <td><span style="color:var(--text-dim)">-</span></td>
-            <td>${s.nb_trs || 0}</td>
+            <td class="amount">${sessionTxCount(s)}</td>
             <td class="amount">${formatAmount(s.total_amount_debit)}</td>
             <td class="amount">${formatAmount(s.total_amount_refund)}</td>
             <td>${esc(s.status) || '-'}</td>
+            ${SESSION_OPEN_CELL}
           </tr>`;
         }
       });
       tbody.innerHTML = html;
     } else {
       tbody.innerHTML = data.sessions.map(s => `
-        <tr data-session-id="${esc(s.id)}">
+        <tr data-session-id="${esc(s.id)}" title="${openHint}">
           <td>${formatDate(s.session_date_time)}</td>
           <td>${esc(s.session_number)}</td>
           <td>${esc(s.terminal_identification) || '-'}</td>
           <td>${esc(s.merchant_name || s.merchant_label) || '-'}</td>
-          <td>${s.nb_trs || 0}</td>
+          <td class="amount">${sessionTxCount(s)}</td>
           <td class="amount">${formatAmount(s.total_amount_debit)}</td>
           <td class="amount">${formatAmount(s.total_amount_refund)}</td>
           <td>${esc(s.status) || '-'}</td>
+          ${SESSION_OPEN_CELL}
         </tr>
       `).join('');
     }
