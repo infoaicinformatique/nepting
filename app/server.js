@@ -152,9 +152,27 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+// La cle peut arriver de trois facons : l'en-tete x-api-key et le champ
+// apitoken du corps viennent des specs IPN/ISN, Authorization: Bearer est le
+// contrat annonce par .env.example et le plan. Seuls les deux premiers etaient
+// lus : un appelant configure en Bearer prenait un 503, donc 4 h de rejeu
+// automatique puis un rejeu manuel.
+function extractApiKey(req) {
+  const header = req.headers['x-api-key'];
+  if (header) return header;
+
+  const auth = req.headers.authorization;
+  if (auth) {
+    const bearer = /^Bearer\s+(.+)$/i.exec(String(auth).trim());
+    if (bearer) return bearer[1];
+  }
+
+  return req.body && req.body.apitoken;
+}
+
 function apiKeyAuth(req, res, next) {
   const apiKey = process.env.API_KEY;
-  const provided = req.headers['x-api-key'] || (req.body && req.body.apitoken);
+  const provided = extractApiKey(req);
   if (!safeEqual(provided, apiKey)) {
     logger.warn('Invalid API key', { ip: req.ip, path: req.path });
     // La trace est conservee sans le corps du message : un appelant non
@@ -357,10 +375,19 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   });
 });
 
+// La base est fermee explicitement : sans cela le WAL n'est pas replie a
+// l'arret. SQLite le rejoue au demarrage suivant, mais toute la procedure de
+// sauvegarde/restauration repose sur ce fichier, autant le laisser propre.
 function shutdown(signal) {
   logger.info('Arret demande', { signal });
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 10000).unref();
+  server.close(() => {
+    db.close();
+    process.exit(0);
+  });
+  setTimeout(() => {
+    db.close();
+    process.exit(0);
+  }, 10000).unref();
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));

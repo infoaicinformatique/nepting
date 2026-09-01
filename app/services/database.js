@@ -32,6 +32,19 @@ function addColumnIfMissing(table, column, definition) {
 
 addColumnIfMissing('transactions', 'application_name', 'TEXT');
 
+// Index unique ajoute apres coup : le meme identifiant commercant pouvait etre
+// enregistre plusieurs fois. Sur une base existante contenant deja des
+// doublons, la creation echoue ; on ne supprime aucune ligne (elles
+// appartiennent a l'utilisateur), le garde-fou d'addMerchant empeche alors les
+// nouveaux doublons.
+try {
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_merchants_merchant_id ON merchants(merchant_id)');
+} catch (err) {
+  logger.warn('Index unique sur merchants.merchant_id impossible : doublons deja presents', {
+    error: err.message
+  });
+}
+
 logger.info('Database initialized', { path: DB_PATH });
 
 // --- Cache de statements prepares ---
@@ -300,6 +313,17 @@ function ingestIPN(body) {
   }
 
   if (transactions.length === 0) {
+    // Un corps non vide qui ne correspond a aucune des trois formes connues
+    // (transactionList, data, transaction a la racine) est acquitte 200 : Nepting
+    // le considere traite et ne le rejoue jamais. On le signale explicitement,
+    // le corps brut restant dans notification_log pour un rejeu manuel.
+    if (body && typeof body === 'object' && Object.keys(body).length > 0) {
+      // Noms des champs seulement : le corps peut contenir apitoken et des
+      // donnees porteuses.
+      logger.warn('Notification IPN sans transaction exploitable', {
+        keys: Object.keys(body).slice(0, 20)
+      });
+    }
     return { inserted: 0, updated: 0, total: 0 };
   }
 
@@ -395,6 +419,13 @@ const ALLOWED_SORT_COLUMNS = {
   mean_of_payment: 'mean_of_payment'
 };
 
+// % et _ saisis dans la recherche sont des jokers LIKE : "100%" ramenait tout
+// ce qui commence par 100. On les neutralise pour que la recherche reste
+// litterale (l'antislash est declare via ESCAPE cote SQL).
+function escapeLike(value) {
+  return String(value).replace(/[\\%_]/g, ch => '\\' + ch);
+}
+
 function buildTransactionFilters({ status, type, scheme, terminal, dateFrom, dateTo, search }) {
   const where = [];
   const params = {};
@@ -406,8 +437,13 @@ function buildTransactionFilters({ status, type, scheme, terminal, dateFrom, dat
   if (dateFrom) { where.push('t.date_time >= @dateFrom'); params.dateFrom = dateFrom; }
   if (dateTo) { where.push('t.date_time <= @dateTo'); params.dateTo = dateTo; }
   if (search) {
-    where.push('(t.mean_of_payment LIKE @search OR t.merchant LIKE @search OR t.uuid LIKE @search OR t.authorisation_number LIKE @search)');
-    params.search = `%${search}%`;
+    where.push(
+      "(t.mean_of_payment LIKE @search ESCAPE '\\'" +
+      " OR t.merchant LIKE @search ESCAPE '\\'" +
+      " OR t.uuid LIKE @search ESCAPE '\\'" +
+      " OR t.authorisation_number LIKE @search ESCAPE '\\')"
+    );
+    params.search = `%${escapeLike(search)}%`;
   }
 
   return { clause: where.length > 0 ? 'WHERE ' + where.join(' AND ') : '', params };
@@ -693,6 +729,14 @@ function getMerchants() {
 }
 
 function addMerchant(merchantId, label) {
+  // Garde-fou applicatif : l'index unique n'existe pas sur une base qui
+  // contenait deja des doublons au moment de la migration.
+  const existing = db.prepare('SELECT id FROM merchants WHERE merchant_id = ?').get(merchantId);
+  if (existing) {
+    const err = new Error('Cet identifiant commercant est deja enregistre');
+    err.code = 'DUPLICATE';
+    throw err;
+  }
   return db.prepare('INSERT INTO merchants (merchant_id, label) VALUES (?, ?)').run(merchantId, label || null);
 }
 
@@ -857,6 +901,15 @@ function backupTo(destPath) {
   return db.backup(destPath);
 }
 
+// Fermeture explicite a l'arret : replie le WAL dans le fichier principal.
+function close() {
+  try {
+    db.close();
+  } catch (err) {
+    logger.warn('Fermeture de la base impossible', { error: err.message });
+  }
+}
+
 module.exports = {
   ingestIPN,
   ingestISN,
@@ -889,5 +942,6 @@ module.exports = {
   setPassword,
   getPasswordChangedAt,
   backupTo,
+  close,
   DB_PATH
 };

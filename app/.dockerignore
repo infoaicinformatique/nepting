@@ -2,3 +2,10 @@ node_modules
 *.sqlite
 .env
 .claude
+
+# Fichiers de sauvegarde locaux (*.avant-redesign, *.avant-rotation...) :
+# sans cette ligne ils partaient dans l'image, et public/css/*.avant-* etait
+# meme servi publiquement (le montage /css precede l'authentification).
+# Le prefixe **/ est indispensable : contrairement a .gitignore, un motif
+# .dockerignore sans slash ne s'applique qu'a la racine du contexte.
+**/*.avant-*

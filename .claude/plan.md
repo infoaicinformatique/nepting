@@ -25,6 +25,8 @@ app/
 scripts/
   test-restore.sh        verifie qu'une sauvegarde est restaurable
   restore-check.js       verifications executees dans le conteneur jetable
+  smoke-test.sh          verifie le comportement de l'appli sur une base neuve
+  smoke-check.js         verifications executees dans le conteneur jetable
 ```
 
 ## Ordre des middlewares (server.js)
@@ -62,10 +64,10 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
 | GET | `/api/filters` | valeurs disponibles pour les filtres |
 | GET | `/api/notifications` | journal des notifications recues |
-| POST | `/api/replay/:id` | rejoue une notification vers un serveur enregistre |
+| POST | `/api/replay/:id` | **re-ingere localement** une notification du journal |
 | GET/POST/DELETE | `/api/merchants`, `/api/merchants/:id` | commercants |
 | GET | `/api/merchants/:merchantId/info` | fiche commercant |
-| GET/POST/DELETE | `/api/servers`, `/api/servers/:id` | serveurs de replay |
+| GET/POST/DELETE | `/api/servers`, `/api/servers/:id` | table `servers` (enregistree, jamais utilisee) |
 | GET | `/api/backups` | liste des sauvegardes (verification) |
 
 ## Points a connaitre avant de modifier
@@ -105,6 +107,13 @@ car ils s'authentifient par cle API et non par session.
 Restauration : arreter le conteneur, remplacer `/app/data/nepting.sqlite` par
 la sauvegarde, supprimer les fichiers `-wal` et `-shm` residuels, redemarrer.
 
+**Verifier le comportement de l'application** : `scripts/smoke-test.sh` demarre
+l'image sur une base neuve dans un conteneur jetable et verifie les regles qui
+ne se lisent pas dans le code (transports de la cle API, plafond de pagination,
+jokers LIKE, doublons de commercant, planification de la sauvegarde, repli du
+WAL a l'arret). Necessite un `docker compose build` prealable pour tester les
+modifications locales.
+
 **Verifier une sauvegarde** : `scripts/test-restore.sh` la remonte dans un
 conteneur jetable (`--rm --network none`, volume monte en lecture seule),
 demarre l'application dessus et compare les volumetries a la production. La
@@ -136,6 +145,7 @@ modele et doit rester synchronise avec ce tableau.
 | `RATE_LIMIT_MAX` | 120 | notifications par minute et par IP |
 | `LOGIN_RATE_LIMIT_MAX` | 10 | tentatives de connexion par 15 min et par IP |
 | `EXPORT_MAX_ROWS` | 50000 | plafond de lignes d'un export CSV |
+| `MAX_PAGE_SIZE` | 500 | plafond de `?limit=` sur les listes paginees |
 | `LOG_RETENTION_DAYS` | 90 | purge de `notification_log` |
 | `REFUSAL_RATE_THRESHOLD` | 30 | seuil d'alerte taux de refus (%) |
 | `TERMINAL_INACTIVE_HOURS` | 4 | seuil d'alerte terminal silencieux |
@@ -156,16 +166,27 @@ repondre 401 sans session / 200 avec.
 
 ## Pistes ouvertes (non planifiees)
 
-- **Aucun test unitaire.** Pas de framework de test dans `package.json` : seule
-  la restauration est outillee (`scripts/test-restore.sh`), le reste n'a aucune
-  couverture. Les fonctions pures (`neptingToMillis`, `localDayPrefix`, parsing
-  des filtres) sont les premieres candidates.
+- **Aucun test unitaire.** Pas de framework de test dans `package.json` : la
+  couverture passe entierement par deux scripts de bout en bout
+  (`scripts/test-restore.sh` pour la restauration, `scripts/smoke-test.sh` pour
+  le comportement de l'API sur une base neuve). Les fonctions pures
+  (`neptingToMillis`, `localDayPrefix`, parsing des filtres) restent les
+  premieres candidates a de vrais tests unitaires.
 - **La restauration reelle reste manuelle.** Le script prouve qu'une sauvegarde
   est restaurable, il ne remet pas la production en etat : c'est volontaire, il
   ne doit jamais ecrire sur le volume de production.
 - **Pas de rotation ni d'archivage des logs applicatifs.** Les logs partent sur
   stdout et dependent entierement du driver de log Docker ; seul le contenu de
   `notification_log` est purge (`LOG_RETENTION_DAYS`).
+- **La table `servers` ne sert a rien.** Elle a son CRUD, sa validation d'URL et
+  son formulaire dans la page Configuration, mais aucun chemin de code ne la
+  lit : `POST /api/replay/:id` ré-ingere la notification **dans la base locale**,
+  il n'envoie rien vers l'exterieur. A trancher : implementer le renvoi HTTP
+  sortant, ou retirer la table et son interface.
+- **`/api/notifications`, `/api/replay/:id` et `/api/backups` n'ont pas
+  d'interface.** Ils existent cote serveur et ne sont atteignables qu'au curl :
+  le journal des notifications, en particulier, est le seul endroit ou retrouver
+  une notification acquittee sans transaction exploitable.
 
 Ecart assume, sans suite prevue : les toasts de refus du plan initial n'ont
 jamais ete faits, l'intention est couverte par la barre d'anomalies et la tuile

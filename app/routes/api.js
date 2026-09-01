@@ -68,6 +68,16 @@ function cleanText(value, maxLength) {
 }
 
 const EXPORT_MAX_ROWS = parseInt(process.env.EXPORT_MAX_ROWS) || 50000;
+const MAX_PAGE_SIZE = parseInt(process.env.MAX_PAGE_SIZE) || 500;
+
+// Le nombre de lignes par page n'etait pas borne : ?limit=5000000 chargeait
+// toute la table en memoire. L'export CSV reste le chemin prevu pour les gros
+// volumes, plafonne par EXPORT_MAX_ROWS.
+function pageParams(query, defaultLimit = 50) {
+  const page = Math.max(1, parseInt(query.page) || 1);
+  const limit = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(query.limit) || defaultLimit));
+  return { page, limit };
+}
 
 // Une cellule commencant par = + - @ (ou une tabulation) est interpretee comme
 // une formule par Excel et LibreOffice. Les valeurs viennent des notifications :
@@ -127,8 +137,7 @@ dashboardRouter.get('/transactions/export', (req, res) => {
 dashboardRouter.get('/transactions', (req, res) => {
   try {
     const result = db.getTransactions({
-      page: parseInt(req.query.page) || 1,
-      limit: parseInt(req.query.limit) || 50,
+      ...pageParams(req.query),
       status: req.query.status || null,
       type: req.query.type || null,
       scheme: req.query.scheme || null,
@@ -160,8 +169,7 @@ dashboardRouter.get('/transactions/:uuid', (req, res) => {
 dashboardRouter.get('/sessions', (req, res) => {
   try {
     const result = db.getSessions({
-      page: parseInt(req.query.page) || 1,
-      limit: parseInt(req.query.limit) || 50,
+      ...pageParams(req.query),
       splitByApp: req.query.splitByApp === '1'
     });
     res.json(result);
@@ -276,8 +284,7 @@ dashboardRouter.get('/filters', (req, res) => {
 dashboardRouter.get('/notifications', (req, res) => {
   try {
     const result = db.getNotifications({
-      page: parseInt(req.query.page) || 1,
-      limit: parseInt(req.query.limit) || 50,
+      ...pageParams(req.query),
       type: req.query.type || null
     });
     res.json(result);
@@ -338,6 +345,10 @@ dashboardRouter.post('/merchants', (req, res) => {
     const result = db.addMerchant(merchantId, label);
     res.json({ success: true, id: result.lastInsertRowid });
   } catch (err) {
+    // Doublon : erreur de saisie, pas de defaillance du service.
+    if (err.code === 'DUPLICATE' || /UNIQUE constraint failed/.test(err.message)) {
+      return res.status(409).json({ error: 'Cet identifiant commercant est deja enregistre' });
+    }
     logger.error('POST merchants failed', { error: err.message });
     res.status(500).json({ error: err.message });
   }

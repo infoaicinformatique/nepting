@@ -7,7 +7,17 @@ const db = require('./database');
 // nepting_data : elles survivent a un rebuild de l'image.
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(path.dirname(db.DB_PATH), 'backups');
 const RETENTION_DAYS = parseInt(process.env.BACKUP_RETENTION_DAYS) || 7;
-const BACKUP_HOUR = Math.min(23, Math.max(0, parseInt(process.env.BACKUP_HOUR) ?? 2));
+
+// parseInt renvoie NaN (et non undefined) quand la variable est absente : un
+// `?? 2` ne rattrapait donc jamais le defaut. BACKUP_HOUR valait NaN, d'ou une
+// date de planification invalide, un delai NaN, un setTimeout immediat, et une
+// sauvegarde qui rebouclait sans fin jusqu'a saturer le volume.
+function readHour(value, fallback) {
+  const hour = Number.parseInt(value, 10);
+  return Number.isInteger(hour) ? Math.min(23, Math.max(0, hour)) : fallback;
+}
+
+const BACKUP_HOUR = readHour(process.env.BACKUP_HOUR, 2);
 
 // Meme convention que les sauvegardes manuelles deja presentes.
 const FILE_RE = /^nepting-(\d{8})-\d{6}\.sqlite$/;
@@ -90,12 +100,18 @@ async function runBackup() {
   return target;
 }
 
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
 function msUntilNextRun() {
   const now = new Date();
   const next = new Date(now);
   next.setHours(BACKUP_HOUR, 0, 0, 0);
   if (next <= now) next.setDate(next.getDate() + 1);
-  return next - now;
+  const delay = next - now;
+  // Filet de securite : un delai non fini ou nul replanifierait immediatement,
+  // donc en boucle. Mieux vaut une sauvegarde a la mauvaise heure qu'un
+  // conteneur qui copie la base en continu.
+  return Number.isFinite(delay) && delay > 0 ? delay : ONE_DAY_MS;
 }
 
 // Replanifie a chaque execution plutot qu'un setInterval de 24h : l'heure reste
