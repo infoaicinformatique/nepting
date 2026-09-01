@@ -341,13 +341,15 @@ const App = (() => {
     return dt;
   }
 
+  // Pastille + libelle plutot qu'une etiquette pleine : l'etat reste lisible
+  // sans la couleur, et la ligne du tableau porte en plus un lisere.
   function statusBadge(status) {
-    if (!status) return '<span class="badge badge-unknown">-</span>';
-    const cls = status === 'ACCEPTED' ? 'badge-accepted' : status === 'REFUSED' ? 'badge-refused' : 'badge-unknown';
+    if (!status) return '<span class="status status-unknown">-</span>';
+    const cls = status === 'ACCEPTED' ? 'status-ok' : status === 'REFUSED' ? 'status-ko' : 'status-unknown';
     // Toute valeur autre que ACCEPTED/REFUSED vient telle quelle de la
     // notification : elle doit etre echappee comme le reste.
     const label = status === 'ACCEPTED' ? 'Acceptee' : status === 'REFUSED' ? 'Refusee' : esc(status);
-    return `<span class="badge ${cls}">${label}</span>`;
+    return `<span class="status ${cls}">${label}</span>`;
   }
 
   function detailedStatusLabel(ds) {
@@ -467,32 +469,58 @@ const App = (() => {
   // Courbe de tendance sur 12 points, tracee en SVG (aucune bibliotheque, et
   // compatible avec une CSP stricte puisqu'il n'y a pas de script en ligne).
   // La ligne porte la teinte de mise en retrait, le point courant l'accent.
-  function sparklineSvg(values) {
+  // La courbe touche desormais les bords bas et lateraux de la tuile : l'aire
+  // est ancree sur y = H et le trace part de x = 0. La teinte est passee par
+  // la variable --spark, pour que chaque tuile porte la couleur de sa serie.
+  function sparklineSvg(values, colorVar) {
     if (!values || values.length < 2) return '';
     // Largeur du viewBox proche de la largeur reelle rendue : l'etirement
     // horizontal reste voisin de 1, donc le point de fin ne s'ovalise pas.
-    const W = 200, H = 28, PAD = 3;
+    const W = 240, H = 44, PAD = 3;
     const max = Math.max(...values);
     const min = Math.min(...values);
     const span = max - min || 1;
-    const stepX = (W - PAD * 2) / (values.length - 1);
+    const stepX = W / (values.length - 1);
 
     const points = values.map((v, i) => {
-      const x = PAD + i * stepX;
+      const x = i * stepX;
       const y = PAD + (H - PAD * 2) * (1 - (v - min) / span);
       return [x, y];
     });
 
     const line = points.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
-    const area = `${PAD},${H - PAD} ${line} ${(W - PAD).toFixed(1)},${H - PAD}`;
+    const area = `0,${H} ${line} ${W},${H}`;
     const last = points[points.length - 1];
+    const tint = colorVar ? ` style="--spark:var(${colorVar})"` : '';
 
-    return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+    return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"${tint}>
       <polygon class="spark-area" points="${area}"></polygon>
       <polyline class="spark-line" vector-effect="non-scaling-stroke" points="${line}"></polyline>
       <circle class="spark-dot" vector-effect="non-scaling-stroke"
-              cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="2.5"></circle>
+              cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.2"></circle>
     </svg>`;
+  }
+
+  // Le titre est deja echappe par l'appelant quand il contient des donnees.
+  function alertBar(level, title, detail) {
+    return `<div class="anomaly-bar${level === 'critical' ? ' critical' : ''}">
+      <span class="alert-icon" aria-hidden="true">&#9888;</span>
+      <div class="alert-body">
+        <div class="alert-title">${title}</div>
+        <div class="alert-detail">${detail}</div>
+      </div>
+    </div>`;
+  }
+
+  // Variation par rapport a la veille, pour les tuiles qui portent une serie.
+  function deltaChip(current, previous) {
+    if (previous === null || previous === undefined || previous === 0 || current === previous) {
+      return '<span class="delta delta-flat">&mdash;</span>';
+    }
+    const pct = (current - previous) / previous * 100;
+    const up = pct > 0;
+    return `<span class="delta ${up ? 'delta-up' : 'delta-down'}">` +
+      `${up ? '↗' : '↘'} ${Math.abs(pct).toFixed(1).replace('.', ',')} %</span>`;
   }
 
   // --- Theme ---
@@ -583,15 +611,21 @@ const App = (() => {
   async function renderStats() {
     const stats = await api('/api/stats');
 
-    // Anomaly bar
+    // Bandeaux d'anomalie : une icone et un titre portent l'etat, le detail
+    // chiffre vient en dessous. La couleur seule ne suffit jamais.
     let anomalyHtml = '';
     if (stats.anomalies) {
       if (stats.anomalies.highRefusalRate) {
-        anomalyHtml += `<div class="anomaly-bar">&#9888; Taux de refus eleve : ${esc(stats.anomalies.refusalRate)}% (seuil : ${stats.anomalies.refusalThreshold}%)</div>`;
+        anomalyHtml += alertBar('critical', 'Taux de refus eleve',
+          `${esc(stats.anomalies.refusalRate)} % des transactions sont refusees ` +
+          `(seuil d'alerte : ${stats.anomalies.refusalThreshold} %).`);
       }
       if (stats.anomalies.inactiveTerminals.length > 0) {
         const names = stats.anomalies.inactiveTerminals.map(t => t.pos_alias || t.serial_number).join(', ');
-        anomalyHtml += `<div class="anomaly-bar">&#9888; Terminaux inactifs depuis ${stats.anomalies.inactiveThresholdHours}h : ${esc(names)}</div>`;
+        const plural = stats.anomalies.inactiveTerminals.length > 1;
+        anomalyHtml += alertBar('warning',
+          `Terminal${plural ? 'aux' : ''} silencieux${plural ? '' : ''} depuis plus de ${stats.anomalies.inactiveThresholdHours} h`,
+          esc(names));
       }
     }
     document.getElementById('anomalyBar').innerHTML = anomalyHtml;
@@ -603,41 +637,56 @@ const App = (() => {
     const sparkAmounts = spark.map(d => d.amount);
     const pct = n => stats.total ? (n / stats.total * 100).toFixed(1).replace('.', ',') + ' %' : '0 %';
 
+    // Comparaison a la veille : les deux derniers points de la serie des 12
+    // jours, deja renvoyee par /api/stats (aucun aller-retour supplementaire).
+    const last = arr => (arr.length ? arr[arr.length - 1] : null);
+    const prev = arr => (arr.length > 1 ? arr[arr.length - 2] : null);
+
     document.getElementById('statsCards').innerHTML = `
-      <div class="stat-card accent">
-        <div class="label">Transactions</div>
-        <div class="value">${stats.total}</div>
-        <div class="sub">${stats.todayTotal} aujourd'hui</div>
-        ${sparklineSvg(sparkCounts)}
-      </div>
-      <div class="stat-card green">
-        <div class="label">Montant total</div>
-        <div class="value">${formatAmount(stats.totalAmount)}</div>
-        <div class="sub">${formatAmount(stats.todayAmount)} aujourd'hui</div>
-        ${sparklineSvg(sparkAmounts)}
-      </div>
-      <div class="stat-card green">
-        <div class="label">Acceptees</div>
-        <div class="value">${stats.accepted}</div>
-        <div class="sub">${pct(stats.accepted)} des transactions</div>
-      </div>
-      <div class="stat-card red ${highRefusal ? 'anomaly' : ''}">
-        <div class="label">Refusees</div>
-        <div class="value">${stats.refused}</div>
-        <div class="sub">${pct(stats.refused)} des transactions</div>
-        ${highRefusal ? '<span class="warning-icon">&#9888;</span>' : ''}
-      </div>
-      <div class="stat-card yellow">
-        <div class="label">Pourboires</div>
-        <div class="value">${formatAmount(stats.tips)}</div>
-        <div class="sub">sur ${stats.tipsCount} transaction${stats.tipsCount > 1 ? 's' : ''}</div>
-      </div>
-      <div class="stat-card purple">
-        <div class="label">Terminaux actifs</div>
-        <div class="value">${stats.terminals}</div>
-        <div class="sub">ayant transmis au moins une transaction</div>
-      </div>
+      <article class="kpi" style="--dot:var(--accent)">
+        <div class="kpi-label">Transactions</div>
+        <div class="kpi-value">${stats.total}</div>
+        <div class="kpi-foot">
+          ${deltaChip(last(sparkCounts), prev(sparkCounts))}
+          <span>${stats.todayTotal} aujourd'hui</span>
+        </div>
+        ${sparklineSvg(sparkCounts, '--series-1')}
+      </article>
+      <article class="kpi" style="--dot:var(--good)">
+        <div class="kpi-label">Montant total</div>
+        <div class="kpi-value">${formatAmount(stats.totalAmount)}</div>
+        <div class="kpi-foot">
+          ${deltaChip(last(sparkAmounts), prev(sparkAmounts))}
+          <span>${formatAmount(stats.todayAmount)} aujourd'hui</span>
+        </div>
+        ${sparklineSvg(sparkAmounts, '--series-3')}
+      </article>
+      <article class="kpi" style="--dot:var(--good)">
+        <div class="kpi-label">Acceptees</div>
+        <div class="kpi-value">${stats.accepted}</div>
+        <div class="kpi-foot"><span>${pct(stats.accepted)} des transactions</span></div>
+      </article>
+      <article class="kpi ${highRefusal ? 'anomaly' : ''}" style="--dot:var(--critical)">
+        <div class="kpi-label">Refusees</div>
+        <div class="kpi-value">${stats.refused}</div>
+        <div class="kpi-foot"><span>${pct(stats.refused)} des transactions</span></div>
+        ${highRefusal ? '<span class="warning-icon" title="Seuil de refus depasse">&#9888;</span>' : ''}
+      </article>
+      <article class="kpi" style="--dot:var(--warning)">
+        <div class="kpi-label">Pourboires</div>
+        <div class="kpi-value">${formatAmount(stats.tips)}</div>
+        <div class="kpi-foot"><span>sur ${stats.tipsCount} transaction${stats.tipsCount > 1 ? 's' : ''}</span></div>
+      </article>
+      <article class="kpi" style="--dot:var(--purple)">
+        <div class="kpi-label">Terminaux actifs</div>
+        <div class="kpi-value">${stats.terminals}</div>
+        <div class="kpi-foot"><span>ayant transmis au moins une transaction</span></div>
+      </article>
     `;
+
+    // Compteur du rail
+    const railCount = document.getElementById('countTransactions');
+    if (railCount) railCount.textContent = stats.total;
 
     // New badge
     if (lastSeenTotal !== null && stats.total > lastSeenTotal) {
@@ -701,6 +750,68 @@ const App = (() => {
       params.set('sortDir', currentSort.dir);
     }
     return params.toString();
+  }
+
+  // --- Puces de filtres actifs ---
+  // Une fois la barre de filtres remplie, rien ne rappelait ce qui etait
+  // effectivement applique : les listes deroulantes se lisent une par une.
+
+  const FILTER_LABELS = {
+    filterStatus: 'Statut',
+    filterType: 'Type',
+    filterScheme: 'Reseau',
+    filterTerminal: 'Terminal',
+    filterDateFrom: 'Depuis',
+    filterDateTo: 'Jusqu\'au',
+    filterSearch: 'Recherche'
+  };
+
+  // Le libelle affiche doit etre celui de l'interface, pas la valeur envoyee
+  // a l'API (ACCEPTED, 20260902...).
+  function filterChipValue(id, value) {
+    if (id === 'filterStatus') {
+      return value === 'ACCEPTED' ? 'Acceptees' : value === 'REFUSED' ? 'Refusees' : value;
+    }
+    if (id === 'filterTerminal') {
+      const opt = document.querySelector(`#filterTerminal option[value="${CSS.escape(value)}"]`);
+      return opt ? opt.textContent : value;
+    }
+    if (id === 'filterDateFrom' || id === 'filterDateTo') {
+      const parts = value.split('-');
+      return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : value;
+    }
+    return value;
+  }
+
+  function renderFilterChips() {
+    const container = document.getElementById('filterChips');
+    if (!container) return;
+
+    const chips = Object.keys(FILTER_LABELS).map(id => {
+      const el = document.getElementById(id);
+      const value = el ? String(el.value || '').trim() : '';
+      return { id, value };
+    }).filter(f => f.value);
+
+    if (chips.length === 0) {
+      container.hidden = true;
+      container.innerHTML = '';
+      return;
+    }
+
+    container.hidden = false;
+    container.innerHTML = '<span class="chips-label">Filtres actifs</span>' + chips.map(f =>
+      `<span class="chip"><b>${FILTER_LABELS[f.id]}</b> ${esc(filterChipValue(f.id, f.value))}` +
+      `<button type="button" data-action="clearFilter" data-filter="${f.id}"` +
+      ` title="Retirer ce filtre" aria-label="Retirer le filtre ${FILTER_LABELS[f.id]}">&times;</button></span>`
+    ).join('');
+  }
+
+  function clearFilter(id) {
+    const el = document.getElementById(id);
+    if (!el || !(id in FILTER_LABELS)) return;
+    el.value = '';
+    applyFilters();
   }
 
   function applyFilters() {
@@ -788,11 +899,15 @@ const App = (() => {
           if (col.titleFn) attrs.push(`title="${esc(col.titleFn(tx))}"`);
           return `<td ${attrs.join(' ')}>${col.render(tx)}</td>`;
         }).join('');
-        return `<tr data-tx-uuid="${esc(tx.uuid)}">${cells}</tr>`;
+        // Le lisere de severite rend le refus visible sans avoir a parcourir
+        // la ligne jusqu'a la colonne Statut.
+        const refused = tx.transaction_status === 'REFUSED' ? ' class="refused"' : '';
+        return `<tr data-tx-uuid="${esc(tx.uuid)}"${refused}>${cells}</tr>`;
       }).join('');
     }
 
     document.getElementById('txInfo').textContent = `${data.total} transaction${data.total !== 1 ? 's' : ''}`;
+    renderFilterChips();
     renderPagination('txPagination', data.page, data.pages, (p) => { currentPage = p; loadTransactions(); });
   }
 
@@ -1096,6 +1211,8 @@ const App = (() => {
     }
 
     document.getElementById('sessInfo').textContent = `${data.total} remise${data.total !== 1 ? 's' : ''}`;
+    const sessCount = document.getElementById('countSessions');
+    if (sessCount) sessCount.textContent = data.total;
     renderPagination('sessPagination', data.page, data.pages, (p) => { sessPage = p; loadSessions(); });
   }
 
@@ -1163,8 +1280,10 @@ const App = (() => {
         }))
       },
       options: {
+        // Le canvas vit dans un conteneur de hauteur fixe (.chart-box) :
+        // conserver le ratio ferait deborder ou ecraser le graphique.
         responsive: true,
-        maintainAspectRatio: true,
+        maintainAspectRatio: false,
         scales: {
           x: axisStyle(colors, { stacked: true, grid: { display: false } }),
           y: axisStyle(colors, { stacked: true, beginAtZero: true })
@@ -1180,8 +1299,9 @@ const App = (() => {
         d.accepted, d.refused, d.count
       ]));
 
-    // --- Repartition par reseau : anneau ---
-    // Part d'un tout, vu d'un coup d'oeil : au-dela de 6 segments les classes
+    // --- Repartition par reseau : barres horizontales ---
+    // Comparer quatre a six parts se fait mieux le long d'un axe commun que sur
+    // des arcs, dont on juge mal les angles. Au-dela de 6 classes les teintes
     // adjacentes se confondent, la queue est donc repliee sur "Autres".
     const MAX_SLICES = 6;
     let sliceData = schemes.slice(0, MAX_SLICES).map(s => ({ scheme: s.scheme, count: s.count }));
@@ -1193,23 +1313,31 @@ const App = (() => {
 
     if (chartSchemes) chartSchemes.destroy();
     chartSchemes = new Chart(document.getElementById('chartSchemes'), {
-      type: 'doughnut',
+      type: 'bar',
       data: {
         labels: sliceData.map(s => s.scheme),
         datasets: [{
+          label: 'Transactions',
           data: sliceData.map(s => s.count),
+          // La couleur suit le reseau, jamais son rang : un filtre qui change
+          // le nombre de barres ne doit pas repeindre les survivantes.
           backgroundColor: sliceData.map((s, i) => colors.series[i]),
-          borderColor: colors.surface,
-          borderWidth: 2
+          borderRadius: 4,
+          borderSkipped: false,
+          maxBarThickness: 22
         }]
       },
       options: {
+        indexAxis: 'y',
         responsive: true,
-        cutout: '62%',
-        plugins: {
-          legend: Object.assign({ position: 'bottom' }, chrome.legend),
-          tooltip: chrome.tooltip
-        }
+        maintainAspectRatio: false,
+        scales: {
+          x: axisStyle(colors, { beginAtZero: true }),
+          y: axisStyle(colors, { grid: { display: false } })
+        },
+        // Une barre par reseau, chacune etiquetee sur l'axe : la legende
+        // repeterait l'axe.
+        plugins: { legend: { display: false }, tooltip: chrome.tooltip }
       }
     });
 
@@ -1241,6 +1369,7 @@ const App = (() => {
       options: {
         indexAxis: 'y',
         responsive: true,
+        maintainAspectRatio: false,
         scales: {
           x: axisStyle(colors, { beginAtZero: true }),
           y: axisStyle(colors, { grid: { display: false } })
@@ -1304,6 +1433,15 @@ const App = (() => {
 
   // --- Tabs ---
 
+  // Le rail ne dit pas ou l'on se trouve une fois la page defilee : l'en-tete
+  // reprend donc la section courante.
+  const TAB_TITLES = {
+    transactions: ['Suivi', 'Transactions'],
+    sessions: ['Suivi', 'Remises'],
+    stats: ['Suivi', 'Statistiques'],
+    settings: ['Administration', 'Configuration']
+  };
+
   function initTabs() {
     document.querySelectorAll('.tab').forEach(tab => {
       tab.addEventListener('click', () => {
@@ -1311,6 +1449,12 @@ const App = (() => {
         document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
         tab.classList.add('active');
         document.getElementById('section-' + tab.dataset.tab).classList.add('active');
+
+        const title = TAB_TITLES[tab.dataset.tab];
+        if (title) {
+          document.getElementById('pageEyebrow').textContent = title[0];
+          document.getElementById('pageTitle').textContent = title[1];
+        }
 
         if (tab.dataset.tab === 'sessions') loadSessions();
         if (tab.dataset.tab === 'stats') loadCharts();
@@ -1378,6 +1522,7 @@ const App = (() => {
   const ACTIONS = {
     applyFilters: () => applyFilters(),
     resetFilters: () => resetFilters(),
+    clearFilter: (el) => clearFilter(el.dataset.filter),
     resetColumns: () => resetColumns(),
     toggleColumnChooser: () => toggleColumnChooser(),
     toggleTheme: () => toggleTheme(),
@@ -1538,7 +1683,7 @@ const App = (() => {
     document.getElementById('modalTitle').textContent = 'Info TPE - ' + (label || merchantId);
 
     let html = '<div class="merchant-info-summary">';
-    html += `<div class="stat-card accent" style="margin-bottom:20px">
+    html += `<div class="stat-card" style="margin-bottom:20px">
       <div class="label">Nombre de TPE</div>
       <div class="value">${info.tpe_count}</div>
       <div class="sub">pour le commercant ${esc(merchantId)}</div>

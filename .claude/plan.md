@@ -27,6 +27,7 @@ scripts/
   restore-check.js       verifications executees dans le conteneur jetable
   smoke-test.sh          verifie le comportement de l'appli sur une base neuve
   smoke-check.js         verifications executees dans le conteneur jetable
+  ui-check.js            execute app.js contre index.html dans un DOM simule
 ```
 
 ## Ordre des middlewares (server.js)
@@ -87,6 +88,17 @@ car ils s'authentifient par cle API et non par session.
   cache, il faut garder les parametres lies.
 - **Tout ce qui vient d'une notification est echappe cote client** (`esc()`) :
   uuid, numero de serie et identifiant commercant sont des donnees externes.
+- **Le rail de navigation garde `class="tab"` et `data-tab`.** Ce sont les
+  seuls selecteurs que connaissent `initTabs()` et `startRefresh()` : renommer
+  ces classes casse la navigation et l'auto-rafraichissement sans erreur
+  visible. Les sections restent `#section-<nom>`.
+- **La palette de series est validee** (bande de clarte, plancher de chroma,
+  separation daltonisme, contraste) pour les deux themes. En theme clair trois
+  series passent sous 3:1 : le secours obligatoire est le jumeau tabulaire sous
+  chaque graphique, il ne doit pas disparaitre.
+- **Accepte / refuse est un etat, pas une identite** : ces deux couleurs
+  viennent des statuts reserves (`--good`, `--critical`), jamais des teintes de
+  serie, qui sont reservees aux reseaux et aux terminaux.
 
 ## Sauvegarde de la base
 
@@ -113,6 +125,22 @@ ne se lisent pas dans le code (transports de la cle API, plafond de pagination,
 jokers LIKE, doublons de commercant, planification de la sauvegarde, repli du
 WAL a l'arret). Necessite un `docker compose build` prealable pour tester les
 modifications locales.
+
+**Verifier l'interface** : `scripts/ui-check.js` execute reellement `app.js`
+contre `public/index.html` dans un DOM simule, avec `fetch` et Chart.js
+bouchonnes. Il attrape ce que la lecture du code ne montre pas : un identifiant
+disparu du HTML, un gabarit qui ne produit plus la classe attendue, une erreur
+au premier rendu, une configuration Chart.js incoherente avec le conteneur a
+hauteur fixe. jsdom n'est pas une dependance du projet (l'application n'en a que
+deux), il s'installe a cote :
+
+```sh
+npm install jsdom@24 --prefix /tmp/nepting-ui-check     # jsdom 30+ exige Node 22
+NODE_PATH=/tmp/nepting-ui-check/node_modules node scripts/ui-check.js
+```
+
+A rejouer apres toute modification de `public/index.html`, `public/js/app.js`
+ou de la structure de `public/css/style.css`.
 
 **Verifier une sauvegarde** : `scripts/test-restore.sh` la remonte dans un
 conteneur jetable (`--rm --network none`, volume monte en lecture seule),

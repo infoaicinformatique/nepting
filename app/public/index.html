@@ -9,250 +9,318 @@
 </head>
 <body>
 
-  <header class="header">
-    <h1><span>&#9678;</span> Nepting TPE</h1>
-    <div class="header-right">
-      <button class="theme-toggle" id="themeToggle" data-action="toggleTheme" title="Changer le theme">&#9790;</button>
+<div class="app">
+
+  <!-- =====================================================================
+       Rail de navigation. Les boutons gardent class="tab" et data-tab : c'est
+       le contrat que connaissent initTabs() et startRefresh() dans app.js.
+       ===================================================================== -->
+  <aside class="rail">
+
+    <div class="brand">
+      <div class="brand-mark">&#9678;</div>
+      <div class="brand-text">
+        <div class="brand-name">Nepting TPE</div>
+        <div class="brand-sub">Monitoring</div>
+      </div>
+    </div>
+
+    <div class="rail-group">
+      <div class="rail-label">Suivi</div>
+      <nav class="rail-nav">
+        <button class="tab active" data-tab="transactions">
+          <span class="rail-icon">&#9635;</span>
+          <span class="rail-text">Transactions</span>
+          <span class="rail-count" id="countTransactions"></span>
+        </button>
+        <button class="tab" data-tab="sessions">
+          <span class="rail-icon">&#9636;</span>
+          <span class="rail-text">Remises</span>
+          <span class="rail-count" id="countSessions"></span>
+        </button>
+        <button class="tab" data-tab="stats">
+          <span class="rail-icon">&#9639;</span>
+          <span class="rail-text">Statistiques</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="rail-group">
+      <div class="rail-label">Administration</div>
+      <nav class="rail-nav">
+        <button class="tab" data-tab="settings">
+          <span class="rail-icon">&#9881;</span>
+          <span class="rail-text">Configuration</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="rail-foot">
       <div class="live-indicator">
         <div class="live-dot"></div>
         <span id="lastUpdate">--</span>
       </div>
-      <button class="btn btn-small" data-action="logout">Deconnexion</button>
+      <button class="btn btn-small theme-toggle" id="themeToggle" data-action="toggleTheme">
+        <span aria-hidden="true">&#9790;</span> Th&egrave;me
+      </button>
+      <button class="btn btn-small" data-action="logout">D&eacute;connexion</button>
     </div>
-  </header>
 
-  <nav class="tabs">
-    <button class="tab active" data-tab="transactions">Transactions</button>
-    <button class="tab" data-tab="sessions">Remises</button>
-    <button class="tab" data-tab="stats">Statistiques</button>
-    <button class="tab" data-tab="settings">Configuration</button>
-  </nav>
+  </aside>
 
-  <main class="main">
+  <!-- ===================================================================== -->
+  <div class="content">
 
-    <div id="globalError" class="error-bar" hidden></div>
-
-    <!-- TRANSACTIONS TAB -->
-    <section id="section-transactions" class="section active">
-
-      <div id="anomalyBar"></div>
-      <div class="stats-grid" id="statsCards"></div>
-
-      <div class="filters" id="filtersBar">
-        <div class="filter-group">
-          <label>Statut</label>
-          <select id="filterStatus">
-            <option value="">Tous</option>
-            <option value="ACCEPTED">Acceptees</option>
-            <option value="REFUSED">Refusees</option>
-          </select>
-        </div>
-        <div class="filter-group">
-          <label>Type</label>
-          <select id="filterType"><option value="">Tous</option></select>
-        </div>
-        <div class="filter-group">
-          <label>Reseau</label>
-          <select id="filterScheme"><option value="">Tous</option></select>
-        </div>
-        <div class="filter-group">
-          <label>Terminal</label>
-          <select id="filterTerminal"><option value="">Tous</option></select>
-        </div>
-        <div class="filter-group">
-          <label>Date debut</label>
-          <input type="date" id="filterDateFrom">
-        </div>
-        <div class="filter-group">
-          <label>Date fin</label>
-          <input type="date" id="filterDateTo">
-        </div>
-        <div class="filter-group">
-          <label>Recherche</label>
-          <input type="text" id="filterSearch" placeholder="Carte, UUID..." autocomplete="off">
-        </div>
-        <div class="filter-actions">
-          <button class="btn btn-primary" data-action="applyFilters">Filtrer</button>
-          <button class="btn" data-action="resetFilters">Reset</button>
-        </div>
+    <header class="topbar">
+      <div class="topbar-title">
+        <span class="eyebrow" id="pageEyebrow">Suivi</span>
+        <h1 id="pageTitle">Transactions</h1>
       </div>
+    </header>
 
-      <div class="table-wrap">
-        <div class="table-header">
-          <h3>Transactions <span class="new-badge" id="newBadge" style="display:none"></span></h3>
-          <div class="table-header-actions">
-            <div class="column-chooser-wrapper" id="columnChooserWrapper">
-              <button class="btn btn-small" data-action="toggleColumnChooser" title="Choisir les colonnes">&#9881; Colonnes</button>
-              <div class="column-chooser-dropdown" id="columnChooserDropdown">
-                <div class="cc-header">Colonnes visibles</div>
-                <div class="cc-list" id="ccList"></div>
-                <div class="cc-footer">
-                  <button class="btn btn-small" data-action="resetColumns">Reinitialiser</button>
+    <main class="page">
+
+      <div id="globalError" class="error-bar" hidden></div>
+
+      <!-- TRANSACTIONS -->
+      <section id="section-transactions" class="section active">
+
+        <div id="anomalyBar"></div>
+        <div class="kpi-grid" id="statsCards"></div>
+
+        <div class="toolbar" id="filtersBar">
+          <div class="field">
+            <label for="filterStatus">Statut</label>
+            <select id="filterStatus">
+              <option value="">Tous</option>
+              <option value="ACCEPTED">Accept&eacute;es</option>
+              <option value="REFUSED">Refus&eacute;es</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterType">Type</label>
+            <select id="filterType"><option value="">Tous</option></select>
+          </div>
+          <div class="field">
+            <label for="filterScheme">R&eacute;seau</label>
+            <select id="filterScheme"><option value="">Tous</option></select>
+          </div>
+          <div class="field">
+            <label for="filterTerminal">Terminal</label>
+            <select id="filterTerminal"><option value="">Tous</option></select>
+          </div>
+          <div class="field">
+            <label for="filterDateFrom">Date d&eacute;but</label>
+            <input type="date" id="filterDateFrom">
+          </div>
+          <div class="field">
+            <label for="filterDateTo">Date fin</label>
+            <input type="date" id="filterDateTo">
+          </div>
+          <div class="field field-grow">
+            <label for="filterSearch">Recherche</label>
+            <input type="text" id="filterSearch" placeholder="Carte, UUID, autorisation&hellip;" autocomplete="off">
+          </div>
+          <div class="toolbar-actions">
+            <button class="btn btn-small" data-action="resetFilters">R&eacute;initialiser</button>
+            <button class="btn btn-small btn-primary" data-action="applyFilters">Filtrer</button>
+          </div>
+        </div>
+
+        <div class="chips" id="filterChips" hidden></div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Transactions</h2>
+            <span class="table-info" id="txInfo"></span>
+            <span class="new-badge" id="newBadge" style="display:none"></span>
+            <div class="panel-actions">
+              <div class="column-chooser-wrapper" id="columnChooserWrapper">
+                <button class="btn btn-small" data-action="toggleColumnChooser" title="Choisir les colonnes">&#9881; Colonnes</button>
+                <div class="column-chooser-dropdown" id="columnChooserDropdown">
+                  <div class="cc-header">Colonnes visibles</div>
+                  <div class="cc-list" id="ccList"></div>
+                  <div class="cc-footer">
+                    <button class="btn btn-small" data-action="resetColumns">R&eacute;initialiser</button>
+                  </div>
                 </div>
               </div>
+              <button class="btn btn-small" data-action="exportCSV">&#8595; Export CSV</button>
             </div>
-            <button class="btn btn-small" data-action="exportCSV">&#128229; CSV</button>
-            <span class="table-info" id="txInfo"></span>
           </div>
+          <div class="table-scroll">
+            <table>
+              <thead id="txThead"></thead>
+              <tbody id="txBody"></tbody>
+            </table>
+          </div>
+          <div class="pagination" id="txPagination"></div>
         </div>
-        <div style="overflow-x: auto;">
-          <table>
-            <thead id="txThead"></thead>
-            <tbody id="txBody"></tbody>
-          </table>
-        </div>
-        <div class="pagination" id="txPagination"></div>
-      </div>
 
-    </section>
+      </section>
 
-    <!-- SESSIONS TAB -->
-    <section id="section-sessions" class="section">
+      <!-- REMISES -->
+      <section id="section-sessions" class="section">
 
-      <div class="table-wrap">
-        <div class="table-header">
-          <h3>Remises / Sessions de reglement</h3>
-          <div class="table-header-actions">
-            <button class="btn btn-small btn-toggle" id="sessSplitBtn" data-action="toggleSessSplit" title="Ventiler par reseau">&#9881; Par reseau</button>
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Remises</h2>
             <span class="table-info" id="sessInfo"></span>
-          </div>
-        </div>
-        <div style="overflow-x: auto;">
-          <table>
-            <thead id="sessThead">
-              <tr>
-                <th>Date</th>
-                <th>Session</th>
-                <th>Terminal</th>
-                <th>Commercant</th>
-                <th>Nb TX</th>
-                <th>Debit</th>
-                <th>Remboursement</th>
-                <th>Statut</th>
-              </tr>
-            </thead>
-            <tbody id="sessBody"></tbody>
-          </table>
-        </div>
-        <div class="pagination" id="sessPagination"></div>
-      </div>
-
-    </section>
-
-    <!-- STATS TAB -->
-    <section id="section-stats" class="section">
-
-      <div class="charts-grid">
-        <div class="chart-container">
-          <div class="chart-header">
-            <h3>Volume quotidien (30 jours)</h3>
-            <button class="btn btn-small" data-action="toggleChartTable" data-chart-table="tableDaily">Tableau</button>
-          </div>
-          <canvas id="chartDaily"></canvas>
-          <div class="chart-table" id="tableDaily"></div>
-        </div>
-        <div class="chart-container">
-          <div class="chart-header">
-            <h3>Repartition par reseau</h3>
-            <button class="btn btn-small" data-action="toggleChartTable" data-chart-table="tableSchemes">Tableau</button>
-          </div>
-          <canvas id="chartSchemes"></canvas>
-          <div class="chart-table" id="tableSchemes"></div>
-        </div>
-        <div class="chart-container">
-          <div class="chart-header">
-            <h3>Activite par terminal</h3>
-            <button class="btn btn-small" data-action="toggleChartTable" data-chart-table="tableTerminals">Tableau</button>
-          </div>
-          <canvas id="chartTerminals"></canvas>
-          <div class="chart-table" id="tableTerminals"></div>
-        </div>
-      </div>
-
-    </section>
-
-    <!-- SETTINGS TAB -->
-    <section id="section-settings" class="section">
-
-      <div class="settings-grid">
-
-        <div class="settings-section">
-          <h3>Compte</h3>
-          <form id="passwordForm" autocomplete="off">
-            <div class="form-group">
-              <label for="oldPassword">Ancien mot de passe</label>
-              <input type="password" id="oldPassword" autocomplete="current-password">
+            <div class="panel-actions">
+              <button class="btn btn-small btn-toggle" id="sessSplitBtn" data-action="toggleSessSplit" title="Ventiler par reseau">&#9881; Par r&eacute;seau</button>
             </div>
-            <div class="form-group">
-              <label for="newPassword">Nouveau mot de passe</label>
-              <input type="password" id="newPassword" autocomplete="new-password">
-            </div>
-            <div class="form-group">
-              <label for="confirmPassword">Confirmer le mot de passe</label>
-              <input type="password" id="confirmPassword" autocomplete="new-password">
-            </div>
-            <button type="submit" class="btn btn-primary">Changer le mot de passe</button>
-            <div id="passwordMsg" class="settings-msg"></div>
-          </form>
-        </div>
-
-        <div class="settings-section">
-          <h3>ID Commercants</h3>
-          <div class="settings-add-row">
-            <input type="text" id="merchantLabel" placeholder="Label (optionnel)">
-            <input type="text" id="merchantId" placeholder="ID commercant">
-            <button class="btn btn-add" data-action="addMerchant">+ Ajouter</button>
           </div>
-          <table class="settings-table">
-            <thead>
-              <tr>
-                <th>Label</th>
-                <th>ID Commercant</th>
-                <th></th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="merchantsBody"></tbody>
-          </table>
-        </div>
-
-        <div class="settings-section">
-          <h3>Serveurs Nepting</h3>
-          <div class="settings-add-row">
-            <input type="text" id="serverLabel" placeholder="Label (optionnel)">
-            <input type="text" id="serverUrl" placeholder="URL du serveur">
-            <button class="btn btn-add" data-action="addServer">+ Ajouter</button>
+          <div class="table-scroll">
+            <table>
+              <thead id="sessThead">
+                <tr>
+                  <th>Date</th>
+                  <th>Session</th>
+                  <th>Terminal</th>
+                  <th>Commer&ccedil;ant</th>
+                  <th class="amount">Nb TX</th>
+                  <th class="amount">D&eacute;bit</th>
+                  <th class="amount">Remboursement</th>
+                  <th>Statut</th>
+                </tr>
+              </thead>
+              <tbody id="sessBody"></tbody>
+            </table>
           </div>
-          <table class="settings-table">
-            <thead>
-              <tr>
-                <th>Label</th>
-                <th>URL</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="serversBody"></tbody>
-          </table>
+          <div class="pagination" id="sessPagination"></div>
         </div>
 
-      </div>
+      </section>
 
-    </section>
+      <!-- STATISTIQUES -->
+      <section id="section-stats" class="section">
 
-  </main>
+        <div class="charts-grid">
 
-  <!-- Transaction / Session Detail Modal -->
-  <div class="modal-overlay" id="modalOverlay">
-    <div class="modal">
-      <div class="modal-header">
-        <h2 id="modalTitle">Detail</h2>
-        <button class="modal-close" data-action="closeModal">&times;</button>
-      </div>
-      <div class="modal-body" id="modalBody"></div>
-    </div>
+          <div class="chart-container span-2">
+            <div class="chart-header">
+              <h2>Volume quotidien</h2>
+              <span class="chart-sub">30 derniers jours</span>
+              <button class="btn btn-small" data-action="toggleChartTable" data-chart-table="tableDaily">Tableau</button>
+            </div>
+            <div class="chart-box tall"><canvas id="chartDaily"></canvas></div>
+            <div class="chart-table" id="tableDaily"></div>
+          </div>
+
+          <div class="chart-container">
+            <div class="chart-header">
+              <h2>R&eacute;partition par r&eacute;seau</h2>
+              <button class="btn btn-small" data-action="toggleChartTable" data-chart-table="tableSchemes">Tableau</button>
+            </div>
+            <div class="chart-box"><canvas id="chartSchemes"></canvas></div>
+            <div class="chart-table" id="tableSchemes"></div>
+          </div>
+
+          <div class="chart-container">
+            <div class="chart-header">
+              <h2>Activit&eacute; par terminal</h2>
+              <button class="btn btn-small" data-action="toggleChartTable" data-chart-table="tableTerminals">Tableau</button>
+            </div>
+            <div class="chart-box"><canvas id="chartTerminals"></canvas></div>
+            <div class="chart-table" id="tableTerminals"></div>
+          </div>
+
+        </div>
+
+      </section>
+
+      <!-- CONFIGURATION -->
+      <section id="section-settings" class="section">
+
+        <div class="settings-grid">
+
+          <div class="panel">
+            <div class="panel-head"><h2>Compte</h2></div>
+            <div class="panel-body">
+              <form id="passwordForm" autocomplete="off">
+                <div class="form-group">
+                  <label for="oldPassword">Ancien mot de passe</label>
+                  <input type="password" id="oldPassword" autocomplete="current-password">
+                </div>
+                <div class="form-group">
+                  <label for="newPassword">Nouveau mot de passe</label>
+                  <input type="password" id="newPassword" autocomplete="new-password">
+                </div>
+                <div class="form-group">
+                  <label for="confirmPassword">Confirmer le mot de passe</label>
+                  <input type="password" id="confirmPassword" autocomplete="new-password">
+                </div>
+                <button type="submit" class="btn btn-primary">Changer le mot de passe</button>
+                <div id="passwordMsg" class="settings-msg"></div>
+              </form>
+              <p class="hint">Le changement d&eacute;connecte toutes les sessions ouvertes, y compris sur les autres postes.</p>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>ID Commer&ccedil;ants</h2></div>
+            <div class="panel-body">
+              <div class="settings-add-row">
+                <input type="text" id="merchantLabel" placeholder="Label (optionnel)">
+                <input type="text" id="merchantId" placeholder="ID commercant">
+                <button class="btn btn-primary btn-small" data-action="addMerchant">+ Ajouter</button>
+              </div>
+              <table class="settings-table">
+                <thead>
+                  <tr>
+                    <th>Label</th>
+                    <th>ID Commer&ccedil;ant</th>
+                    <th></th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="merchantsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>Serveurs Nepting</h2></div>
+            <div class="panel-body">
+              <div class="settings-add-row">
+                <input type="text" id="serverLabel" placeholder="Label (optionnel)">
+                <input type="text" id="serverUrl" placeholder="URL du serveur">
+                <button class="btn btn-primary btn-small" data-action="addServer">+ Ajouter</button>
+              </div>
+              <table class="settings-table">
+                <thead>
+                  <tr>
+                    <th>Label</th>
+                    <th>URL</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="serversBody"></tbody>
+              </table>
+              <p class="hint">Enregistr&eacute;s pour m&eacute;moire : aucun envoi sortant n'est fait vers ces serveurs aujourd'hui.</p>
+            </div>
+          </div>
+
+        </div>
+
+      </section>
+
+    </main>
   </div>
+</div>
 
-  <script src="/js/vendor/chart.umd.min.js"></script>
-  <script src="/js/app.js"></script>
+<!-- Detail transaction / remise -->
+<div class="modal-overlay" id="modalOverlay">
+  <div class="modal">
+    <div class="modal-header">
+      <h2 id="modalTitle">Detail</h2>
+      <button class="modal-close" data-action="closeModal">&times;</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<script src="/js/vendor/chart.umd.min.js"></script>
+<script src="/js/app.js"></script>
 </body>
 </html>
