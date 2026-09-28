@@ -21,6 +21,10 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
+  # build-push-action televerse un rapport de build en artefact a chaque
+  # construction : inutile ici, et il echoue quand le quota d'artefacts du
+  # compte est atteint.
+  DOCKER_BUILD_RECORD_UPLOAD: false
 
 jobs:
   image:
