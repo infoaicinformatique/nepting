@@ -1,0 +1,82 @@
+# Construit l'image, la verifie, puis la publie sur ghcr.io.
+#
+# Sur une pull request : construction + verifications seulement, rien n'est
+# publie. Sur main : l'image verifiee est poussee sous :latest et :sha-<commit>,
+# et Watchtower la deploie sur le serveur au passage suivant.
+#
+# Une image qui echoue aux verifications n'est jamais publiee : c'est le seul
+# garde-fou entre un merge et la production, puisque Watchtower redemarre le
+# conteneur sans intervention.
+name: Image Docker
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Construction (chargee localement pour les verifications)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./app
+          load: true
+          tags: nepting-ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Meme script qu'en local : conteneur jetable, base neuve, --network none.
+      - name: Verification du comportement (smoke-test.sh)
+        run: IMAGE=nepting-ci CONTAINER=aucun scripts/smoke-test.sh
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # jsdom 30+ exige Node 22, d'ou la version figee.
+      - name: Verification de l'interface (ui-check.js)
+        run: |
+          npm install jsdom@24 --prefix /tmp/nepting-ui-check --no-audit --no-fund
+          NODE_PATH=/tmp/nepting-ui-check/node_modules node scripts/ui-check.js
+
+      - name: Connexion a ghcr.io
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Reconstruction servie par le cache : ce sont exactement les couches
+      # verifiees ci-dessus. Le label source rattache le paquet au depot, dont
+      # il herite la visibilite (prive).
+      - name: Publication
+        if: github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./app
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
