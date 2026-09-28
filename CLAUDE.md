@@ -26,12 +26,15 @@ app/public/js/app.js      tout le front, module App (IIFE)
 n8n-workflow-*.json       webhook Nepting -> n8n -> POST vers le backoffice
 API-IPN/ISN-Specifications.md  specs Nepting de reference
 scripts/                  verifications de bout en bout (voir plus bas)
+.github/workflows/image.yml  CI : build, verifications, publication ghcr.io
 ```
 
 ## Commandes
 
 ```sh
-docker compose build && docker compose up -d     # deploiement (reseau externe npm-network requis)
+# Deploiement : un push sur main suffit. L'Action (.github/workflows/image.yml)
+# verifie et publie l'image sur ghcr.io, Watchtower la deploie (voir plan.md).
+docker compose build && docker compose up -d     # deploiement manuel (reseau externe npm-network requis)
 docker compose logs -f nepting
 
 # Verifications (a lancer selon ce qui a ete modifie)

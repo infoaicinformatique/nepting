@@ -197,11 +197,41 @@ modele et doit rester synchronise avec ce tableau.
 
 ## Deploiement
 
+**Continu (par defaut).** Chaque push sur `main` declenche
+`.github/workflows/image.yml` : construction de l'image, `smoke-test.sh` et
+`ui-check.js`, puis publication sur `ghcr.io/infoaicinformatique/nepting` sous
+`:latest` et `:sha-<commit>`. Une image qui echoue aux verifications n'est pas
+publiee. Sur les pull requests, l'Action construit et verifie sans publier.
+Le service `watchtower` du compose (fork maintenu `nickfedor/watchtower`)
+interroge ghcr.io toutes les 5 min (`WATCHTOWER_POLL_INTERVAL`) et recree
+`nepting` quand `:latest` change. Il ne touche qu'aux conteneurs portant le
+label `com.centurylinklabs.watchtower.enable=true`.
+
+Mise en place, une seule fois sur le serveur (le paquet est prive) :
+
 ```sh
-docker compose build      # sans coupure
+# Jeton GitHub classique avec le seul droit read:packages
+echo "$GHCR_TOKEN" | docker login ghcr.io -u infoaicinformatique --password-stdin
+docker compose pull && docker compose up -d
+```
+
+`docker login` sous un autre utilisateur que root : renseigner
+`DOCKER_CONFIG_FILE` (chemin de son `~/.docker/config.json`) dans `.env`.
+
+Revenir a une version precise : remplacer `:latest` par `:sha-<commit>` dans
+le `image:` du compose puis `docker compose up -d` ; Watchtower laisse ce
+conteneur sur cette version tant que l'etiquette ne bouge pas.
+
+**Manuel (depannage, ou sans GitHub).**
+
+```sh
+docker compose build      # sans coupure, image locale sous le meme nom
 docker compose up -d      # recree le conteneur, quelques secondes d'arret
 docker compose logs -f nepting
 ```
+
+Une image construite localement est remplacee au prochain passage de
+Watchtower si `:latest` differe sur ghcr.io.
 
 Verifications apres deploiement : `docker compose ps` doit afficher `healthy`,
 les logs doivent contenir `Next backup scheduled`, et `GET /api/backups` doit
