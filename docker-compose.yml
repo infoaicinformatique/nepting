@@ -1,5 +1,12 @@
 services:
   nepting:
+    # Image construite, verifiee et publiee par la GitHub Action
+    # (.github/workflows/image.yml) a chaque push sur main. Watchtower la
+    # surveille et redemarre le conteneur quand une nouvelle version sort.
+    # build reste la pour un deploiement manuel : `docker compose build`
+    # produit une image locale sous le meme nom, que Watchtower remplacera au
+    # prochain passage par celle du registre.
+    image: ghcr.io/infoaicinformatique/nepting:latest
     build: ./app
     container_name: nepting
     restart: unless-stopped
@@ -13,12 +20,37 @@ services:
       - nepting_data:/app/data
     networks:
       - npm-network
+    labels:
+      # Seul conteneur surveille : Watchtower tourne en --label-enable.
+      com.centurylinklabs.watchtower.enable: "true"
     healthcheck:
       test: ["CMD", "node", "-e", "const p=process.env.PORT||3000;require('http').get({host:'127.0.0.1',port:p,path:'/health',timeout:4000},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       start_period: 10s
       retries: 3
+
+  # Deploiement continu : interroge ghcr.io toutes les 5 min et recree nepting
+  # quand :latest change. Limite aux conteneurs portant le label ci-dessus,
+  # pour ne jamais toucher aux autres services de la machine.
+  # containrrr/watchtower n'est plus maintenu et echoue avec les versions
+  # recentes du moteur Docker : on utilise son fork maintenu.
+  watchtower:
+    image: nickfedor/watchtower:latest
+    container_name: nepting-watchtower
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+      WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_POLL_INTERVAL: ${WATCHTOWER_POLL_INTERVAL:-300}
+      # Supprime l'ancienne image apres mise a jour : sans cela chaque
+      # deploiement laisse ~150 Mo sur le disque.
+      WATCHTOWER_CLEANUP: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Identifiants ghcr.io (le paquet est prive) : ceux enregistres par
+      # `docker login ghcr.io` sur le serveur.
+      - ${DOCKER_CONFIG_FILE:-/root/.docker/config.json}:/config.json:ro
 
 volumes:
   nepting_data:
