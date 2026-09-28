@@ -1,0 +1,96 @@
+# CLAUDE.md
+
+Backoffice de monitoring des transactions TPE Nepting (Planet Monetic). Il recoit
+les notifications IPN (transactions) et ISN (remises / fins de session) relayees
+par n8n, les stocke en SQLite et les presente dans un dashboard protege.
+
+L'etat detaille du projet (endpoints, variables d'environnement, sauvegarde,
+pistes ouvertes) est dans `.claude/plan.md` : le lire avant toute modification
+non triviale, et le tenir a jour quand l'architecture ou les pistes changent.
+
+## Pile et structure
+
+Node 20 + Express 4 + better-sqlite3 (WAL). Deux dependances, aucun framework
+front, aucun bundler : le dashboard est du HTML/CSS/JS vanilla servi en
+statique, Chart.js est vendorise dans `public/js/vendor/`. Ne pas ajouter de
+dependance sans necessite forte.
+
+```
+app/server.js             middlewares, auth, rate limit, ordre des routes, demarrage
+app/routes/api.js         handlers d'ingestion + dashboardRouter (/api/*)
+app/services/database.js  tout le SQL : schema, migrations, mapping, requetes
+app/services/backup.js    sauvegarde quotidienne a chaud + retention
+app/db/schema.sql         CREATE TABLE IF NOT EXISTS (les ajouts de colonne
+                          passent par addColumnIfMissing dans database.js)
+app/public/js/app.js      tout le front, module App (IIFE)
+n8n-workflow-*.json       webhook Nepting -> n8n -> POST vers le backoffice
+API-IPN/ISN-Specifications.md  specs Nepting de reference
+scripts/                  verifications de bout en bout (voir plus bas)
+```
+
+## Commandes
+
+```sh
+docker compose build && docker compose up -d     # deploiement (reseau externe npm-network requis)
+docker compose logs -f nepting
+
+# Verifications (a lancer selon ce qui a ete modifie)
+scripts/smoke-test.sh      # server.js, routes/, services/ : image reconstruite au prealable
+scripts/test-restore.sh    # sauvegarde : restaure la derniere dans un conteneur jetable
+npm install jsdom@24 --prefix /tmp/nepting-ui-check   # une fois (jsdom 30+ exige Node 22)
+NODE_PATH=/tmp/nepting-ui-check/node_modules node scripts/ui-check.js   # index.html, app.js, style.css
+```
+
+Il n'y a ni tests unitaires ni linter. `node --check <fichier>` sert de
+verification syntaxique minimale. En local sans Docker, le serveur exige
+`SESSION_SECRET` et `API_KEY` (demarrage refuse sinon, fail-closed).
+
+## Regles qui ne se lisent pas dans le code
+
+- **Codes de retour de l'ingestion = comportement de rejeu Nepting.** 2xx +
+  `{"status":"true"}` : notification supprimee. 3xx/4xx : rejeu MANUEL
+  uniquement. 5xx ou pas de reponse en 3 s : rejeu automatique chaque minute
+  pendant 4 h. D'ou les 503 (et non 401/429) sur cle invalide et rate limit :
+  ne jamais renvoyer un 4xx sur `/api/transactions` ou `/api/sessions` sans
+  avoir mesure que la transaction serait perdue.
+- **Ordre des middlewares** : tout ce qui est monte apres
+  `app.use(dashboardAuth)` exige une session. Les POST d'ingestion sont montes
+  avant, authentifies par cle API.
+- **Upsert par fusion** : l'ISN transmet des transactions partielles. Une
+  valeur NULL n'ecrase jamais une valeur connue (`COALESCE`), et les helpers
+  `num()`/`str()` doivent renvoyer NULL pour une valeur absente, jamais 0 ou "".
+- **`date_time` est l'heure locale du terminal** (`AAAAMMJJHHMMSS`). Passer par
+  `localDayPrefix()` / `neptingToMillis()`, jamais par `toISOString()`. Le
+  conteneur doit avoir le meme `TZ` que les TPE.
+- **Montants en centimes** (entiers, toujours positifs) partout, formates cote
+  client. Le sens vient de `transactionType` : toute somme passe par
+  `NET_AMOUNT` (ou `DEBIT_AMOUNT` / `REFUND_AMOUNT`) de database.js, jamais par
+  un `SUM(amount)` brut.
+- **SQL** : parametres toujours lies ; le cache `q()` est indexe par texte SQL.
+  Colonnes de tri via la liste blanche `ALLOWED_SORT_COLUMNS`. Recherche LIKE
+  via `escapeLike()`.
+- **Sauvegarde** : toujours `db.backupTo()` (API sqlite3_backup), jamais une
+  copie du `.sqlite` seul (les donnees recentes sont dans le `-wal`).
+- **Mot de passe** : la base fait foi, `AUTH_PASS` ne sert qu'a l'amorcage.
+- **Front** : toute donnee issue d'une notification passe par `esc()`. CSP
+  stricte (`script-src 'self'`) : pas de script en ligne ni de CDN. Les boutons
+  de navigation gardent `class="tab"` + `data-tab`, les sections `#section-<nom>`.
+  Le tableau des remises a plusieurs gabarits d'entete et de ligne a garder
+  alignes (voir plan.md) ; `ui-check.js` le verifie.
+- **Couleurs** : accepte/refuse utilisent `--good`/`--critical`, jamais les
+  teintes de serie. Garder le tableau jumeau sous chaque graphique.
+
+## Conventions
+
+- Code, commentaires, logs, messages d'erreur et documentation en francais,
+  **sans accents** (sauf texte affiche a l'utilisateur quand il en porte deja).
+- Les commentaires expliquent le *pourquoi*, souvent en rappelant le defaut
+  corrige ("Avant, ... ; desormais ..."). Conserver ces commentaires.
+- Logs via `services/logger.js` (JSON une ligne). Ne jamais journaliser un
+  corps de notification complet (il peut contenir `apitoken` et des donnees
+  porteur) : noms de champs seulement.
+- Configuration uniquement par variables d'environnement, documentees dans
+  `.env.example` et dans le tableau de `.claude/plan.md`.
+- Messages de commit en francais, verbe a la 3e personne du present
+  ("Corrige ...", "Rend visible ..."), corps qui explique le probleme et la
+  verification effectuee.
