@@ -76,6 +76,13 @@ car ils s'authentifient par cle API et non par session.
 - **`date_time` est en heure locale du terminal.** Le conteneur doit partager le
   meme fuseau (`TZ`), sinon les stats "aujourd'hui" et le seuil d'inactivite des
   TPE se decalent. `neptingToMillis()` interprete dans le fuseau du serveur.
+- **Les montants affiches sont nets.** `amount` est toujours positif : le sens
+  vient de `transactionType`. Toute somme passe par `NET_AMOUNT` (ou
+  `DEBIT_AMOUNT` / `REFUND_AMOUNT` pour la ventilation des remises) dans
+  database.js : remboursements et annulations deduits, autorisations et
+  reservations ignorees, type inconnu compte comme un encaissement. Un nouveau
+  type Nepting se classe dans les listes `REFUND_TYPES`, `REVERSAL_TYPES` ou
+  `NON_FINANCIAL_TYPES`.
 - **Le mot de passe fait foi en base, pas dans `.env`.** `AUTH_PASS` ne sert
   qu'a l'amorcage au premier demarrage ; ensuite le hash stocke gagne, et un
   changement de mot de passe invalide toutes les sessions en cours

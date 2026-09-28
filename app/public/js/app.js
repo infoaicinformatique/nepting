@@ -653,7 +653,7 @@ const App = (() => {
         ${sparklineSvg(sparkCounts, '--series-1')}
       </article>
       <article class="kpi" style="--dot:var(--good)">
-        <div class="kpi-label">Montant total</div>
+        <div class="kpi-label">Montant net</div>
         <div class="kpi-value">${formatAmount(stats.totalAmount)}</div>
         <div class="kpi-foot">
           ${deltaChip(last(sparkAmounts), prev(sparkAmounts))}
@@ -1368,7 +1368,7 @@ const App = (() => {
 
     const schemeTotal = schemes.reduce((sum, s) => sum + s.count, 0) || 1;
     renderChartTable('tableSchemes',
-      ['Reseau', 'Transactions', 'Part', 'Montant accepte'],
+      ['Reseau', 'Transactions', 'Part', 'Montant net'],
       schemes.map(s => [
         s.scheme, s.count,
         (s.count / schemeTotal * 100).toFixed(1).replace('.', ',') + ' %',
@@ -1404,7 +1404,7 @@ const App = (() => {
     });
 
     renderChartTable('tableTerminals',
-      ['Terminal', 'N. serie', 'Transactions', 'Montant accepte'],
+      ['Terminal', 'N. serie', 'Transactions', 'Montant net'],
       terminals.map(t => [
         t.pos_alias || t.model || t.serial_number, t.serial_number, t.count, formatAmount(t.amount)
       ]));

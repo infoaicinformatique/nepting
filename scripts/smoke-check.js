@@ -4,7 +4,8 @@
 //
 // Couvre les regles qui ne se voient pas a la lecture : les trois transports de
 // la cle API, le plafond de pagination, les jokers LIKE neutralises, le refus
-// des doublons de commercant, l'absence de boucle de sauvegarde quand
+// des doublons de commercant, le sens des montants (remboursements et
+// annulations deduits), l'absence de boucle de sauvegarde quand
 // BACKUP_HOUR n'est pas defini, et le repli du WAL a l'arret.
 const http = require('http');
 const fs = require('fs');
@@ -149,6 +150,35 @@ const tx = (uuid, extra = {}) => ({
   check('doublon refuse en 409', m2.status === 409, 'recu ' + m2.status + ' ' + m2.body);
   const merchants = JSON.parse((await req('GET', '/api/merchants', { cookie })).body);
   check('une seule ligne en base', merchants.length === 1, merchants.length + ' ligne(s)');
+
+  // --- 6 bis. Sens des montants ---
+  // Deja en base : deux DEBIT acceptes de 1234 (uuid-bearer, uuid-xkey) et une
+  // transaction sans statut (uuid-apitoken), donc 2468 encaisses.
+  const mouvements = [
+    tx('uuid-credit', { transactionType: 'CREDIT', amount: 300 }),
+    tx('uuid-credit-ancien', { transactionType: 'Credit', amount: 100 }),
+    tx('uuid-annulation', { transactionType: 'REVERSAL_DEBIT', amount: 200 }),
+    tx('uuid-autorisation', { transactionType: 'AUTHORIZATION', amount: 1000 }),
+    tx('uuid-credit-refuse', { transactionType: 'CREDIT', amount: 50, transactionStatus: 'REFUSED' })
+  ].map(t => ({ ...t, merchant: null }));
+  const ingest = await req('POST', '/api/transactions',
+    { headers: { 'x-api-key': KEY }, body: { transactionList: mouvements } });
+  check('ingestion des remboursements et annulations', ingest.status === 200, 'recu ' + ingest.status);
+  await req('POST', '/api/sessions', { headers: { 'x-api-key': KEY },
+    body: { sessionNumber: 1, terminalIdentification: 'SN1', sessionDateTime: '20260902235900' } });
+
+  const stats = JSON.parse((await req('GET', '/api/stats', { cookie })).body);
+  check('montant net : remboursements et annulations deduits, autorisation ignoree',
+    stats.totalAmount === 1868, 'recu ' + stats.totalAmount + ' (attendu 2468 - 300 - 100 - 200)');
+  const schemes = JSON.parse((await req('GET', '/api/stats/schemes', { cookie })).body);
+  const cb = schemes.find(s => s.scheme === 'CB');
+  check('montant net par reseau', cb && cb.amount === 1868, 'recu ' + (cb && cb.amount));
+  const remises = JSON.parse((await req('GET', '/api/sessions?splitByApp=1', { cookie })).body);
+  const ventil = remises.sessions[0] && (remises.sessions[0].applications || []).find(a => a.scheme === 'CB');
+  check('ventilation : debit sans remboursement, annulation ni autorisation',
+    ventil && ventil.total_debit === 2468, 'recu ' + (ventil && ventil.total_debit));
+  check('ventilation : remboursements acceptes seulement (CREDIT et Credit)',
+    ventil && ventil.total_refund === 400, 'recu ' + (ventil && ventil.total_refund));
 
   // --- 7. Pas de boucle de sauvegarde ---
   await wait(3000);
