@@ -517,8 +517,8 @@ function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
         SELECT
           COALESCE(scheme, 'Inconnu') as scheme,
           COUNT(*) as nb_trs,
-          SUM(CASE WHEN transaction_type NOT IN ('Refund', 'REFUND', 'Credit') AND transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as total_debit,
-          SUM(CASE WHEN transaction_type IN ('Refund', 'REFUND', 'Credit') THEN amount ELSE 0 END) as total_refund
+          SUM(${DEBIT_AMOUNT}) as total_debit,
+          SUM(${REFUND_AMOUNT}) as total_refund
         FROM transactions
         WHERE ${term.clause}
           ${time.clause}
@@ -577,9 +577,59 @@ function getSessionTransactions(id) {
   `).all({ ...term.params, ...time.params });
 }
 
+// --- Sens des montants ---
+// amount est toujours positif : c'est transactionType qui dit si l'argent
+// entre, sort ou ne bouge pas. Les sommes additionnaient toutes les
+// transactions acceptees, si bien qu'un remboursement (CREDIT) ou une
+// annulation (REVERSAL_DEBIT) GONFLAIT le chiffre d'affaires au lieu de le
+// reduire, et qu'une pre-autorisation comptait comme un encaissement. Les
+// types sont ceux de l'enumeration des specs IPN/ISN ; 'Refund' et 'Credit',
+// que testait l'ancien code, sont couverts par la comparaison en majuscules.
+// Un type absent de ces listes (ou inconnu) reste compte comme un
+// encaissement, comme avant.
+
+// Remboursements : colonne "Remboursement" des remises (totalAmountRefund).
+const REFUND_TYPES = ['CREDIT', 'REFUND', 'ADVICE_REFUND', 'COMPLEMENTARY_REFUND', 'REFUND_QUASI_CASH'];
+// Annulations d'un encaissement (totalAmountReversalDebit).
+const REVERSAL_TYPES = ['REVERSAL_DEBIT', 'REVERSAL_CASH_ADVANCE', 'REVERSAL_QUASI_CASH', 'REVERSAL_BILLING'];
+// Aucun mouvement de fonds : autorisations, reservations, consultations,
+// gestion de carte. ADVICE_REVERSAL y figure faute de savoir ce qu'il annule.
+const NON_FINANCIAL_TYPES = [
+  'UNKNOWN', 'AUTHORIZATION', 'INITIAL_RESERVATION', 'ADDITIONAL_RESERVATION',
+  'REVERSAL_RESERVATION', 'INFORMATION', 'BALANCE', 'LOYALTY', 'ACTIVATION',
+  'DEACTIVATION', 'INITIALISATION_ADVICE', 'ADVICE_NONACHIEVED', 'ADVICE_REVERSAL'
+];
+
+const sqlList = types => types.map(t => `'${t}'`).join(', ');
+// COALESCE : un type NULL doit tomber dans le cas par defaut, pas rendre la
+// condition NULL (NOT NULL reste NULL en SQL).
+const TYPE_EXPR = "COALESCE(UPPER(transaction_type), '')";
+const IS_REFUND = `${TYPE_EXPR} IN (${sqlList(REFUND_TYPES)})`;
+const IS_OUTGOING = `${TYPE_EXPR} IN (${sqlList([...REFUND_TYPES, ...REVERSAL_TYPES])})`;
+const IS_NON_FINANCIAL = `${TYPE_EXPR} IN (${sqlList(NON_FINANCIAL_TYPES)})`;
+
+// Montant net d'une transaction acceptee : encaissement positif, remboursement
+// et annulation negatifs, zero sans mouvement de fonds ou si refusee.
+const NET_AMOUNT = `CASE
+    WHEN transaction_status IS NOT 'ACCEPTED' THEN 0
+    WHEN ${IS_OUTGOING} THEN -COALESCE(amount, 0)
+    WHEN ${IS_NON_FINANCIAL} THEN 0
+    ELSE COALESCE(amount, 0) END`;
+
+// Ventilation des remises : encaissements acceptes (hors annulations, comme
+// totalAmountDebit) d'un cote, remboursements acceptes de l'autre. Les
+// remboursements refuses etaient comptes.
+const DEBIT_AMOUNT = `CASE
+    WHEN transaction_status = 'ACCEPTED'
+     AND NOT ${IS_OUTGOING} AND NOT ${IS_NON_FINANCIAL} THEN COALESCE(amount, 0)
+    ELSE 0 END`;
+const REFUND_AMOUNT = `CASE
+    WHEN transaction_status = 'ACCEPTED' AND ${IS_REFUND} THEN COALESCE(amount, 0)
+    ELSE 0 END`;
+
 function getStats() {
   const total = db.prepare('SELECT COUNT(*) as count FROM transactions').get();
-  const totalAmount = db.prepare("SELECT COALESCE(SUM(amount), 0) as sum FROM transactions WHERE transaction_status = 'ACCEPTED'").get();
+  const totalAmount = db.prepare(`SELECT COALESCE(SUM(${NET_AMOUNT}), 0) as sum FROM transactions`).get();
   const accepted = db.prepare("SELECT COUNT(*) as count FROM transactions WHERE transaction_status = 'ACCEPTED'").get();
   const refused = db.prepare("SELECT COUNT(*) as count FROM transactions WHERE transaction_status = 'REFUSED'").get();
   const tips = db.prepare('SELECT COALESCE(SUM(tips_amount), 0) as sum FROM transactions WHERE tips_amount > 0').get();
@@ -588,7 +638,7 @@ function getStats() {
 
   const todayPrefix = localDayPrefix();
   const todayTotal = db.prepare('SELECT COUNT(*) as count FROM transactions WHERE date_time LIKE ?').get(todayPrefix + '%');
-  const todayAmount = db.prepare("SELECT COALESCE(SUM(amount), 0) as sum FROM transactions WHERE date_time LIKE ? AND transaction_status = 'ACCEPTED'").get(todayPrefix + '%');
+  const todayAmount = db.prepare(`SELECT COALESCE(SUM(${NET_AMOUNT}), 0) as sum FROM transactions WHERE date_time LIKE ?`).get(todayPrefix + '%');
 
   return {
     total: total.count,
@@ -610,7 +660,7 @@ function getStatsDaily({ days = 30 } = {}) {
       COUNT(*) as count,
       SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN 1 ELSE 0 END) as accepted,
       SUM(CASE WHEN transaction_status = 'REFUSED' THEN 1 ELSE 0 END) as refused,
-      SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as amount
+      SUM(${NET_AMOUNT}) as amount
     FROM transactions
     WHERE date_time IS NOT NULL
     GROUP BY substr(date_time, 1, 8)
@@ -633,7 +683,7 @@ function getSparkline({ days = 12 } = {}) {
   const rows = db.prepare(`
     SELECT substr(date_time, 1, 8) as day,
            COUNT(*) as count,
-           SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as amount
+           SUM(${NET_AMOUNT}) as amount
     FROM transactions
     WHERE date_time >= ? AND date_time <= ?
     GROUP BY substr(date_time, 1, 8)
@@ -651,7 +701,7 @@ function getStatsSchemes() {
     SELECT
       COALESCE(scheme, 'INCONNU') as scheme,
       COUNT(*) as count,
-      SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as amount
+      SUM(${NET_AMOUNT}) as amount
     FROM transactions
     GROUP BY scheme
     ORDER BY count DESC
@@ -665,7 +715,7 @@ function getStatsTerminals() {
       COALESCE(model, '') as model,
       COALESCE(pos_alias, '') as pos_alias,
       COUNT(*) as count,
-      SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN amount ELSE 0 END) as amount,
+      SUM(${NET_AMOUNT}) as amount,
       MAX(date_time) as last_transaction
     FROM transactions
     GROUP BY serial_number
