@@ -38,7 +38,17 @@ const TRUST_PROXY = !rawTrustProxy
 app.set('trust proxy', TRUST_PROXY);
 app.disable('x-powered-by');
 
-app.use(express.json({ limit: '5mb' }));
+// Les identifiants Nepting (transactionId, idMerchant de l'ISN) depassent
+// 2^53 : JSON.parse les arrondissait (72178301107438593 devenait
+// 72178301107438600). On garde le corps brut des notifications pour le
+// relire sans perte dans preciseJsonBody.
+const INGEST_PATHS = new Set(['/api/transactions', '/api/sessions']);
+app.use(express.json({
+  limit: '5mb',
+  verify: (req, res, buf) => {
+    if (req.method === 'POST' && INGEST_PATHS.has(req.path)) req.rawBody = buf;
+  }
+}));
 app.use(express.urlencoded({ extended: true }));
 
 // --- En-tetes de securite ---
@@ -141,6 +151,50 @@ function sessionCookie(req, token, maxAgeSeconds) {
   const secure = req.secure || process.env.COOKIE_SECURE === '1';
   return `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}` +
     (secure ? '; Secure' : '');
+}
+
+// --- Lecture sans perte des grands entiers (POST ingestion endpoints) ---
+
+// Met entre guillemets, hors chaines, tout entier que Number ne represente pas
+// exactement : il arrive alors en String et database.js le stocke tel quel.
+// Les decimaux et les petits entiers restent des nombres.
+const NUMBER_TOKEN = /-?\d+(\.\d+)?([eE][+-]?\d+)?/y;
+function quoteUnsafeIntegers(text) {
+  let out = '';
+  let start = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') { inString = true; continue; }
+    if (c !== '-' && (c < '0' || c > '9')) continue;
+    NUMBER_TOKEN.lastIndex = i;
+    const m = NUMBER_TOKEN.exec(text);
+    if (!m) continue;
+    const token = m[0];
+    if (!m[1] && !m[2] && !Number.isSafeInteger(Number(token))) {
+      out += text.slice(start, i) + '"' + token + '"';
+      start = i + token.length;
+    }
+    i += token.length - 1;
+  }
+  return out + text.slice(start);
+}
+
+function preciseJsonBody(req, res, next) {
+  // express.json a deja valide le JSON : ce second passage ne peut pas echouer
+  // sur un corps qu'il a accepte.
+  if (req.rawBody) req.body = JSON.parse(quoteUnsafeIntegers(req.rawBody.toString('utf8')));
+  // Monte apres apiKeyAuth, qui a pu lire la cle dans ce champ. n8n le
+  // retirait avant de relayer ; il transmet desormais le corps brut (seul moyen
+  // de garder les identifiants exacts), c'est donc ici qu'on l'ote avant que
+  // le corps soit stocke dans notification_log.
+  if (req.body && typeof req.body === 'object') delete req.body.apitoken;
+  next();
 }
 
 // --- API key auth middleware (POST ingestion endpoints) ---
@@ -305,8 +359,8 @@ app.get('/logout', (req, res) => {
 });
 
 // 4. Ingestion endpoints (API key + rate limit, no dashboard auth)
-app.post('/api/transactions', ingestRateLimit, apiKeyAuth, ingestTransaction);
-app.post('/api/sessions', ingestRateLimit, apiKeyAuth, ingestSession);
+app.post('/api/transactions', ingestRateLimit, apiKeyAuth, preciseJsonBody, ingestTransaction);
+app.post('/api/sessions', ingestRateLimit, apiKeyAuth, preciseJsonBody, ingestSession);
 
 // 5. Dashboard auth for everything below
 app.use(dashboardAuth);

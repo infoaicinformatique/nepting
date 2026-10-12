@@ -1,105 +1,32 @@
 {
   "name": "Nepting IPN/ISN Receiver",
+  "description": "Reçoit les notifications Nepting (IPN transactions, ISN sessions), relaie le corps brut au backoffice nepting:3055 (identifiants > 2^53 intacts, apitoken retiré par le backoffice) et n'accuse réception (200) qu'après succès ; 503 sinon pour que Nepting renvoie.",
   "nodes": [
     {
       "parameters": {
         "httpMethod": "POST",
         "path": "1af2c39e-5097-461c-b505-188757e7e9eb",
+        "authentication": "headerAuth",
         "responseMode": "responseNode",
-        "options": {}
+        "options": {
+          "rawBody": true
+        }
       },
-      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "id": "45d1cf86-bca1-4843-96f8-2c05d37a74c1",
       "name": "Webhook Nepting",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [250, 300],
+      "position": [
+        -640,
+        -112
+      ],
       "webhookId": "1af2c39e-5097-461c-b505-188757e7e9eb",
-      "notes": "rawBody retire : le corps doit etre parse en JSON pour que le noeud IF puisse lire sessionNumber."
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose"
-          },
-          "conditions": [
-            {
-              "id": "condition-isn",
-              "leftValue": "={{ $json.body.sessionNumber !== undefined || $json.body.terminalIdentification !== undefined }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      },
-      "id": "a1b2c3d4-0003-4000-8000-000000000003",
-      "name": "IPN or ISN?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [470, 300],
-      "notes": "Branche VRAIE = ISN, branche FAUSSE = IPN. transactionList ne peut pas servir de discriminant : ce champ existe AUSSI dans l'ISN (spec ISN, niveau session), les remises partaient donc vers /api/transactions. La condition compare desormais un booleen a un operateur booleen, et non a la chaine \"true\" en mode strict."
-    },
-    {
-      "parameters": {
-        "method": "POST",
-        "url": "http://nepting:3055/api/sessions",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "x-api-key",
-              "value": "={{ $env.NEPTING_API_KEY }}"
-            }
-          ]
-        },
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($json.body) }}",
-        "options": {
-          "timeout": 10000
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "XJL8sHFSdAibduf3",
+          "name": "Header Auth account"
         }
-      },
-      "id": "a1b2c3d4-0007-4000-8000-000000000007",
-      "name": "Send ISN to Backoffice",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [700, 180],
-      "notes": "x-api-key explicite : on ne depend plus du champ apitoken transmis par Nepting, qui peut etre vide (cf. exemples des specs). NEPTING_API_KEY doit valoir API_KEY du .env du backoffice."
-    },
-    {
-      "parameters": {
-        "method": "POST",
-        "url": "http://nepting:3055/api/transactions",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "x-api-key",
-              "value": "={{ $env.NEPTING_API_KEY }}"
-            }
-          ]
-        },
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($json.body) }}",
-        "options": {
-          "timeout": 10000
-        }
-      },
-      "id": "a1b2c3d4-0006-4000-8000-000000000006",
-      "name": "Send IPN to Backoffice",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [700, 420],
-      "notes": "x-api-key explicite : on ne depend plus du champ apitoken transmis par Nepting, qui peut etre vide (cf. exemples des specs). NEPTING_API_KEY doit valoir API_KEY du .env du backoffice."
+      }
     },
     {
       "parameters": {
@@ -117,12 +44,160 @@
           }
         }
       },
-      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "id": "27deb07d-410a-4af6-bebc-0b258f384df7",
       "name": "Respond OK to Nepting",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [950, 300],
-      "notes": "Place APRES les appels au backoffice. Il etait branche en parallele du webhook : Nepting recevait status=true meme backoffice arrete, supprimait la notification, et la transaction etait definitivement perdue. Si un appel HTTP echoue, ce noeud n'est jamais atteint, n8n renvoie une 5xx et Nepting rejoue automatiquement chaque minute pendant 4h."
+      "position": [
+        256,
+        -176
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "condition-ipn",
+              "leftValue": "={{ $json.body?.sessionNumber === undefined && $json.body?.terminalIdentification === undefined }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dc6c1758-ef6d-471c-b12a-e84bf56a5c50",
+      "name": "IPN or ISN?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -416,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://nepting:3055/api/transactions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.NEPTING_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "options": {
+          "timeout": 4000
+        },
+        "contentType": "binaryData",
+        "inputDataFieldName": "data"
+      },
+      "id": "d29c126b-a86e-49a2-ab9b-7c17daa6dfea",
+      "name": "Send IPN to Backoffice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -176,
+        -240
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 500,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://nepting:3055/api/sessions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.NEPTING_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "options": {
+          "timeout": 4000
+        },
+        "contentType": "binaryData",
+        "inputDataFieldName": "data"
+      },
+      "id": "257fd9b6-2181-4fe8-97e7-3a372549e2be",
+      "name": "Send ISN to Backoffice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -176,
+        16
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 500,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\": \"false\"}",
+        "options": {
+          "responseCode": 503,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "d9c666ba-8360-4d9c-917c-2e14a83ab1a6",
+      "name": "Respond Error to Nepting",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        96,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'Backoffice injoignable apres 2 essais : ' + ($json.error?.message ?? 'erreur inconnue') }}"
+      },
+      "id": "516a035a-e9fa-4165-b291-d38a3823812e",
+      "name": "Mark Execution as Failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        336,
+        112
+      ]
     }
   ],
   "connections": {
@@ -141,25 +216,14 @@
       "main": [
         [
           {
-            "node": "Send ISN to Backoffice",
+            "node": "Send IPN to Backoffice",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Send IPN to Backoffice",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Send ISN to Backoffice": {
-      "main": [
-        [
-          {
-            "node": "Respond OK to Nepting",
+            "node": "Send ISN to Backoffice",
             "type": "main",
             "index": 0
           }
@@ -174,19 +238,68 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "Respond Error to Nepting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send ISN to Backoffice": {
+      "main": [
+        [
+          {
+            "node": "Respond OK to Nepting",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error to Nepting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Error to Nepting": {
+      "main": [
+        [
+          {
+            "node": "Mark Execution as Failed",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     }
   },
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true,
+    "callerPolicy": "workflowsFromSameOwner"
   },
-  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "aiBuilderAssisted": true,
+    "builderVariant": "mcp"
+  },
   "tags": [
     {
+      "updatedAt": "2026-03-27T22:40:17.701Z",
+      "createdAt": "2026-03-27T22:40:17.701Z",
+      "id": "f8157u0G9HmMnQdI",
       "name": "nepting"
     },
     {
+      "updatedAt": "2026-03-27T22:40:17.734Z",
+      "createdAt": "2026-03-27T22:40:17.734Z",
+      "id": "RlPP2BeH4AsIYQqz",
       "name": "monetique"
     }
   ]

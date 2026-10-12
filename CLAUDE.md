@@ -62,6 +62,12 @@ verification syntaxique minimale. En local sans Docker, le serveur exige
 - **Upsert par fusion** : l'ISN transmet des transactions partielles. Une
   valeur NULL n'ecrase jamais une valeur connue (`COALESCE`), et les helpers
   `num()`/`str()` doivent renvoyer NULL pour une valeur absente, jamais 0 ou "".
+- **Identifiants au-dela de 2^53** (`transactionId`, `idMerchant` de l'ISN) :
+  le corps d'ingestion est relu sans perte (`preciseJsonBody`), ils se mappent
+  avec `bigId()` et toute requete qui les renvoie ajoute `TX_EXACT_IDS` /
+  `SESSION_EXACT_IDS` apres le `*`, sinon better-sqlite3 les rend arrondis.
+  n8n doit relayer le corps brut (webhook `rawBody`, envoi `binaryData`) : un
+  `JSON.stringify($json.body)` les arrondit avant meme le backoffice.
 - **`date_time` est l'heure locale du terminal** (`AAAAMMJJHHMMSS`). Passer par
   `localDayPrefix()` / `neptingToMillis()`, jamais par `toISOString()`. Le
   conteneur doit avoir le meme `TZ` que les TPE.
