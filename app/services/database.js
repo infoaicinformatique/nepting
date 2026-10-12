@@ -164,6 +164,20 @@ function str(v) {
   return String(v);
 }
 
+// Identifiant Nepting au-dela de 2^53 : num() l'arrondissait. Il arrive en
+// String depuis preciseJsonBody (server.js) et se lie en BigInt, que SQLite
+// stocke en entier 64 bits exact. A la lecture, better-sqlite3 le rendrait en
+// Number arrondi : les requetes qui renvoient ces colonnes ajoutent
+// TX_EXACT_IDS ou SESSION_EXACT_IDS apres le `*` (la derniere colonne du
+// meme nom l'emporte) pour les servir en texte.
+const TX_EXACT_IDS = 'CAST(t.transaction_id AS TEXT) AS transaction_id';
+const SESSION_EXACT_IDS = 'CAST(s.id_merchant AS TEXT) AS id_merchant';
+function bigId(v) {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v === 'string' && /^-?\d+$/.test(v.trim())) return BigInt(v.trim());
+  return num(v);
+}
+
 function bool(v) {
   if (v === undefined || v === null) return null;
   return v ? 1 : 0;
@@ -193,7 +207,7 @@ function mapTransaction(raw) {
   }
   return {
     uuid,
-    transaction_id: num(raw.transactionId),
+    transaction_id: bigId(raw.transactionId),
     id_generic_transaction: num(raw.idGeneric_Transaction),
     amount: num(raw.amount ?? raw.transactionAmount),
     tips_amount: num(raw.tipsAmount),
@@ -258,7 +272,7 @@ function mapSession(raw) {
     merchant_label: str(raw.merchantLabel),
     merchant_contract: str(raw.merchantContract),
     merchant_category_code: str(raw.merchantCategoryCode),
-    id_merchant: num(raw.idMerchant),
+    id_merchant: bigId(raw.idMerchant),
     brand_name: str(raw.brandName),
     brand_label: str(raw.brandLabel),
     currency: str(raw.currencyAlphabeticalCode ?? raw.currency),
@@ -476,7 +490,7 @@ function getTransactions({ page = 1, limit = 50, status, type, scheme, terminal,
 
   const countRow = q(`SELECT COUNT(*) as total FROM transactions t ${clause}`).get(params);
   const rows = q(`
-    SELECT t.*, s.id as session_id, s.session_number as session_number,
+    SELECT t.*, ${TX_EXACT_IDS}, s.id as session_id, s.session_number as session_number,
            s.terminal_identification as session_terminal
     FROM transactions t
     ${SESSION_LOOKUP}
@@ -495,13 +509,13 @@ function getTransactions({ page = 1, limit = 50, status, type, scheme, terminal,
 }
 
 function getTransaction(uuid) {
-  return db.prepare('SELECT * FROM transactions WHERE uuid = ?').get(uuid);
+  return db.prepare(`SELECT t.*, ${TX_EXACT_IDS} FROM transactions t WHERE uuid = ?`).get(uuid);
 }
 
 function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
   const offset = (page - 1) * limit;
   const countRow = db.prepare('SELECT COUNT(*) as total FROM sessions').get();
-  const rows = db.prepare('SELECT * FROM sessions ORDER BY session_date_time DESC, id DESC LIMIT ? OFFSET ?')
+  const rows = db.prepare(`SELECT s.*, ${SESSION_EXACT_IDS} FROM sessions s ORDER BY session_date_time DESC, id DESC LIMIT ? OFFSET ?`)
     .all(limit, offset);
 
   if (splitByApp) {
@@ -538,7 +552,7 @@ function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
 }
 
 function getSession(id) {
-  return db.prepare('SELECT * FROM sessions WHERE id = ?').get(id);
+  return db.prepare(`SELECT s.*, ${SESSION_EXACT_IDS} FROM sessions s WHERE id = ?`).get(id);
 }
 
 function buildSessionTerminalClause(termId) {

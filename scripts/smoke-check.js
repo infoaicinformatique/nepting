@@ -5,7 +5,8 @@
 // Couvre les regles qui ne se voient pas a la lecture : les trois transports de
 // la cle API, le plafond de pagination, les jokers LIKE neutralises, le refus
 // des doublons de commercant, le sens des montants (remboursements et
-// annulations deduits), l'absence de boucle de sauvegarde quand
+// annulations deduits), les identifiants au-dela de 2^53 restitues sans
+// arrondi, l'absence de boucle de sauvegarde quand
 // BACKUP_HOUR n'est pas defini, et le repli du WAL a l'arret.
 const http = require('http');
 const fs = require('fs');
@@ -179,6 +180,46 @@ const tx = (uuid, extra = {}) => ({
     ventil && ventil.total_debit === 2468, 'recu ' + (ventil && ventil.total_debit));
   check('ventilation : remboursements acceptes seulement (CREDIT et Credit)',
     ventil && ventil.total_refund === 400, 'recu ' + (ventil && ventil.total_refund));
+
+  // --- 6 ter. Identifiants au-dela de 2^53 ---
+  // Corps ecrit a la main : JSON.stringify arrondirait l'identifiant avant
+  // meme l'envoi. La chaine piege verifie qu'un nombre dans un texte (avec
+  // guillemet echappe) n'est pas touche.
+  const bigTx = '{"apitoken":"' + KEY + '","transactionList":[{"uuid":"uuid-big",' +
+    '"transactionId":72178301107438593,"amount":826,"tipsAmount":0,"dateTime":"20260902130000",' +
+    '"transactionStatus":"ACCEPTED","transactionType":"DEBIT","serialNumber":"SN-BIG",' +
+    '"privateData":"ref \\"x\\" 99999999999999999999"}]}';
+  const bigPost = await req('POST', '/api/transactions', { body: bigTx });
+  check('IPN avec transactionId > 2^53 acquittee 200', bigPost.status === 200, 'recu ' + bigPost.status);
+  const bigRow = JSON.parse((await req('GET', '/api/transactions/uuid-big', { cookie })).body);
+  check('transactionId restitue sans arrondi', bigRow.transaction_id === '72178301107438593',
+    'recu ' + bigRow.transaction_id);
+  check('...les autres nombres restent des nombres', bigRow.amount === 826, 'recu ' + JSON.stringify(bigRow.amount));
+  check('...un nombre dans une chaine reste intact',
+    bigRow.private_data === 'ref "x" 99999999999999999999', 'recu ' + bigRow.private_data);
+  const bigList = JSON.parse((await req('GET', '/api/transactions?search=uuid-big', { cookie })).body);
+  check('...aussi dans la liste et l\'export', bigList.transactions[0] &&
+    bigList.transactions[0].transaction_id === '72178301107438593',
+    'recu ' + (bigList.transactions[0] && bigList.transactions[0].transaction_id));
+
+  const bigIsn = '{"apitoken":"' + KEY + '","sessionNumber":4242,"terminalIdentification":"T-BIG",' +
+    '"idMerchant":72164558369718463,"sessionDateTime":"20260902140000","transactionList":[]}';
+  const isnPost = await req('POST', '/api/sessions', { body: bigIsn });
+  check('ISN avec idMerchant > 2^53 acquittee 200', isnPost.status === 200, 'recu ' + isnPost.status);
+  const sessBig = JSON.parse((await req('GET', '/api/sessions?limit=50', { cookie })).body)
+    .sessions.find(s => s.session_number === 4242);
+  check('idMerchant de la remise restitue sans arrondi',
+    sessBig && sessBig.id_merchant === '72164558369718463', 'recu ' + (sessBig && sessBig.id_merchant));
+
+  // n8n relaie le corps brut, apitoken compris : il ne doit pas finir dans le
+  // journal des notifications.
+  // Connexion refermee aussitot : ouverte, elle empecherait le repli du WAL
+  // verifie a l'arret (section 8).
+  const lecture = new (require('better-sqlite3'))(DATA + '/nepting.sqlite', { readonly: true });
+  const journal = lecture.prepare(
+    "SELECT id, notification_type, substr(raw_body, 1, 80) AS debut FROM notification_log WHERE json_valid(raw_body) AND json_type(raw_body, '$.apitoken') IS NOT NULL").all();
+  lecture.close();
+  check('apitoken absent des corps journalises', journal.length === 0, JSON.stringify(journal));
 
   // --- 7. Pas de boucle de sauvegarde ---
   await wait(3000);
