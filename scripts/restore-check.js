@@ -19,7 +19,8 @@ const PORT = process.env.PORT || 3999;
 // verifications internes a la sauvegarde.
 const EXPECTED = JSON.parse(process.env.EXPECTED_COUNTS || '{}');
 const EXPECTED_LAST = process.env.EXPECTED_LAST || '';
-const TABLES = ['transactions', 'sessions', 'notification_log', 'merchants', 'servers'];
+// servers n'y figure plus : table retiree le 04/12/2026 (jamais lue par le code).
+const TABLES = ['transactions', 'sessions', 'notification_log', 'merchants'];
 
 let failures = 0;
 let warnings = 0;

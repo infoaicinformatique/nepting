@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../services/database');
 const backup = require('../services/backup');
+const monitoring = require('../services/monitoring');
 const logger = require('../services/logger');
 
 // --- Ingestion handlers (applied with apiKeyAuth + rateLimit in server.js) ---
@@ -236,6 +237,11 @@ dashboardRouter.get('/stats', (req, res) => {
       })),
       inactiveThresholdHours: inactiveHours
     };
+    // Alertes de surveillance en cours (sauvegarde, erreurs d'ingestion...) :
+    // le bandeau du dashboard les montre aussi, webhook configure ou non.
+    stats.monitoring = monitoring.activeAlerts();
+    // Compteur du rail "Journal" : notifications a regarder.
+    stats.notificationIssues = db.countNotificationIssues();
 
     res.json(stats);
   } catch (err) {
@@ -285,11 +291,25 @@ dashboardRouter.get('/notifications', (req, res) => {
   try {
     const result = db.getNotifications({
       ...pageParams(req.query),
-      type: req.query.type || null
+      type: req.query.type || null,
+      issues: req.query.issues === '1'
     });
     res.json(result);
   } catch (err) {
     logger.error('GET notifications failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Detail d'une notification, corps compris (apitoken deja retire a
+// l'ingestion par preciseJsonBody).
+dashboardRouter.get('/notifications/:id', (req, res) => {
+  try {
+    const notif = db.getNotification(parseInt(req.params.id));
+    if (!notif) return res.status(404).json({ error: 'Notification not found' });
+    res.json(notif);
+  } catch (err) {
+    logger.error('GET notification failed', { error: err.message });
     res.status(500).json({ error: err.message });
   }
 });
@@ -374,43 +394,6 @@ dashboardRouter.delete('/merchants/:id', (req, res) => {
   }
 });
 
-// --- Servers CRUD ---
-
-dashboardRouter.get('/servers', (req, res) => {
-  try {
-    res.json(db.getServers());
-  } catch (err) {
-    logger.error('GET servers failed', { error: err.message });
-    res.status(500).json({ error: err.message });
-  }
-});
-
-dashboardRouter.post('/servers', (req, res) => {
-  try {
-    const url = cleanText(req.body.url, 512);
-    const label = cleanText(req.body.label, 128);
-    if (!url) return res.status(400).json({ error: 'url is required' });
-    if (!/^https?:\/\/[^\s]+$/i.test(url)) {
-      return res.status(400).json({ error: 'URL invalide (http:// ou https:// attendu)' });
-    }
-    const result = db.addServer(url, label);
-    res.json({ success: true, id: result.lastInsertRowid });
-  } catch (err) {
-    logger.error('POST servers failed', { error: err.message });
-    res.status(500).json({ error: err.message });
-  }
-});
-
-dashboardRouter.delete('/servers/:id', (req, res) => {
-  try {
-    db.deleteServer(parseInt(req.params.id));
-    res.json({ success: true });
-  } catch (err) {
-    logger.error('DELETE server failed', { error: err.message });
-    res.status(500).json({ error: err.message });
-  }
-});
-
 // --- Backups ---
 
 // Lecture seule : permet de verifier depuis le dashboard que la sauvegarde
@@ -424,6 +407,27 @@ dashboardRouter.get('/backups', (req, res) => {
     });
   } catch (err) {
     logger.error('GET backups failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Etat de sante, alertes en cours et reglages de la surveillance, pour la page
+// Configuration.
+dashboardRouter.get('/monitoring', (req, res) => {
+  try {
+    res.json({
+      health: monitoring.healthCheck(),
+      alerts: monitoring.activeAlerts(),
+      config: monitoring.publicConfig(),
+      backups: {
+        retentionDays: backup.RETENTION_DAYS,
+        hour: backup.BACKUP_HOUR,
+        lastFailure: backup.getStatus().lastFailure,
+        files: backup.listBackups()
+      }
+    });
+  } catch (err) {
+    logger.error('GET monitoring failed', { error: err.message });
     res.status(500).json({ error: err.message });
   }
 });

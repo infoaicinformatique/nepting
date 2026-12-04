@@ -1,6 +1,6 @@
 # Backoffice Nepting - etat du projet
 
-Mis a jour le 30/08/2026. Ce fichier remplace le plan d'ameliorations du
+Mis a jour le 04/12/2026. Ce fichier remplace le plan d'ameliorations du
 09/07/2026, dont les 9 items sont livres (recapitulatif en fin de document).
 
 ## Architecture
@@ -19,10 +19,14 @@ app/
   routes/api.js          handlers d'ingestion + dashboardRouter
   services/database.js   acces SQLite, migrations, statements memoises
   services/backup.js     sauvegarde quotidienne + retention
+  services/monitoring.js /health reel, alertes sortantes (webhook)
+  services/precise-json.js lecture sans perte des entiers > 2^53
   services/logger.js     logs JSON une ligne sur stdout/stderr
   db/schema.sql          schema (CREATE TABLE IF NOT EXISTS)
   public/                dashboard, page de login, CSS, JS, Chart.js vendorise
+  test/                  tests unitaires node:test (hors image, .dockerignore)
 scripts/
+  unit-test.sh           lance app/test dans l'image (base en memoire)
   test-restore.sh        verifie qu'une sauvegarde est restaurable
   restore-check.js       verifications executees dans le conteneur jetable
   smoke-test.sh          verifie le comportement de l'appli sur une base neuve
@@ -39,7 +43,9 @@ car ils s'authentifient par cle API et non par session.
 1. `trust proxy` selon `TRUST_PROXY` (Nginx Proxy Manager devant l'appli)
 2. parsers JSON / urlencoded, `x-powered-by` desactive
 3. `POST /api/transactions` et `/api/sessions` : `ingestRateLimit` + `apiKeyAuth`
-4. routes publiques : `/health`, `/login.html`, `POST /login` (rate limite), `/logout`
+4. routes publiques : `/health` (lit reellement la base : 503 si elle ne
+   repond pas, `degraded` en 200 si disque bas ou sauvegarde en defaut ; aucun
+   chemin ni detail, la route n'exige pas de session), `/login.html`, `POST /login` (rate limite), `/logout`
 5. `dashboardAuth` puis `sameOriginOnly`
 6. statiques proteges + `dashboardRouter` monte sur `/api`
 7. gestionnaire d'erreurs : reponse JSON, jamais une trace Express
@@ -61,15 +67,20 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/transactions/export` | export CSV (plafonne par `EXPORT_MAX_ROWS`) |
 | GET | `/api/transactions/:uuid` | detail |
 | GET | `/api/sessions`, `/api/sessions/:id`, `/api/sessions/:id/transactions` | sessions |
-| GET | `/api/stats` | KPI, sparklines 12 j, anomalies |
+| GET | `/api/stats` | KPI, sparklines 12 j, anomalies, alertes de surveillance (`monitoring`), compteur du journal (`notificationIssues`) |
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
 | GET | `/api/filters` | valeurs disponibles pour les filtres |
-| GET | `/api/notifications` | journal des notifications recues |
+| GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
+| GET | `/api/notifications/:id` | detail, corps recu compris (sans `apitoken`) |
 | POST | `/api/replay/:id` | **re-ingere localement** une notification du journal |
 | GET/POST/DELETE | `/api/merchants`, `/api/merchants/:id` | commercants |
 | GET | `/api/merchants/:merchantId/info` | fiche commercant |
-| GET/POST/DELETE | `/api/servers`, `/api/servers/:id` | table `servers` (enregistree, jamais utilisee) |
 | GET | `/api/backups` | liste des sauvegardes (verification) |
+| GET | `/api/monitoring` | etat de sante, alertes en cours, reglages, sauvegardes (page Configuration) |
+
+`/api/sessions` et `/api/sessions/:id` renvoient pour chaque remise un
+`reconciliation` : `ok`, `ecart`, `absent` (aucune IPN recue) ou `inconnu`
+(ISN sans total ni terminal), avec les montants recus et les ecarts.
 
 ## Points a connaitre avant de modifier
 
@@ -111,6 +122,16 @@ car ils s'authentifient par cle API et non par session.
   au nombre de cellules dans les deux modes.
 - **Une ligne cliquable doit le dire** : chevron `td.row-open` en fin de ligne
   et attribut `title`. C'est le seul chemin vers les transactions d'une remise.
+- **Une notification "a regarder"** (journal, compteur du rail) : statut HTTP
+  different de 200, ou IPN acquittee sans transaction, reconnue a sa note
+  `...total=0` ecrite par `ingestTransaction`. Changer le texte de cette note
+  casse le filtre (`NOTIFICATION_ISSUE` dans database.js).
+- **Rapprochement des remises** (`reconcileSession`) : totaux ISN compares aux
+  transactions du meme terminal sur la meme plage horaire, avec
+  `DEBIT_AMOUNT` / `REFUND_AMOUNT`. Une remise sans
+  `first/lastTransactionAppliLocalTime` couvre toute sa journee : deux remises
+  du meme terminal ce jour-la ressortent alors en ecart. Le badge vit dans la
+  cellule Statut pour ne pas ajouter de colonne aux gabarits des remises.
 - **Accepte / refuse est un etat, pas une identite** : ces deux couleurs
   viennent des statuts reserves (`--good`, `--critical`), jamais des teintes de
   serie, qui sont reservees aux reseaux et aux terminaux.
@@ -133,6 +154,12 @@ car ils s'authentifient par cle API et non par session.
 
 Restauration : arreter le conteneur, remplacer `/app/data/nepting.sqlite` par
 la sauvegarde, supprimer les fichiers `-wal` et `-shm` residuels, redemarrer.
+
+**Tests unitaires** : `scripts/unit-test.sh` lance `app/test/*.test.js`
+(`node:test`, aucune dependance) dans l'image, base en memoire, `--network none`.
+Couvre heure locale, upsert par fusion, identifiants exacts, montants nets,
+jokers LIKE, rapprochement, journal, plages d'alerte et envoi du webhook.
+`IMAGE=...` cible une image locale (sinon celle du conteneur).
 
 **Verifier le comportement de l'application** : `scripts/smoke-test.sh` demarre
 l'image sur une base neuve dans un conteneur jetable et verifie les regles qui
@@ -161,12 +188,33 @@ ou de la structure de `public/css/style.css`.
 conteneur jetable (`--rm --network none`, volume monte en lecture seule),
 demarre l'application dessus et compare les volumetries a la production. La
 production n'est jamais modifiee. `BACKUP_FILE=...` cible une sauvegarde
-precise, sinon la plus recente. A rejouer apres toute modification de
+precise, sinon la plus recente ; `IMAGE=...` teste une image pas encore
+deployee (utile pour une migration de schema). A rejouer apres toute modification de
 `services/backup.js` ou du schema.
 
 Le hash du mot de passe vit dans `app_settings` : c'est la table dont l'oubli
 rendrait le dashboard inaccessible apres restauration, le script la verifie
 explicitement.
+
+## Surveillance et alertes
+
+`services/monitoring.js`, demarre par `monitoring.start()`. Toutes les
+`ALERT_CHECK_MINUTES`, il evalue :
+
+| Alerte | Declenchement |
+|---|---|
+| `database` | la base ne repond pas |
+| `ingestion` | au moins une notification en 5xx (cle refusee, exception) depuis le dernier passage |
+| `silence` | aucune notification acceptee depuis `ALERT_SILENCE_HOURS` dans la plage d'activite (compte depuis l'ouverture du jour) |
+| `backup` | derniere sauvegarde en echec, vieille de plus de 26 h, ou absente apres 1 h de fonctionnement |
+| `disk` | espace libre sous `ALERT_DISK_MIN_FREE_MB` |
+
+Seuls les changements d'etat partent (declenchement, puis retour a la
+normale), en POST JSON vers `ALERT_WEBHOOK_URL`. Un envoi en echec est retente
+au passage suivant. Les alertes en cours apparaissent aussi dans le bandeau du
+dashboard et dans Configuration > Surveillance, webhook ou non. L'etat notifie
+vit en memoire : apres un redemarrage, une alerte toujours active est renvoyee
+une fois.
 
 ## Variables d'environnement
 
@@ -194,12 +242,18 @@ modele et doit rester synchronise avec ce tableau.
 | `TERMINAL_INACTIVE_HOURS` | 4 | seuil d'alerte terminal silencieux |
 | `BACKUP_HOUR` | 2 | heure locale de la sauvegarde quotidienne |
 | `BACKUP_RETENTION_DAYS` | 7 | retention des sauvegardes |
+| `ALERT_WEBHOOK_URL` | - | destination des alertes (POST JSON) ; vide = log + dashboard seulement |
+| `ALERT_WEBHOOK_TOKEN` | - | envoye en `Authorization: Bearer` |
+| `ALERT_CHECK_MINUTES` | 5 | intervalle des verifications |
+| `ALERT_SILENCE_HOURS` | 0 | alerte apres N h sans notification acceptee ; 0 = desactivee |
+| `ALERT_ACTIVE_HOURS`, `ALERT_ACTIVE_DAYS` | 8-20, 1-6 | plage ou le silence est mesure (0 = dimanche) |
+| `ALERT_DISK_MIN_FREE_MB` | 500 | seuil d'espace libre du volume de donnees |
 
 ## Deploiement
 
 **Continu (par defaut).** Chaque push sur `main` declenche
-`.github/workflows/image.yml` : construction de l'image, `smoke-test.sh` et
-`ui-check.js`, puis publication sur `ghcr.io/infoaicinformatique/nepting` sous
+`.github/workflows/image.yml` : construction de l'image, `unit-test.sh`,
+`smoke-test.sh` et `ui-check.js`, puis publication sur `ghcr.io/infoaicinformatique/nepting` sous
 `:latest` et `:sha-<commit>`. Une image qui echoue aux verifications n'est pas
 publiee. Sur les pull requests, l'Action construit et verifie sans publier.
 Le service `watchtower` du compose (fork maintenu `nickfedor/watchtower`)
@@ -233,33 +287,32 @@ docker compose logs -f nepting
 Une image construite localement est remplacee au prochain passage de
 Watchtower si `:latest` differe sur ghcr.io.
 
+Logs Docker limites a 5 x 10 Mo par conteneur (`logging` du compose, aucun
+`daemon.json` sur le serveur) : un changement de ce bloc ne s'applique qu'a la
+recreation du conteneur (`docker compose up -d`), pas via Watchtower.
+
 Verifications apres deploiement : `docker compose ps` doit afficher `healthy`,
 les logs doivent contenir `Next backup scheduled`, et `GET /api/backups` doit
 repondre 401 sans session / 200 avec.
 
 ## Pistes ouvertes (non planifiees)
 
-- **Aucun test unitaire.** Pas de framework de test dans `package.json` : la
-  couverture passe entierement par deux scripts de bout en bout
-  (`scripts/test-restore.sh` pour la restauration, `scripts/smoke-test.sh` pour
-  le comportement de l'API sur une base neuve). Les fonctions pures
-  (`neptingToMillis`, `localDayPrefix`, parsing des filtres) restent les
-  premieres candidates a de vrais tests unitaires.
+- **Relais des alertes non branche.** Le backoffice sait envoyer ses alertes
+  (`ALERT_WEBHOOK_URL`), mais aucun workflow n8n ne les recoit encore : tant
+  que la variable est vide, elles ne sont visibles que dans le dashboard et les
+  logs.
+- **Alerte de silence desactivee** (`ALERT_SILENCE_HOURS=0`) : avec une
+  activite TPE encore irreguliere (10 notifications de septembre a novembre
+  2026), elle sonnerait en permanence. A activer quand les TPE seront en
+  service regulier.
+- **Couverture de tests partielle.** `app/test` couvre les regles critiques de
+  database.js, precise-json.js et monitoring.js ; server.js (auth, sessions,
+  rate limit) reste couvert par `smoke-test.sh` seulement.
 - **La restauration reelle reste manuelle.** Le script prouve qu'une sauvegarde
   est restaurable, il ne remet pas la production en etat : c'est volontaire, il
   ne doit jamais ecrire sur le volume de production.
-- **Pas de rotation ni d'archivage des logs applicatifs.** Les logs partent sur
-  stdout et dependent entierement du driver de log Docker ; seul le contenu de
-  `notification_log` est purge (`LOG_RETENTION_DAYS`).
-- **La table `servers` ne sert a rien.** Elle a son CRUD, sa validation d'URL et
-  son formulaire dans la page Configuration, mais aucun chemin de code ne la
-  lit : `POST /api/replay/:id` ré-ingere la notification **dans la base locale**,
-  il n'envoie rien vers l'exterieur. A trancher : implementer le renvoi HTTP
-  sortant, ou retirer la table et son interface.
-- **`/api/notifications`, `/api/replay/:id` et `/api/backups` n'ont pas
-  d'interface.** Ils existent cote serveur et ne sont atteignables qu'au curl :
-  le journal des notifications, en particulier, est le seul endroit ou retrouver
-  une notification acquittee sans transaction exploitable.
+- **Sauvegardes sur le meme volume que la base.** Une panne de disque emporte
+  les deux ; copie hors serveur ecartee le 04/12/2026.
 
 Ecart assume, sans suite prevue : les toasts de refus du plan initial n'ont
 jamais ete faits, l'intention est couverte par la barre d'anomalies et la tuile
@@ -279,5 +332,17 @@ KPI en alerte.
 | 8 | Alertes anomalies | integrees a `GET /api/stats` |
 | 9 | Sauvegarde SQLite | `services/backup.js` (30/08/2026) |
 
-Le projet a depasse ce plan depuis : commercants, serveurs de replay, rejeu de
-notifications, sparklines, purge de retention des logs.
+Le projet a depasse ce plan depuis : commercants, rejeu de notifications,
+sparklines, purge de retention des logs.
+
+## Historique : ameliorations du 04/12/2026
+
+| Item | Livre sous |
+|---|---|
+| `/health` reel | `monitoring.healthCheck()` |
+| Alertes sortantes | `services/monitoring.js`, `ALERT_*` |
+| Page Journal des notifications | onglet Journal, `/api/notifications/:id` |
+| Retrait de la table `servers` | `DROP TABLE` au demarrage, panneau remplace par Surveillance |
+| Tests unitaires | `app/test`, `scripts/unit-test.sh`, etape CI |
+| Rotation des logs Docker | `logging` du compose |
+| Rapprochement remise / IPN | `reconcileSession()`, badge Ecart / Sans IPN |

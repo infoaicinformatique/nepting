@@ -7,7 +7,9 @@
 // des doublons de commercant, le sens des montants (remboursements et
 // annulations deduits), les identifiants au-dela de 2^53 restitues sans
 // arrondi, l'absence de boucle de sauvegarde quand
-// BACKUP_HOUR n'est pas defini, et le repli du WAL a l'arret.
+// BACKUP_HOUR n'est pas defini, le repli du WAL a l'arret, un /health qui
+// lit reellement la base, le journal des notifications (filtre, detail,
+// rejeu), le rapprochement des remises et le retrait de /api/servers.
 const http = require('http');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -78,6 +80,11 @@ const tx = (uuid, extra = {}) => ({
   }
   check('demarrage sans BACKUP_HOUR defini', up);
   if (!up) { console.log(logs); process.exit(1); }
+
+  const health = JSON.parse((await req('GET', '/health')).body);
+  check('/health verifie la base', health.checks && health.checks.database === 'ok',
+    JSON.stringify(health.checks));
+  check('/health ne divulgue aucun chemin', !/\/app\/|\/tmp\//.test(JSON.stringify(health)));
 
   const planned = /"Next backup scheduled".*?"inMinutes":(\d+)/.exec(logs);
   check('planification de la sauvegarde a un delai positif', planned && Number(planned[1]) > 0,
@@ -220,6 +227,45 @@ const tx = (uuid, extra = {}) => ({
     "SELECT id, notification_type, substr(raw_body, 1, 80) AS debut FROM notification_log WHERE json_valid(raw_body) AND json_type(raw_body, '$.apitoken') IS NOT NULL").all();
   lecture.close();
   check('apitoken absent des corps journalises', journal.length === 0, JSON.stringify(journal));
+
+  // --- 6 quater. Journal des notifications, surveillance, rapprochement ---
+  // Deja en base : deux rejets de cle (Bearer invalide, Basic) et une IPN
+  // acquittee sans transaction exploitable.
+  const aRegarder = JSON.parse((await req('GET', '/api/notifications?issues=1', { cookie })).body);
+  check('journal : rejets et IPN vide ressortent a regarder', aRegarder.total === 3,
+    aRegarder.total + ' notification(s) : ' + aRegarder.notifications.map(n => n.http_status).join(','));
+  check('journal : un rejet n\'est pas rejouable (corps non conserve)',
+    aRegarder.notifications.filter(n => n.http_status === 503).every(n => n.replayable === 0));
+  const tout = JSON.parse((await req('GET', '/api/notifications?type=IPN&limit=50', { cookie })).body);
+  const ipnOk = tout.notifications.find(n => n.http_status === 200 && !n.issue);
+  const detail = JSON.parse((await req('GET', '/api/notifications/' + ipnOk.id, { cookie })).body);
+  check('journal : detail avec le corps recu', typeof detail.raw_body === 'string' && detail.raw_body.length > 0);
+  check('journal : apitoken absent du detail', !/apitoken/.test(detail.raw_body));
+  const rejeu = await req('POST', '/api/replay/' + ipnOk.id, { cookie });
+  check('rejeu d\'une IPN du journal', rejeu.status === 200, 'recu ' + rejeu.status + ' ' + rejeu.body);
+  const stats2 = JSON.parse((await req('GET', '/api/stats', { cookie })).body);
+  check('rejeu sans doublon (upsert)', stats2.total === stats.total + 1,
+    `${stats2.total} transactions (attendu ${stats.total + 1}, la seule nouvelle etant uuid-big)`);
+  check('compteur du journal dans /api/stats', stats2.notificationIssues === 3,
+    'recu ' + stats2.notificationIssues);
+
+  const surv = await req('GET', '/api/monitoring', { cookie });
+  const survBody = JSON.parse(surv.body);
+  check('/api/monitoring repond', surv.status === 200 && survBody.health && Array.isArray(survBody.backups.files),
+    'recu ' + surv.status);
+  check('/api/monitoring : pas de webhook par defaut', survBody.config.webhookConfigured === false);
+  check('/api/monitoring exige une session', (await req('GET', '/api/monitoring')).status === 401);
+
+  const remisesR = JSON.parse((await req('GET', '/api/sessions?limit=50', { cookie })).body);
+  check('chaque remise porte son rapprochement',
+    remisesR.sessions.every(s => s.reconciliation && s.reconciliation.status),
+    remisesR.sessions.map(s => s.reconciliation && s.reconciliation.status).join(','));
+
+  check('/api/servers retire', (await req('GET', '/api/servers', { cookie })).status === 404);
+  const tables = new (require('better-sqlite3'))(DATA + '/nepting.sqlite', { readonly: true });
+  const servers = tables.prepare("SELECT name FROM sqlite_master WHERE name = 'servers'").all();
+  tables.close();
+  check('table servers supprimee', servers.length === 0);
 
   // --- 7. Pas de boucle de sauvegarde ---
   await wait(3000);

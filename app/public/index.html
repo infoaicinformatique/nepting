@@ -48,6 +48,11 @@
     <div class="rail-group">
       <div class="rail-label">Administration</div>
       <nav class="rail-nav">
+        <button class="tab" data-tab="notifications">
+          <span class="rail-icon">&#9776;</span>
+          <span class="rail-text">Journal</span>
+          <span class="rail-count rail-count-alert" id="countNotifIssues" title="Notifications &agrave; regarder"></span>
+        </button>
         <button class="tab" data-tab="settings">
           <span class="rail-icon">&#9881;</span>
           <span class="rail-text">Configuration</span>
@@ -231,6 +236,45 @@
 
       </section>
 
+      <!-- JOURNAL DES NOTIFICATIONS -->
+      <section id="section-notifications" class="section">
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Notifications re&ccedil;ues</h2>
+            <span class="table-info" id="notifInfo"></span>
+            <span class="panel-hint">Tout ce que Nepting a envoy&eacute;, y compris ce qui n'a produit aucune transaction</span>
+            <div class="panel-actions">
+              <select id="notifType" class="select-small" aria-label="Type de notification">
+                <option value="">IPN et ISN</option>
+                <option value="IPN">IPN (transactions)</option>
+                <option value="ISN">ISN (remises)</option>
+              </select>
+              <button class="btn btn-small btn-toggle" id="notifIssuesBtn" data-action="toggleNotifIssues"
+                      title="Rejets, erreurs et notifications sans transaction">&#9888; &Agrave; regarder</button>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Re&ccedil;ue le</th>
+                  <th>Type</th>
+                  <th>R&eacute;ponse</th>
+                  <th>R&eacute;sultat</th>
+                  <th>Source</th>
+                  <th class="amount">Taille</th>
+                  <th><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="notifBody"></tbody>
+            </table>
+          </div>
+          <div class="pagination" id="notifPagination"></div>
+        </div>
+
+      </section>
+
       <!-- CONFIGURATION -->
       <section id="section-settings" class="section">
 
@@ -281,26 +325,9 @@
             </div>
           </div>
 
-          <div class="panel">
-            <div class="panel-head"><h2>Serveurs Nepting</h2></div>
-            <div class="panel-body">
-              <div class="settings-add-row">
-                <input type="text" id="serverLabel" placeholder="Label (optionnel)">
-                <input type="text" id="serverUrl" placeholder="URL du serveur">
-                <button class="btn btn-primary btn-small" data-action="addServer">+ Ajouter</button>
-              </div>
-              <table class="settings-table">
-                <thead>
-                  <tr>
-                    <th>Label</th>
-                    <th>URL</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody id="serversBody"></tbody>
-              </table>
-              <p class="hint">Enregistr&eacute;s pour m&eacute;moire : aucun envoi sortant n'est fait vers ces serveurs aujourd'hui.</p>
-            </div>
+          <div class="panel panel-wide">
+            <div class="panel-head"><h2>Surveillance</h2></div>
+            <div class="panel-body" id="monitoringBody"></div>
           </div>
 
         </div>

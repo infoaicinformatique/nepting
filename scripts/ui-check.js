@@ -58,7 +58,9 @@ const ROUTES = {
       highRefusalRate: true, refusalRate: '32.4', refusalThreshold: 30,
       inactiveTerminals: [{ serial_number: 'SN2', pos_alias: 'Terrasse', last_transaction: '20260902061200' }],
       inactiveThresholdHours: 4
-    }
+    },
+    monitoring: [{ key: 'backup', level: 'critical', title: 'Sauvegarde en defaut', message: 'Derniere sauvegarde en echec : disque plein' }],
+    notificationIssues: 2
   },
   '/api/filters': {
     types: ['DEBIT', 'REFUND'],
@@ -74,7 +76,8 @@ const ROUTES = {
       id: 7, session_number: 184, terminal_identification: 'SN1', session_date_time: '20260902020000',
       first_transaction_time: '20260902081500', last_transaction_time: '20260902121000',
       merchant_name: 'Brasserie', nb_trs: 4, total_amount_debit: 7755, total_amount_refund: 0,
-      status: 'CLOSED', currency: 'EUR'
+      status: 'CLOSED', currency: 'EUR',
+      reconciliation: { status: 'ecart', tx_count: 3, debit: 6465, refund: 0, debit_gap: 1290, refund_gap: 0 }
     }],
     total: 1, page: 1, limit: 50, pages: 1
   },
@@ -83,7 +86,8 @@ const ROUTES = {
     first_transaction_time: '20260902081500', last_transaction_time: '20260902121000',
     merchant_name: 'Brasserie', nb_trs: 4, nb_debit: 3, nb_refund: 0,
     total_amount_debit: 7755, total_amount_refund: 0, status: 'CLOSED', currency: 'EUR',
-    full_receipt: 'NEPTING\nTELECOLLECTE\n'
+    full_receipt: 'NEPTING\nTELECOLLECTE\n',
+    reconciliation: { status: 'ecart', tx_count: 3, debit: 6465, refund: 0, debit_gap: 1290, refund_gap: 0 }
   },
   '/api/sessions/7/transactions': {
     transactions: [
@@ -107,7 +111,33 @@ const ROUTES = {
     { serial_number: 'SN2', model: 'Saturn1000F2', pos_alias: 'Terrasse', count: 18, amount: 50000, last_transaction: '20260902061200' }
   ],
   '/api/merchants': [{ id: 1, merchant_id: '24*****06', label: 'Brasserie du Port' }],
-  '/api/servers': []
+  '/api/monitoring': {
+    health: { status: 'degraded', checks: { database: 'ok', disk: 'ok', backup: 'failed' } },
+    alerts: [{ key: 'backup', level: 'critical', title: 'Sauvegarde en defaut', message: 'disque plein' }],
+    config: { webhookConfigured: false, checkMinutes: 5, silenceHours: 0,
+      activeHours: { start: 8, end: 20 }, activeDays: [1, 2, 3, 4, 5, 6], diskMinFreeMb: 500 },
+    backups: { retentionDays: 7, hour: 2, lastFailure: { at: '2026-12-04T01:00:00Z', error: 'disque plein' },
+      files: [{ file: 'nepting-20261203-020000.sqlite', size: 204800, mtime: '2026-12-03T01:00:00.000Z' }] }
+  },
+  '/api/notifications': {
+    notifications: [
+      { id: 3, notification_type: 'IPN', source_ip: '172.18.0.5', http_status: 503,
+        processing_notes: 'Rejet : cle API invalide ou absente', created_at: '2026-12-04 08:15:00',
+        replayable: 0, size: null, issue: 1 },
+      { id: 2, notification_type: 'IPN', source_ip: '172.18.0.5', http_status: 200,
+        processing_notes: 'inserted=0 updated=0 total=0', created_at: '2026-12-04 08:10:00',
+        replayable: 1, size: 40, issue: 1 },
+      { id: 1, notification_type: 'ISN', source_ip: '172.18.0.5', http_status: 200,
+        processing_notes: 'sessionId=7 txInserted=0 txUpdated=4', created_at: '2026-12-04 07:00:00',
+        replayable: 1, size: 2048, issue: 0 }
+    ],
+    total: 3, issueCount: 2, page: 1, limit: 50, pages: 1
+  },
+  '/api/notifications/2': {
+    id: 2, notification_type: 'IPN', source_ip: '172.18.0.5', http_status: 200,
+    processing_notes: 'inserted=0 updated=0 total=0', created_at: '2026-12-04 08:10:00',
+    raw_body: '{"champInconnu":"<img src=x onerror=alert(1)>"}'
+  }
 };
 
 function respond(url) {
@@ -195,7 +225,10 @@ setTimeout(() => {
 
   // --- 3. Bandeaux d'anomalie ---
   const alerts = $$('#anomalyBar .anomaly-bar');
-  check('deux bandeaux d\'anomalie', alerts.length === 2, alerts.length + ' bandeau(x)');
+  check('trois bandeaux d\'anomalie (dont la surveillance)', alerts.length === 3, alerts.length + ' bandeau(x)');
+  check('alerte de surveillance affichee', /Sauvegarde en defaut/.test($('#anomalyBar').textContent));
+  check('compteur du journal dans le rail', $('#countNotifIssues').textContent === '2',
+    '"' + $('#countNotifIssues').textContent + '"');
   check('bandeau de refus en variante critique', !!$('#anomalyBar .anomaly-bar.critical'));
   check('bandeau structure (icone + titre + detail)',
     !!$('#anomalyBar .alert-icon') && !!$('#anomalyBar .alert-title') && !!$('#anomalyBar .alert-detail'));
@@ -288,6 +321,8 @@ setTimeout(() => {
             sessRows[0].getAttribute('title'));
           check('le compteur de transactions est presente comme une action',
             !!$('#sessBody .tx-count'), ($('#sessBody .tx-count') || {}).textContent);
+          check('remise en ecart signalee dans la ligne', !!sessRows[0].querySelector('.recon-badge'),
+            (sessRows[0].querySelector('.recon-badge') || {}).textContent);
           check('autant de colonnes dans l\'entete que dans les lignes',
             $$('#sessThead th').length === sessRows[0].children.length,
             $$('#sessThead th').length + ' vs ' + sessRows[0].children.length);
@@ -305,6 +340,8 @@ setTimeout(() => {
               $$('#sessThead th').length + ' vs ' + appRows[0].children.length);
             check('ventilation : le chevron n\'apparait que sur la premiere ligne du lot',
               !!appRows[0].querySelector('td.row-open') && !appRows[1].querySelector('td.row-open'));
+            check('ventilation : badge d\'ecart sur la premiere ligne seulement',
+              !!appRows[0].querySelector('.recon-badge') && !appRows[1].querySelector('.recon-badge'));
 
             $('#sessSplitBtn').click();
             setTimeout(runDrill, 80);
@@ -322,6 +359,9 @@ setTimeout(() => {
               txRows.length + ' transaction(s)');
             check('le compteur annonce le bon nombre',
               /Transactions associees \(4\)/.test($('#modalBody').textContent));
+            check('la fiche montre le rapprochement',
+              /Rapprochement avec les transactions/.test($('#modalBody').textContent) &&
+              /Ecart : debits : 12,90/.test($('#modalBody').textContent));
             check('le refus ressort dans la liste',
               $$('#modalBody .session-tx-table .status-ko').length === 1 &&
               $$('#modalBody tr.session-tx-row.refused').length === 1);
@@ -338,13 +378,51 @@ setTimeout(() => {
                 $$('#modalBody .detail-section').length >= 4,
                 $$('#modalBody .detail-section').length + ' bloc(s)');
 
-              check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
-
-              timers.forEach(t => window.clearInterval(t));
-              console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
-              process.exit(fail === 0 ? 0 : 1);
+              window.document.querySelector('[data-action="closeModal"]').click();
+              setTimeout(runAdmin, 250);
             }, 400);
           }, 80);
+          }
+
+          // --- 11. Journal des notifications et page Configuration ---
+          function runAdmin() {
+            $('.tab[data-tab="notifications"]').click();
+            setTimeout(() => {
+              check('section Journal affichee', $('#section-notifications').classList.contains('active'));
+              check('en-tete du journal', $('#pageTitle').textContent === 'Journal des notifications');
+              const nRows = $$('#notifBody tr');
+              check('trois notifications listees', nRows.length === 3, nRows.length + ' ligne(s)');
+              check('les notifications a regarder sont marquees', $$('#notifBody tr.notif-issue').length === 2);
+              check('un rejet n\'offre ni detail ni rejeu', nRows[0].querySelectorAll('button').length === 0);
+              check('IPN vide explicitement nommee', /Aucune transaction exploitable/.test(nRows[1].textContent));
+              check('compteur du journal', /dont 2 a regarder/.test($('#notifInfo').textContent),
+                $('#notifInfo').textContent);
+              check('autant de colonnes dans l\'entete que dans les lignes du journal',
+                $$('#section-notifications thead th').length === nRows[1].children.length);
+
+              nRows[1].querySelector('[data-action="showNotification"]').click();
+              setTimeout(() => {
+                check('le detail affiche le corps recu', !!$('#modalBody pre.raw-json') &&
+                  /champInconnu/.test($('#modalBody pre.raw-json').textContent));
+                check('le corps recu est echappe', !$('#modalBody img'));
+                window.document.querySelector('[data-action="closeModal"]').click();
+
+                $('.tab[data-tab="settings"]').click();
+                setTimeout(() => {
+                  check('trois indicateurs de sante', $$('#monitoringBody .health-item').length === 3);
+                  check('sauvegarde en echec signalee', /En echec/.test($('#monitoringBody').textContent) &&
+                    /disque plein/.test($('#monitoringBody').textContent));
+                  check('liste des sauvegardes', /nepting-20261203-020000\.sqlite/.test($('#monitoringBody').textContent));
+                  check('plus de panneau serveurs', !$('#serversBody') && !$('[data-action="addServer"]'));
+
+                  check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
+
+                  timers.forEach(t => window.clearInterval(t));
+                  console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
+                  process.exit(fail === 0 ? 0 : 1);
+                }, 150);
+              }, 150);
+            }, 150);
           }
         }, 80);
       }, 50);

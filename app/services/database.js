@@ -45,6 +45,12 @@ try {
   });
 }
 
+// La table servers avait son CRUD et son formulaire, mais aucun code ne la
+// lisait : /api/replay re-ingere localement, il n'a jamais rien envoye vers ces
+// URL. Elle laissait croire a un renvoi sortant inexistant ; elle est retiree
+// (vide en production au 04/12/2026).
+db.exec('DROP TABLE IF EXISTS servers');
+
 logger.info('Database initialized', { path: DB_PATH });
 
 // --- Cache de statements prepares ---
@@ -518,6 +524,8 @@ function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
   const rows = db.prepare(`SELECT s.*, ${SESSION_EXACT_IDS} FROM sessions s ORDER BY session_date_time DESC, id DESC LIMIT ? OFFSET ?`)
     .all(limit, offset);
 
+  rows.forEach(session => { session.reconciliation = reconcileSession(session); });
+
   if (splitByApp) {
     rows.forEach(session => {
       if (!session.terminal_identification) {
@@ -552,7 +560,50 @@ function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
 }
 
 function getSession(id) {
-  return db.prepare(`SELECT s.*, ${SESSION_EXACT_IDS} FROM sessions s WHERE id = ?`).get(id);
+  const session = db.prepare(`SELECT s.*, ${SESSION_EXACT_IDS} FROM sessions s WHERE id = ?`).get(id);
+  if (session) session.reconciliation = reconcileSession(session);
+  return session;
+}
+
+// Rapprochement remise / transactions : les totaux annonces par l'ISN sont
+// compares a la somme des transactions recues pour le meme terminal et la meme
+// plage horaire (perimetre identique a getSessionTransactions). Avant, rien ne
+// signalait une IPN perdue : la remise affichait son total, la liste des
+// transactions en montrait moins, et il fallait faire l'addition a la main.
+// Limite connue : une remise sans first/lastTransactionAppliLocalTime couvre
+// toute sa journee ; deux remises du meme terminal ce jour-la se partagent
+// alors les memes transactions et ressortent en ecart.
+function reconcileSession(session) {
+  const isnDebit = session.total_amount_debit;
+  const isnRefund = session.total_amount_refund;
+  if (!session.terminal_identification || (isnDebit == null && isnRefund == null)) {
+    return { status: 'inconnu' };
+  }
+  const term = buildSessionTerminalClause(session.terminal_identification);
+  const time = buildSessionTimeRange(session);
+  const row = q(`
+    SELECT COUNT(*) AS tx_count,
+           COALESCE(SUM(${DEBIT_AMOUNT}), 0) AS debit,
+           COALESCE(SUM(${REFUND_AMOUNT}), 0) AS refund
+    FROM transactions
+    WHERE ${term.clause}
+      ${time.clause}
+  `).get({ ...term.params, ...time.params });
+
+  const debitGap = isnDebit == null ? 0 : isnDebit - row.debit;
+  const refundGap = isnRefund == null ? 0 : isnRefund - row.refund;
+  let status = 'ok';
+  if (row.tx_count === 0 && ((isnDebit || 0) > 0 || (isnRefund || 0) > 0)) status = 'absent';
+  else if (debitGap !== 0 || refundGap !== 0) status = 'ecart';
+
+  return {
+    status,
+    tx_count: row.tx_count,
+    debit: row.debit,
+    refund: row.refund,
+    debit_gap: debitGap,
+    refund_gap: refundGap
+  };
 }
 
 function buildSessionTerminalClause(termId) {
@@ -756,19 +807,64 @@ function getFilterOptions() {
 
 // --- Notification log ---
 
-function getNotifications({ page = 1, limit = 50, type } = {}) {
+// Une notification "a regarder" : rejetee ou en erreur (statut different de
+// 200), ou acquittee sans rien produire. Ce second cas est le plus traitre :
+// Nepting l'a supprimee de son cote, seul ce journal en garde la trace. La
+// note est ecrite par ingestTransaction (routes/api.js).
+const NOTIFICATION_ISSUE = "(http_status <> 200 OR processing_notes LIKE '%total=0')";
+
+function countNotificationIssues() {
+  return q(`SELECT COUNT(*) AS n FROM notification_log WHERE ${NOTIFICATION_ISSUE}`).get().n;
+}
+
+function getNotifications({ page = 1, limit = 50, type, issues = false } = {}) {
   const where = [];
   const params = {};
   if (type) { where.push('notification_type = @type'); params.type = type; }
+  if (issues) where.push(NOTIFICATION_ISSUE);
   const whereClause = where.length > 0 ? 'WHERE ' + where.join(' AND ') : '';
   const offset = (page - 1) * limit;
 
   const countRow = q(`SELECT COUNT(*) as total FROM notification_log ${whereClause}`).get(params);
-  const rows = q(`SELECT id, notification_type, source_ip, http_status, processing_notes, created_at
+  const rows = q(`SELECT id, notification_type, source_ip, http_status, processing_notes, created_at,
+      raw_body IS NOT NULL AS replayable, length(raw_body) AS size, ${NOTIFICATION_ISSUE} AS issue
     FROM notification_log ${whereClause} ORDER BY created_at DESC, id DESC LIMIT @limit OFFSET @offset`)
     .all({ ...params, limit, offset });
 
-  return { notifications: rows, total: countRow.total, page, limit, pages: Math.ceil(countRow.total / limit) };
+  const issueCount = countNotificationIssues();
+
+  return {
+    notifications: rows, total: countRow.total, issueCount,
+    page, limit, pages: Math.ceil(countRow.total / limit)
+  };
+}
+
+// --- Surveillance (services/monitoring.js) ---
+
+// created_at est en UTC (datetime('now') de SQLite), sans fuseau dans le texte.
+function sqliteUtcToMillis(value) {
+  if (!value) return null;
+  const ms = Date.parse(String(value).replace(' ', 'T') + 'Z');
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function lastAcceptedNotificationMillis() {
+  const row = q('SELECT MAX(created_at) AS last FROM notification_log WHERE http_status = 200').get();
+  return sqliteUtcToMillis(row && row.last);
+}
+
+// Notifications en erreur (5xx : cle refusee, exception d'ingestion) recues
+// dans les `seconds` dernieres secondes.
+function recentIngestErrors(seconds) {
+  return q(`SELECT COUNT(*) AS n, MAX(processing_notes) AS sample FROM notification_log
+    WHERE http_status >= 500 AND created_at >= datetime('now', '-' || @seconds || ' seconds')`)
+    .get({ seconds: Math.max(1, Math.round(seconds)) });
+}
+
+// Lecture reelle de la base pour /health : un fichier verrouille, corrompu ou
+// disparu leve ici une exception.
+function ping() {
+  return q('SELECT COUNT(*) AS n FROM app_settings').get().n >= 0;
 }
 
 function getNotification(id) {
@@ -862,20 +958,6 @@ function getMerchantInfo(merchantId) {
     tpe_count: tpes.length,
     tpes
   };
-}
-
-// --- Servers CRUD ---
-
-function getServers() {
-  return db.prepare('SELECT * FROM servers ORDER BY created_at DESC').all();
-}
-
-function addServer(url, label) {
-  return db.prepare('INSERT INTO servers (url, label) VALUES (?, ?)').run(url, label || null);
-}
-
-function deleteServer(id) {
-  return db.prepare('DELETE FROM servers WHERE id = ?').run(id);
 }
 
 // --- Reglages persistants + authentification ---
@@ -991,14 +1073,16 @@ module.exports = {
   getFilterOptions,
   getNotifications,
   getNotification,
+  countNotificationIssues,
   cleanupOldNotifications,
   getMerchants,
   addMerchant,
   deleteMerchant,
   getMerchantInfo,
-  getServers,
-  addServer,
-  deleteServer,
+  lastAcceptedNotificationMillis,
+  recentIngestErrors,
+  sqliteUtcToMillis,
+  ping,
   localDayPrefix,
   neptingToMillis,
   bootstrapPassword,

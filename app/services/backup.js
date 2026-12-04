@@ -76,6 +76,12 @@ function pruneOldBackups() {
   return deleted.length;
 }
 
+// Dernier echec, efface par la sauvegarde reussie suivante. Avant, un echec
+// ne laissait qu'une ligne de log : personne ne le voyait avant d'avoir
+// besoin de restaurer. services/monitoring.js le lit pour /health et les
+// alertes.
+let lastFailure = null;
+
 // Sauvegarde a chaud via l'API backup de SQLite : coherente meme si des
 // ecritures arrivent pendant la copie, contrairement a un cp du fichier en WAL.
 async function runBackup() {
@@ -92,8 +98,11 @@ async function runBackup() {
   } catch (err) {
     try { fs.existsSync(tmp) && fs.unlinkSync(tmp); } catch { /* rien a nettoyer */ }
     logger.error('Backup failed', { error: err.message });
+    lastFailure = { at: new Date().toISOString(), error: err.message };
     return null;
   }
+
+  lastFailure = null;
 
   logger.info('Backup created', { file: path.basename(target), size: fs.statSync(target).size });
   pruneOldBackups();
@@ -133,4 +142,13 @@ function start() {
   scheduleNextRun();
 }
 
-module.exports = { start, runBackup, listBackups, pruneOldBackups, BACKUP_DIR, RETENTION_DAYS };
+// Etat resume pour la surveillance : la plus recente et le dernier echec.
+function getStatus() {
+  const latest = listBackups()[0] || null;
+  return { latest, lastFailure };
+}
+
+module.exports = {
+  start, runBackup, listBackups, pruneOldBackups, getStatus,
+  BACKUP_DIR, RETENTION_DAYS, BACKUP_HOUR
+};

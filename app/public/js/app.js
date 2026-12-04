@@ -6,6 +6,8 @@ const App = (() => {
   let currentSort = { column: null, dir: 'desc' };
   let chartDaily = null, chartSchemes = null, chartTerminals = null;
   let sessSplitByApp = false;
+  let notifPage = 1;
+  let notifIssuesOnly = false;
   const REFRESH_INTERVAL = 30000;
 
   // --- Column definitions ---
@@ -628,7 +630,15 @@ const App = (() => {
           esc(names));
       }
     }
+    // Alertes de surveillance (sauvegarde, erreurs d'ingestion, disque...) :
+    // envoyees par webhook si configure, mais toujours visibles ici.
+    (stats.monitoring || []).forEach(a => {
+      anomalyHtml += alertBar(a.level === 'critical' ? 'critical' : 'warning', esc(a.title), esc(a.message));
+    });
     document.getElementById('anomalyBar').innerHTML = anomalyHtml;
+
+    const issuesCount = document.getElementById('countNotifIssues');
+    if (issuesCount) issuesCount.textContent = stats.notificationIssues ? stats.notificationIssues : '';
 
     const highRefusal = stats.anomalies && stats.anomalies.highRefusalRate;
 
@@ -1063,6 +1073,19 @@ const App = (() => {
       ${detailRow('Devise', s.currency)}
     </div>`;
 
+    const r = s.reconciliation;
+    if (r && r.status !== 'inconnu') {
+      const verdict = r.status === 'ok' ? 'Concorde'
+        : r.status === 'absent' ? 'Aucune transaction recue' : 'Ecart : ' + reconGapText(r);
+      html += `<div class="detail-section">
+        <h4>Rapprochement avec les transactions</h4>
+        ${detailRow('Transactions recues', r.tx_count)}
+        ${detailRow('Debits recus', formatAmount(r.debit))}
+        ${detailRow('Remboursements recus', formatAmount(r.refund))}
+        ${detailRow('Resultat', verdict)}
+      </div>`;
+    }
+
     html += `<div class="detail-section">
       <h4>Commercant</h4>
       ${detailRow('Nom', s.merchant_label || s.merchant_name)}
@@ -1151,6 +1174,26 @@ const App = (() => {
   const SESSION_OPEN_CELL =
     '<td class="row-open" aria-hidden="true">&rsaquo;</td>';
 
+  // Rapprochement remise / transactions (calcule par l'API). Rien n'est
+  // affiche quand tout concorde : seul l'ecart merite l'attention. Le badge
+  // vit dans la cellule Statut, presente dans les trois gabarits de ligne, pour
+  // ne pas ajouter une colonne a garder alignee.
+  function reconGapText(r) {
+    const parts = [];
+    if (r.debit_gap) parts.push('debits : ' + formatAmount(r.debit_gap));
+    if (r.refund_gap) parts.push('remboursements : ' + formatAmount(r.refund_gap));
+    return parts.join(', ');
+  }
+
+  function reconBadge(r) {
+    if (!r || (r.status !== 'ecart' && r.status !== 'absent')) return '';
+    const title = r.status === 'absent'
+      ? 'Aucune transaction recue pour cette remise : les IPN sont peut-etre perdues'
+      : 'Ecart entre la remise et les transactions recues (' + reconGapText(r) + ')';
+    const label = r.status === 'absent' ? 'Sans IPN' : 'Ecart';
+    return `<span class="badge badge-warn recon-badge" title="${esc(title)}">${label}</span>`;
+  }
+
   function renderSessionThead() {
     const thead = document.getElementById('sessThead');
     const scheme = sessSplitByApp ? '<th>Reseau</th>' : '';
@@ -1198,7 +1241,7 @@ const App = (() => {
               <td class="amount">${app.nb_trs}</td>
               <td class="amount">${formatAmount(app.total_debit)}</td>
               <td class="amount">${formatAmount(app.total_refund)}</td>
-              <td>${isFirst ? (esc(s.status) || '-') : ''}</td>
+              <td>${isFirst ? (esc(s.status) || '-') + reconBadge(s.reconciliation) : ''}</td>
               ${isFirst ? SESSION_OPEN_CELL : '<td></td>'}
             </tr>`;
           });
@@ -1213,7 +1256,7 @@ const App = (() => {
             <td class="amount">${sessionTxCount(s)}</td>
             <td class="amount">${formatAmount(s.total_amount_debit)}</td>
             <td class="amount">${formatAmount(s.total_amount_refund)}</td>
-            <td>${esc(s.status) || '-'}</td>
+            <td>${esc(s.status) || '-'}${reconBadge(s.reconciliation)}</td>
             ${SESSION_OPEN_CELL}
           </tr>`;
         }
@@ -1229,7 +1272,7 @@ const App = (() => {
           <td class="amount">${sessionTxCount(s)}</td>
           <td class="amount">${formatAmount(s.total_amount_debit)}</td>
           <td class="amount">${formatAmount(s.total_amount_refund)}</td>
-          <td>${esc(s.status) || '-'}</td>
+          <td>${esc(s.status) || '-'}${reconBadge(s.reconciliation)}</td>
           ${SESSION_OPEN_CELL}
         </tr>
       `).join('');
@@ -1239,6 +1282,127 @@ const App = (() => {
     const sessCount = document.getElementById('countSessions');
     if (sessCount) sessCount.textContent = data.total;
     renderPagination('sessPagination', data.page, data.pages, (p) => { sessPage = p; loadSessions(); });
+  }
+
+  // --- Journal des notifications ---
+
+  // created_at vient de SQLite en UTC sans fuseau ("2026-12-04 09:15:00").
+  function formatUtc(value) {
+    if (!value) return '-';
+    const d = new Date(String(value).replace(' ', 'T') + 'Z');
+    return isNaN(d) ? String(value) : d.toLocaleString('fr-FR');
+  }
+
+  function formatSize(bytes) {
+    if (!bytes) return '-';
+    return bytes < 1024 ? bytes + ' o' : (bytes / 1024).toFixed(1).replace('.', ',') + ' Ko';
+  }
+
+  function notifResult(n) {
+    if (n.http_status !== 200) {
+      return `<span class="status status-ko">${esc(n.processing_notes) || 'Erreur'}</span>`;
+    }
+    if (n.issue) {
+      return '<span class="status status-ko">Aucune transaction exploitable</span>';
+    }
+    return `<span class="cell-mono">${esc(n.processing_notes) || '-'}</span>`;
+  }
+
+  function loadNotifications() {
+    return guard('Chargement du journal', () => withPendingState('notifBody', renderNotifications));
+  }
+
+  async function renderNotifications() {
+    let url = '/api/notifications?page=' + notifPage + '&limit=50';
+    const type = document.getElementById('notifType').value;
+    if (type) url += '&type=' + encodeURIComponent(type);
+    if (notifIssuesOnly) url += '&issues=1';
+    const data = await api(url);
+    const tbody = document.getElementById('notifBody');
+
+    if (data.notifications.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7">
+        <div class="empty-state">
+          <div class="icon">&#9776;</div>
+          <h3>${notifIssuesOnly ? 'Rien a regarder' : 'Aucune notification'}</h3>
+          <p>${notifIssuesOnly ? 'Aucun rejet, aucune erreur, aucune notification vide' : 'Les notifications recues de Nepting apparaitront ici'}</p>
+        </div>
+      </td></tr>`;
+    } else {
+      tbody.innerHTML = data.notifications.map(n => `
+        <tr class="${n.issue ? 'notif-issue' : ''}">
+          <td>${esc(formatUtc(n.created_at))}</td>
+          <td><span class="badge">${esc(n.notification_type)}</span></td>
+          <td class="cell-mono">${esc(n.http_status)}</td>
+          <td>${notifResult(n)}</td>
+          <td class="cell-mono">${esc(n.source_ip) || '-'}</td>
+          <td class="amount">${formatSize(n.size)}</td>
+          <td class="notif-actions">
+            ${n.replayable ? `<button class="btn btn-small" data-action="showNotification" data-id="${esc(n.id)}">Voir</button>
+            <button class="btn btn-small btn-info" data-action="replayNotification" data-id="${esc(n.id)}">Rejouer</button>` : ''}
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    document.getElementById('notifInfo').textContent =
+      `${data.total} notification${data.total !== 1 ? 's' : ''}` +
+      (data.issueCount ? ` dont ${data.issueCount} a regarder` : '');
+    const count = document.getElementById('countNotifIssues');
+    if (count) count.textContent = data.issueCount ? data.issueCount : '';
+    renderPagination('notifPagination', data.page, data.pages, (p) => { notifPage = p; loadNotifications(); });
+  }
+
+  function toggleNotifIssues() {
+    notifIssuesOnly = !notifIssuesOnly;
+    document.getElementById('notifIssuesBtn').classList.toggle('active', notifIssuesOnly);
+    notifPage = 1;
+    loadNotifications();
+  }
+
+  function showNotification(id) {
+    return guard('Chargement de la notification', async () => {
+      const n = await api('/api/notifications/' + encodeURIComponent(id));
+      let pretty = n.raw_body || '';
+      try { pretty = JSON.stringify(JSON.parse(n.raw_body), null, 2); } catch (e) { /* corps brut */ }
+
+      document.getElementById('modalTitle').textContent =
+        'Notification ' + n.notification_type + ' #' + n.id;
+      document.getElementById('modalBody').innerHTML = `
+        <div class="detail-grid">
+          <div class="detail-section">
+            <h4>Reception</h4>
+            ${detailRow('Recue le', formatUtc(n.created_at))}
+            ${detailRow('Source', n.source_ip)}
+            ${detailRow('Reponse HTTP', n.http_status)}
+            ${detailRow('Resultat', n.processing_notes)}
+          </div>
+          <div class="detail-section ticket-section">
+            <h4>Contenu recu</h4>
+            <pre class="raw-json">${esc(pretty)}</pre>
+            <div style="margin-top:12px">
+              <button class="btn btn-small btn-info" data-action="replayNotification" data-id="${esc(n.id)}">Rejouer cette notification</button>
+            </div>
+          </div>
+        </div>`;
+      document.getElementById('modalOverlay').classList.add('active');
+    });
+  }
+
+  // Le rejeu re-ingere la notification dans la base locale (upsert par fusion :
+  // sans risque de doublon). Il n'envoie rien vers l'exterieur.
+  function replayNotification(id) {
+    if (!window.confirm('Rejouer la notification #' + id + ' ? Elle sera re-ingeree dans la base.')) {
+      return Promise.resolve();
+    }
+    return guard('Rejeu de la notification', async () => {
+      const r = await apiSend('/api/replay/' + encodeURIComponent(id), 'POST');
+      const detail = r.sessionId !== undefined
+        ? `remise ${r.sessionId}, ${r.txInserted || 0} transaction(s) ajoutee(s), ${r.txUpdated || 0} mise(s) a jour`
+        : `${r.inserted || 0} transaction(s) ajoutee(s), ${r.updated || 0} mise(s) a jour`;
+      window.alert('Notification #' + id + ' rejouee : ' + detail + '.');
+      await Promise.all([loadNotifications(), loadStats()]);
+    });
   }
 
   // --- Charts ---
@@ -1464,6 +1628,7 @@ const App = (() => {
     transactions: ['Suivi', 'Transactions'],
     sessions: ['Suivi', 'Remises'],
     stats: ['Suivi', 'Statistiques'],
+    notifications: ['Administration', 'Journal des notifications'],
     settings: ['Administration', 'Configuration']
   };
 
@@ -1483,6 +1648,7 @@ const App = (() => {
 
         if (tab.dataset.tab === 'sessions') loadSessions();
         if (tab.dataset.tab === 'stats') loadCharts();
+        if (tab.dataset.tab === 'notifications') loadNotifications();
         if (tab.dataset.tab === 'settings') loadSettings();
       });
     });
@@ -1498,6 +1664,8 @@ const App = (() => {
         loadTransactions();
       } else if (activeTab === 'sessions') {
         loadSessions();
+      } else if (activeTab === 'notifications') {
+        loadNotifications();
       }
       // Charts don't auto-refresh (no need, they show historical data)
       updateTimestamp();
@@ -1556,9 +1724,10 @@ const App = (() => {
     logout: () => logout(),
     closeModal: () => closeModal(),
     addMerchant: () => addMerchant(),
-    addServer: () => addServer(),
+    toggleNotifIssues: () => toggleNotifIssues(),
+    showNotification: (el) => showNotification(el.dataset.id),
+    replayNotification: (el) => replayNotification(el.dataset.id),
     deleteMerchant: (el) => deleteMerchant(el.dataset.id),
-    deleteServer: (el) => deleteServer(el.dataset.id),
     merchantInfo: (el) => showMerchantInfo(el.dataset.merchantId, el.dataset.merchantLabel),
     toggleChartTable: (el) => toggleChartTable(el)
   };
@@ -1605,6 +1774,11 @@ const App = (() => {
       }
     });
 
+    const notifType = document.getElementById('notifType');
+    if (notifType) {
+      notifType.addEventListener('change', () => { notifPage = 1; loadNotifications(); });
+    }
+
     const passwordForm = document.getElementById('passwordForm');
     if (passwordForm) {
       passwordForm.addEventListener('submit', (e) => {
@@ -1621,9 +1795,9 @@ const App = (() => {
   }
 
   async function renderSettings() {
-    const [merchants, servers] = await Promise.all([
+    const [merchants, monitoring] = await Promise.all([
       api('/api/merchants'),
-      api('/api/servers')
+      api('/api/monitoring')
     ]);
 
     const merchantsBody = document.getElementById('merchantsBody');
@@ -1643,19 +1817,62 @@ const App = (() => {
       `).join('');
     }
 
-    const serversBody = document.getElementById('serversBody');
-    if (servers.length === 0) {
-      serversBody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:var(--text-dim)">Aucun serveur configure</td></tr>';
-    } else {
-      serversBody.innerHTML = servers.map(s => `
-        <tr>
-          <td>${esc(s.label) || '-'}</td>
-          <td style="font-family:monospace">${esc(s.url)}</td>
-          <td><button class="btn btn-danger btn-small" data-action="deleteServer"
-              data-id="${esc(s.id)}">Supprimer</button></td>
-        </tr>
-      `).join('');
-    }
+    renderMonitoring(monitoring);
+  }
+
+  const HEALTH_LABELS = {
+    database: ['Base de donnees', { ok: 'Lisible', error: 'Illisible' }],
+    disk: ['Espace disque', { ok: 'Suffisant', low: 'Faible' }],
+    backup: ['Sauvegarde', { ok: 'A jour', none: 'Aucune', stale: 'En retard', failed: 'En echec' }]
+  };
+  const DAY_NAMES = ['dim', 'lun', 'mar', 'mer', 'jeu', 'ven', 'sam'];
+
+  // Etat de sante, reglages des alertes et liste des sauvegardes (jusque-la
+  // accessibles seulement par curl sur /api/backups). Remplace le panneau des
+  // "serveurs Nepting", table retiree faute d'avoir jamais servi.
+  function renderMonitoring(m) {
+    const health = Object.entries(HEALTH_LABELS).map(([key, [label, states]]) => {
+      const state = m.health.checks[key];
+      const cls = state === 'ok' ? 'status-ok' : (state === 'none' ? 'status-unknown' : 'status-ko');
+      return `<div class="health-item">
+        <div class="label">${label}</div>
+        <span class="status ${cls}">${esc(states[state] || state)}</span>
+      </div>`;
+    }).join('');
+
+    const c = m.config;
+    const silence = c.silenceHours
+      ? `apres ${c.silenceHours} h sans notification, de ${c.activeHours.start} h a ${c.activeHours.end} h (${c.activeDays.map(d => DAY_NAMES[d]).join(', ')})`
+      : 'desactivee (ALERT_SILENCE_HOURS)';
+
+    const files = m.backups.files;
+    const backupRows = files.length === 0
+      ? '<tr><td colspan="3" style="text-align:center;color:var(--text-dim)">Aucune sauvegarde</td></tr>'
+      : files.map(f => `<tr>
+          <td class="cell-mono">${esc(f.file)}</td>
+          <td>${esc(new Date(f.mtime).toLocaleString('fr-FR'))}</td>
+          <td class="amount">${formatSize(f.size)}</td>
+        </tr>`).join('');
+
+    document.getElementById('monitoringBody').innerHTML = `
+      <div class="health-grid">${health}</div>
+      <div class="monitoring-section">
+        <h3>Alertes</h3>
+        ${detailRow('Envoi', c.webhookConfigured ? 'Webhook configure (ALERT_WEBHOOK_URL)' : 'Aucun webhook : alertes visibles ici et dans les logs seulement')}
+        ${detailRow('Verification', 'toutes les ' + c.checkMinutes + ' min')}
+        ${detailRow('Silence des TPE', silence)}
+        ${detailRow('Seuil disque', c.diskMinFreeMb + ' Mo libres')}
+        ${detailRow('Alertes en cours', m.alerts.length ? m.alerts.map(a => a.title).join(', ') : 'aucune')}
+      </div>
+      <div class="monitoring-section">
+        <h3>Sauvegardes</h3>
+        <p class="hint">Quotidienne a ${esc(m.backups.hour)} h, conservee ${esc(m.backups.retentionDays)} jours (la plus recente toujours gardee).</p>
+        ${m.backups.lastFailure ? `<p class="settings-msg error">Dernier echec : ${esc(m.backups.lastFailure.error)}</p>` : ''}
+        <table class="settings-table">
+          <thead><tr><th>Fichier</th><th>Date</th><th class="amount">Taille</th></tr></thead>
+          <tbody>${backupRows}</tbody>
+        </table>
+      </div>`;
   }
 
   // Les mutations ignoraient totalement le resultat de fetch : un rejet du
@@ -1675,25 +1892,6 @@ const App = (() => {
   function deleteMerchant(id) {
     return guard('Suppression du commercant', async () => {
       await apiSend('/api/merchants/' + encodeURIComponent(id), 'DELETE');
-      await renderSettings();
-    });
-  }
-
-  function addServer() {
-    return guard('Ajout du serveur', async () => {
-      const url = document.getElementById('serverUrl').value.trim();
-      const label = document.getElementById('serverLabel').value.trim();
-      if (!url) return;
-      await apiSend('/api/servers', 'POST', { url, label });
-      document.getElementById('serverUrl').value = '';
-      document.getElementById('serverLabel').value = '';
-      await renderSettings();
-    });
-  }
-
-  function deleteServer(id) {
-    return guard('Suppression du serveur', async () => {
-      await apiSend('/api/servers/' + encodeURIComponent(id), 'DELETE');
       await renderSettings();
     });
   }
@@ -1797,7 +1995,8 @@ const App = (() => {
   return {
     applyFilters, resetFilters, showDetail, showSessionDetail,
     closeModal, exportCSV, toggleTheme, logout, handleSort,
-    changePassword, addMerchant, deleteMerchant, addServer, deleteServer,
+    changePassword, addMerchant, deleteMerchant,
+    showNotification, replayNotification,
     showMerchantInfo,
     toggleColumnChooser, resetColumns,
     toggleSessSplit

@@ -4,6 +4,8 @@ const path = require('path');
 const logger = require('./services/logger');
 const db = require('./services/database');
 const backup = require('./services/backup');
+const monitoring = require('./services/monitoring');
+const { parsePreciseJson } = require('./services/precise-json');
 const { ingestTransaction, ingestSession, dashboardRouter } = require('./routes/api');
 
 const app = express();
@@ -155,40 +157,12 @@ function sessionCookie(req, token, maxAgeSeconds) {
 
 // --- Lecture sans perte des grands entiers (POST ingestion endpoints) ---
 
-// Met entre guillemets, hors chaines, tout entier que Number ne represente pas
-// exactement : il arrive alors en String et database.js le stocke tel quel.
-// Les decimaux et les petits entiers restent des nombres.
-const NUMBER_TOKEN = /-?\d+(\.\d+)?([eE][+-]?\d+)?/y;
-function quoteUnsafeIntegers(text) {
-  let out = '';
-  let start = 0;
-  let inString = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (inString) {
-      if (c === '\\') i++;
-      else if (c === '"') inString = false;
-      continue;
-    }
-    if (c === '"') { inString = true; continue; }
-    if (c !== '-' && (c < '0' || c > '9')) continue;
-    NUMBER_TOKEN.lastIndex = i;
-    const m = NUMBER_TOKEN.exec(text);
-    if (!m) continue;
-    const token = m[0];
-    if (!m[1] && !m[2] && !Number.isSafeInteger(Number(token))) {
-      out += text.slice(start, i) + '"' + token + '"';
-      start = i + token.length;
-    }
-    i += token.length - 1;
-  }
-  return out + text.slice(start);
-}
+// quoteUnsafeIntegers vit dans services/precise-json.js (teste unitairement).
 
 function preciseJsonBody(req, res, next) {
   // express.json a deja valide le JSON : ce second passage ne peut pas echouer
   // sur un corps qu'il a accepte.
-  if (req.rawBody) req.body = JSON.parse(quoteUnsafeIntegers(req.rawBody.toString('utf8')));
+  if (req.rawBody) req.body = parsePreciseJson(req.rawBody.toString('utf8'));
   // Monte apres apiKeyAuth, qui a pu lire la cle dans ce champ. n8n le
   // retirait avant de relayer ; il transmet desormais le corps brut (seul moyen
   // de garder les identifiants exacts), c'est donc ici qu'on l'ote avant que
@@ -326,8 +300,13 @@ function sameOriginOnly(req, res, next) {
 // =============================================
 
 // 1. Health check (unauthenticated)
+// Avant : "ok" en dur, sans toucher a la base. Desormais la base est
+// reellement lue (503 si elle ne repond pas, le conteneur passe unhealthy) ;
+// disque bas ou sauvegarde en defaut donnent "degraded" en 200, pour ne pas
+// faire basculer le healthcheck sur un probleme qui n'empeche pas l'ingestion.
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', uptime: process.uptime(), timestamp: new Date().toISOString() });
+  const health = monitoring.healthCheck();
+  res.status(health.status === 'error' ? 503 : 200).json(health);
 });
 
 // 2. Login page assets (unauthenticated)
@@ -422,6 +401,9 @@ setInterval(() => db.cleanupOldNotifications(), 24 * 60 * 60 * 1000).unref();
 
 // Sauvegarde quotidienne de la base (rattrapage au demarrage si besoin)
 backup.start();
+
+// Etat de sante et alertes sortantes (ALERT_WEBHOOK_URL)
+monitoring.start();
 
 const server = app.listen(PORT, '0.0.0.0', () => {
   logger.info(`Nepting backoffice started on port ${PORT}`, {
