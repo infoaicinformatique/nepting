@@ -9,3 +9,7 @@ node_modules
 # Le prefixe **/ est indispensable : contrairement a .gitignore, un motif
 # .dockerignore sans slash ne s'applique qu'a la racine du contexte.
 **/*.avant-*
+
+# Tests unitaires : montes au besoin par scripts/unit-test.sh, inutiles dans
+# l'image de production.
+test

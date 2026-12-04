@@ -46,6 +46,10 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # node:test dans l'image (better-sqlite3 compile pour elle), base en memoire.
+      - name: Tests unitaires (unit-test.sh)
+        run: IMAGE=nepting-ci CONTAINER=aucun scripts/unit-test.sh
+
       # Meme script qu'en local : conteneur jetable, base neuve, --network none.
       - name: Verification du comportement (smoke-test.sh)
         run: IMAGE=nepting-ci CONTAINER=aucun scripts/smoke-test.sh

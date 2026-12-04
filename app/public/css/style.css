@@ -1220,3 +1220,68 @@ tbody tr.sess-app-row td {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* =========================================================================
+   Journal des notifications, surveillance, rapprochement des remises
+   ========================================================================= */
+
+/* Le compteur du Journal compte des problemes : il prend la teinte d'alerte
+   meme quand l'onglet n'est pas actif. */
+.rail-count-alert {
+  color: var(--critical);
+  border-color: color-mix(in srgb, var(--critical) 40%, transparent);
+  background: var(--critical-wash);
+}
+
+.select-small {
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+tr.notif-issue td:first-child { box-shadow: inset 3px 0 0 var(--critical); }
+.notif-actions { display: flex; gap: var(--s2); justify-content: flex-end; white-space: nowrap; }
+
+.raw-json {
+  font-family: var(--font-data);
+  font-size: 12px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--s3);
+  max-height: 420px;
+  overflow: auto;
+  white-space: pre;
+}
+
+/* Etat de rapprochement : la teinte d'avertissement ne porte pas le texte
+   (contraste insuffisant en theme clair), seulement la pastille et le
+   contour. Le libelle dit l'etat, la couleur ne suffit jamais. */
+.badge-warn {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--warning) 60%, transparent);
+  background: var(--warning-wash);
+  margin-left: var(--s2);
+}
+.badge-warn::before { content: '\26A0\FE0E  '; }
+
+.panel-wide { grid-column: 1 / -1; }
+
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--s3);
+  margin-bottom: var(--s4);
+}
+.health-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--s3);
+}
+.health-item .label { font-size: 11.5px; color: var(--text-dim); margin-bottom: 4px; }
+.monitoring-section + .monitoring-section { margin-top: var(--s4); }
+.monitoring-section h3 { font-size: 13px; font-weight: 600; margin-bottom: var(--s2); }

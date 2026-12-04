@@ -11,6 +11,7 @@
 # Usage :
 #   scripts/test-restore.sh                              # derniere sauvegarde
 #   BACKUP_FILE=nepting-20260830-135811.sqlite scripts/test-restore.sh
+#   IMAGE=nepting-test scripts/test-restore.sh          # image locale non deployee
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -25,7 +26,10 @@ PORT_TEST=${PORT_TEST:-3999}
 # sur certaines machines et donnerait un test qui ne verifie rien.
 VOLUME=$(docker inspect "$CONTAINER" \
   --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Name}}{{end}}{{end}}' 2>/dev/null || true)
-IMAGE=$(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || true)
+# IMAGE surchargeable (comme smoke-test.sh) pour verifier une image pas encore
+# deployee contre les vraies sauvegardes : elle etait toujours lue sur le
+# conteneur, donc une migration de schema n'etait testee qu'apres deploiement.
+IMAGE=${IMAGE:-$(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || true)}
 
 if [ -z "$VOLUME" ]; then
   echo "ERREUR : conteneur '$CONTAINER' introuvable ou sans volume sur /app/data." >&2
@@ -39,7 +43,7 @@ EXPECTED_COUNTS=$(docker exec "$CONTAINER" node -e '
 const D = require("better-sqlite3");
 const db = new D(process.env.DB_PATH, { readonly: true });
 const out = {};
-for (const t of ["transactions","sessions","notification_log","merchants","servers"]) {
+for (const t of ["transactions","sessions","notification_log","merchants"]) {
   try { out[t] = db.prepare("SELECT COUNT(*) c FROM " + t).get().c } catch {}
 }
 process.stdout.write(JSON.stringify(out));

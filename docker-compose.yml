@@ -23,6 +23,13 @@ services:
     labels:
       # Seul conteneur surveille : Watchtower tourne en --label-enable.
       com.centurylinklabs.watchtower.enable: "true"
+    # Sans rotation, le driver json-file garde tous les logs indefiniment (pas
+    # de daemon.json sur le serveur) : 5 x 10 Mo maximum par conteneur.
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     healthcheck:
       test: ["CMD", "node", "-e", "const p=process.env.PORT||3000;require('http').get({host:'127.0.0.1',port:p,path:'/health',timeout:4000},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
       interval: 30s
@@ -39,6 +46,7 @@ services:
     image: nickfedor/watchtower:latest
     container_name: nepting-watchtower
     restart: unless-stopped
+    logging: *logging
     environment:
       TZ: ${TZ:-Europe/Paris}
       WATCHTOWER_LABEL_ENABLE: "true"

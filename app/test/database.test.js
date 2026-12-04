@@ -1,0 +1,131 @@
+// Regles de database.js qui ne se lisent pas dans le code : heure locale des
+// terminaux, upsert par fusion, identifiants exacts, sens des montants,
+// recherche litterale, rapprochement des remises, journal des notifications.
+const { tx } = require('./helpers');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const db = require('../services/database');
+
+test('neptingToMillis lit l\'heure locale du terminal, pas l\'UTC', () => {
+  // 2 h du matin a Paris en ete = minuit UTC.
+  assert.equal(db.neptingToMillis('20260715020000'), Date.UTC(2026, 6, 15, 0, 0, 0));
+  // Hiver : decalage d'une heure seulement.
+  assert.equal(db.neptingToMillis('20260115020000'), Date.UTC(2026, 0, 15, 1, 0, 0));
+});
+
+test('neptingToMillis refuse un horodatage tronque ou non numerique', () => {
+  assert.equal(db.neptingToMillis('2026071502'), null);
+  assert.equal(db.neptingToMillis('2026AB15020000'), null);
+  assert.equal(db.neptingToMillis(null), null);
+});
+
+test('localDayPrefix donne le jour local, meme a minuit et demi', () => {
+  // 00:30 a Paris le 3 = 22:30 UTC le 2 : toISOString donnerait le 2.
+  const d = new Date(Date.UTC(2026, 8, 2, 22, 30));
+  assert.equal(db.localDayPrefix(d), '20260903');
+});
+
+test('une notification partielle n\'efface pas une valeur connue', () => {
+  db.ingestIPN({ transactionList: [tx('u-merge', { tipsAmount: 250, merchant: 'Brasserie' })] });
+  // L'ISN ne porte que quelques champs : ni pourboire, ni commercant.
+  db.ingestIPN({ transactionList: [{ uuid: 'u-merge', amount: 1000, transactionStatus: 'ACCEPTED' }] });
+  const row = db.getTransaction('u-merge');
+  assert.equal(row.tips_amount, 250);
+  assert.equal(row.merchant, 'Brasserie');
+});
+
+test('une valeur vide ou absente reste NULL, jamais 0', () => {
+  db.ingestIPN({ transactionList: [{ uuid: 'u-null', amount: '', tipsAmount: null }] });
+  const row = db.getTransaction('u-null');
+  assert.equal(row.amount, null);
+  assert.equal(row.tips_amount, null);
+});
+
+test('un transactionId au-dela de 2^53 est restitue exact', () => {
+  db.ingestIPN({ transactionList: [tx('u-big', { transactionId: '72178301107438593' })] });
+  assert.equal(db.getTransaction('u-big').transaction_id, '72178301107438593');
+  const list = db.getTransactions({ search: 'u-big' });
+  assert.equal(list.transactions[0].transaction_id, '72178301107438593');
+});
+
+test('les jokers LIKE sont neutralises dans la recherche', () => {
+  db.ingestIPN({ transactionList: [tx('u-pct', { merchant: '100%' })] });
+  assert.equal(db.getTransactions({ search: '%' }).total, 1);
+  assert.equal(db.getTransactions({ search: '_' }).total, 0);
+});
+
+test('le montant net deduit remboursements et annulations, ignore les autorisations', () => {
+  const day = '20260910';
+  const at = { dateTime: day + '100000', serialNumber: 'SN-NET', scheme: 'NETTEST' };
+  db.ingestIPN({
+    transactionList: [
+      tx('n-debit', { ...at, amount: 5000 }),
+      tx('n-credit', { ...at, transactionType: 'CREDIT', amount: 700 }),
+      tx('n-credit-casse', { ...at, transactionType: 'Credit', amount: 100 }),
+      tx('n-reversal', { ...at, transactionType: 'REVERSAL_DEBIT', amount: 200 }),
+      tx('n-auth', { ...at, transactionType: 'AUTHORIZATION', amount: 9999 }),
+      tx('n-refuse', { ...at, transactionStatus: 'REFUSED', amount: 4000 })
+    ]
+  });
+  const scheme = db.getStatsSchemes().find(s => s.scheme === 'NETTEST');
+  assert.equal(scheme.amount, 5000 - 700 - 100 - 200);
+});
+
+test('rapprochement : remise conforme, en ecart, ou sans aucune IPN', () => {
+  const base = { sessionDateTime: '20261001230000', firstTransactionAppliLocalTime: '20261001080000',
+    lastTransactionAppliLocalTime: '20261001200000', status: 'UPLOADED' };
+  db.ingestIPN({ transactionList: [
+    tx('r-1', { serialNumber: 'T-OK', dateTime: '20261001090000', amount: 1500 }),
+    tx('r-2', { serialNumber: 'T-OK', dateTime: '20261001100000', amount: 500 }),
+    tx('r-3', { serialNumber: 'T-OK', dateTime: '20261001110000', amount: 300, transactionType: 'CREDIT' }),
+    tx('r-4', { serialNumber: 'T-GAP', dateTime: '20261001090000', amount: 1500 })
+  ] });
+  const ok = db.ingestISN({ ...base, sessionNumber: 1, terminalIdentification: 'T-OK',
+    totalAmountDebit: 2000, totalAmountRefund: 300 });
+  const gap = db.ingestISN({ ...base, sessionNumber: 2, terminalIdentification: 'T-GAP',
+    totalAmountDebit: 2000, totalAmountRefund: 0 });
+  const none = db.ingestISN({ ...base, sessionNumber: 3, terminalIdentification: 'T-NONE',
+    totalAmountDebit: 800, totalAmountRefund: 0 });
+
+  assert.equal(db.getSession(ok.sessionId).reconciliation.status, 'ok');
+  const g = db.getSession(gap.sessionId).reconciliation;
+  assert.equal(g.status, 'ecart');
+  assert.equal(g.debit_gap, 500);
+  assert.equal(db.getSession(none.sessionId).reconciliation.status, 'absent');
+
+  const listed = db.getSessions({ limit: 50 }).sessions.find(s => s.id === gap.sessionId);
+  assert.equal(listed.reconciliation.status, 'ecart');
+});
+
+test('rapprochement inconnu quand l\'ISN ne donne aucun total', () => {
+  const r = db.ingestISN({ sessionNumber: 9, terminalIdentification: 'T-X', sessionDateTime: '20261002120000' });
+  assert.equal(db.getSession(r.sessionId).reconciliation.status, 'inconnu');
+});
+
+test('journal : rejets, erreurs et IPN vides ressortent comme a regarder', () => {
+  db.logNotification('IPN', { uuid: 'a' }, '10.0.0.1', 200, 'inserted=1 updated=0 total=1');
+  db.logNotification('IPN', { autre: 1 }, '10.0.0.1', 200, 'inserted=0 updated=0 total=0');
+  db.logNotification('IPN', null, '10.0.0.2', 503, 'Rejet : cle API invalide ou absente');
+  db.logNotification('ISN', { sessionNumber: 1 }, '10.0.0.1', 200, 'sessionId=1 txInserted=0 txUpdated=0');
+  db.logNotification('IPN', { uuid: 'b' }, '10.0.0.1', 200, 'inserted=10 updated=0 total=10');
+
+  const all = db.getNotifications({ limit: 50 });
+  assert.equal(all.total, 5);
+  assert.equal(all.issueCount, 2);
+  const issues = db.getNotifications({ limit: 50, issues: true });
+  assert.equal(issues.total, 2);
+  assert.ok(issues.notifications.every(n => n.issue === 1));
+  assert.equal(db.countNotificationIssues(), 2);
+
+  const rejet = issues.notifications.find(n => n.http_status === 503);
+  assert.equal(rejet.replayable, 0);
+});
+
+test('surveillance : erreurs recentes et derniere notification acceptee', () => {
+  const errors = db.recentIngestErrors(300);
+  assert.equal(errors.n, 1);
+  const last = db.lastAcceptedNotificationMillis();
+  assert.ok(Math.abs(Date.now() - last) < 5 * 60 * 1000, 'derniere notification recente');
+  assert.equal(db.sqliteUtcToMillis('2026-12-04 09:15:00'), Date.UTC(2026, 11, 4, 9, 15, 0));
+  assert.equal(db.ping(), true);
+});

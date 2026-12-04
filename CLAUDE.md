@@ -20,6 +20,9 @@ app/server.js             middlewares, auth, rate limit, ordre des routes, demar
 app/routes/api.js         handlers d'ingestion + dashboardRouter (/api/*)
 app/services/database.js  tout le SQL : schema, migrations, mapping, requetes
 app/services/backup.js    sauvegarde quotidienne a chaud + retention
+app/services/monitoring.js  /health reel + alertes sortantes (ALERT_WEBHOOK_URL)
+app/services/precise-json.js  relecture sans perte des entiers > 2^53
+app/test/                 tests unitaires node:test (hors image)
 app/db/schema.sql         CREATE TABLE IF NOT EXISTS (les ajouts de colonne
                           passent par addColumnIfMissing dans database.js)
 app/public/js/app.js      tout le front, module App (IIFE)
@@ -37,15 +40,19 @@ scripts/                  verifications de bout en bout (voir plus bas)
 docker compose build && docker compose up -d     # deploiement manuel (reseau externe npm-network requis)
 docker compose logs -f nepting
 
-# Verifications (a lancer selon ce qui a ete modifie)
+# Verifications (a lancer selon ce qui a ete modifie). Image locale sans
+# toucher a la production : docker build -t nepting-test ./app puis IMAGE=nepting-test
+scripts/unit-test.sh       # services/ : tests node:test dans l'image, base en memoire
 scripts/smoke-test.sh      # server.js, routes/, services/ : image reconstruite au prealable
 scripts/test-restore.sh    # sauvegarde : restaure la derniere dans un conteneur jetable
 npm install jsdom@24 --prefix /tmp/nepting-ui-check   # une fois (jsdom 30+ exige Node 22)
 NODE_PATH=/tmp/nepting-ui-check/node_modules node scripts/ui-check.js   # index.html, app.js, style.css
 ```
 
-Il n'y a ni tests unitaires ni linter. `node --check <fichier>` sert de
-verification syntaxique minimale. En local sans Docker, le serveur exige
+Pas de linter. Les tests unitaires (`app/test/*.test.js`, `node:test`) doivent
+charger `test/helpers.js` en premier : il force `DB_PATH=:memory:` avant que
+database.js n'ouvre la base. `node --check <fichier>` reste la verification
+syntaxique minimale. En local sans Docker, le serveur exige
 `SESSION_SECRET` et `API_KEY` (demarrage refuse sinon, fail-closed).
 
 ## Regles qui ne se lisent pas dans le code

@@ -121,13 +121,6 @@ CREATE TABLE IF NOT EXISTS merchants (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
-CREATE TABLE IF NOT EXISTS servers (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  url TEXT NOT NULL,
-  label TEXT,
-  created_at TEXT DEFAULT (datetime('now'))
-);
-
 -- Cle/valeur persistante (volume Docker) : hash du mot de passe dashboard,
 -- horodatage du dernier changement (revocation des sessions), etc.
 CREATE TABLE IF NOT EXISTS app_settings (
