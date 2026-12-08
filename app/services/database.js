@@ -51,6 +51,40 @@ try {
 // (vide en production au 04/12/2026).
 db.exec('DROP TABLE IF EXISTS servers');
 
+// --- Perimetre visible : commercants declares dans Configuration ---
+// Avant, le dashboard montrait toutes les transactions recues, quel que soit
+// le commercant : un TPE raccorde par erreur au webhook, ou un commercant de
+// test, apparaissait au milieu des chiffres du client. Desormais seules les
+// transactions et remises dont l'idMerchant figure dans la table merchants
+// sont lues par le dashboard. L'ingestion, elle, enregistre toujours tout :
+// refuser une notification la ferait perdre (voir CLAUDE.md, codes de
+// retour), et declarer le commercant apres coup rend visible son historique.
+//
+// L'identifiant est saisi tel que le portail Nepting l'affiche, parfois
+// suivi du numero de serveur ("72166099212525217--135") : seule la partie
+// avant "--" est comparee a l'idMerchant des notifications.
+//
+// Vues TEMP : propres a la connexion, elles ne sont pas ecrites dans le
+// fichier et n'apparaissent donc ni dans les sauvegardes ni dans un schema
+// restaure. Toute requete de lecture du dashboard passe par elles ; les
+// requetes d'ingestion restent sur les tables.
+const MERCHANT_KEY_SQL = `trim(CASE WHEN instr(merchant_id, '--') > 0
+    THEN substr(merchant_id, 1, instr(merchant_id, '--') - 1) ELSE merchant_id END)`;
+
+function merchantKey(merchantId) {
+  if (merchantId === null || merchantId === undefined) return null;
+  return String(merchantId).split('--')[0].trim();
+}
+
+db.exec(`
+  CREATE TEMP VIEW IF NOT EXISTS visible_transactions AS
+    SELECT * FROM transactions
+    WHERE id_merchant IN (SELECT ${MERCHANT_KEY_SQL} FROM merchants);
+  CREATE TEMP VIEW IF NOT EXISTS visible_sessions AS
+    SELECT * FROM sessions
+    WHERE CAST(id_merchant AS TEXT) IN (SELECT ${MERCHANT_KEY_SQL} FROM merchants);
+`);
+
 logger.info('Database initialized', { path: DB_PATH });
 
 // --- Cache de statements prepares ---
@@ -479,7 +513,7 @@ function buildTransactionFilters({ status, type, scheme, terminal, dateFrom, dat
 // listait bien ses transactions.
 const SESSION_LOOKUP = `
   LEFT JOIN sessions s ON s.id = (
-    SELECT s2.id FROM sessions s2
+    SELECT s2.id FROM visible_sessions s2
     WHERE s2.terminal_identification IN (t.serial_number, t.pos_alias)
       AND t.date_time >= COALESCE(s2.first_transaction_time, substr(s2.session_date_time, 1, 8) || '000000')
       AND t.date_time <= COALESCE(s2.last_transaction_time, substr(s2.session_date_time, 1, 8) || '235959')
@@ -494,11 +528,11 @@ function getTransactions({ page = 1, limit = 50, status, type, scheme, terminal,
   const sortColumn = ALLOWED_SORT_COLUMNS[sortBy] || 'date_time';
   const sortDirection = sortDir === 'asc' ? 'ASC' : 'DESC';
 
-  const countRow = q(`SELECT COUNT(*) as total FROM transactions t ${clause}`).get(params);
+  const countRow = q(`SELECT COUNT(*) as total FROM visible_transactions t ${clause}`).get(params);
   const rows = q(`
     SELECT t.*, ${TX_EXACT_IDS}, s.id as session_id, s.session_number as session_number,
            s.terminal_identification as session_terminal
-    FROM transactions t
+    FROM visible_transactions t
     ${SESSION_LOOKUP}
     ${clause}
     ORDER BY t.${sortColumn} ${sortDirection}, t.id DESC
@@ -515,13 +549,13 @@ function getTransactions({ page = 1, limit = 50, status, type, scheme, terminal,
 }
 
 function getTransaction(uuid) {
-  return db.prepare(`SELECT t.*, ${TX_EXACT_IDS} FROM transactions t WHERE uuid = ?`).get(uuid);
+  return db.prepare(`SELECT t.*, ${TX_EXACT_IDS} FROM visible_transactions t WHERE uuid = ?`).get(uuid);
 }
 
 function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
   const offset = (page - 1) * limit;
-  const countRow = db.prepare('SELECT COUNT(*) as total FROM sessions').get();
-  const rows = db.prepare(`SELECT s.*, ${SESSION_EXACT_IDS} FROM sessions s ORDER BY session_date_time DESC, id DESC LIMIT ? OFFSET ?`)
+  const countRow = db.prepare('SELECT COUNT(*) as total FROM visible_sessions').get();
+  const rows = db.prepare(`SELECT s.*, ${SESSION_EXACT_IDS} FROM visible_sessions s ORDER BY session_date_time DESC, id DESC LIMIT ? OFFSET ?`)
     .all(limit, offset);
 
   rows.forEach(session => { session.reconciliation = reconcileSession(session); });
@@ -541,7 +575,7 @@ function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
           COUNT(*) as nb_trs,
           SUM(${DEBIT_AMOUNT}) as total_debit,
           SUM(${REFUND_AMOUNT}) as total_refund
-        FROM transactions
+        FROM visible_transactions
         WHERE ${term.clause}
           ${time.clause}
         GROUP BY scheme
@@ -560,7 +594,7 @@ function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
 }
 
 function getSession(id) {
-  const session = db.prepare(`SELECT s.*, ${SESSION_EXACT_IDS} FROM sessions s WHERE id = ?`).get(id);
+  const session = db.prepare(`SELECT s.*, ${SESSION_EXACT_IDS} FROM visible_sessions s WHERE id = ?`).get(id);
   if (session) session.reconciliation = reconcileSession(session);
   return session;
 }
@@ -585,7 +619,7 @@ function reconcileSession(session) {
     SELECT COUNT(*) AS tx_count,
            COALESCE(SUM(${DEBIT_AMOUNT}), 0) AS debit,
            COALESCE(SUM(${REFUND_AMOUNT}), 0) AS refund
-    FROM transactions
+    FROM visible_transactions
     WHERE ${term.clause}
       ${time.clause}
   `).get({ ...term.params, ...time.params });
@@ -625,7 +659,7 @@ function buildSessionTimeRange(session) {
 }
 
 function getSessionTransactions(id) {
-  const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(id);
+  const session = db.prepare('SELECT * FROM visible_sessions WHERE id = ?').get(id);
   if (!session || !session.terminal_identification) return [];
 
   const term = buildSessionTerminalClause(session.terminal_identification);
@@ -635,7 +669,7 @@ function getSessionTransactions(id) {
     SELECT uuid, date_time, amount, tips_amount, transaction_type, transaction_status,
            transaction_detailed_status, scheme, mean_of_payment, input_mode,
            serial_number, model, pos_alias, merchant, authorisation_number
-    FROM transactions
+    FROM visible_transactions
     WHERE ${term.clause}
       ${time.clause}
     ORDER BY date_time ASC
@@ -693,17 +727,17 @@ const REFUND_AMOUNT = `CASE
     ELSE 0 END`;
 
 function getStats() {
-  const total = db.prepare('SELECT COUNT(*) as count FROM transactions').get();
-  const totalAmount = db.prepare(`SELECT COALESCE(SUM(${NET_AMOUNT}), 0) as sum FROM transactions`).get();
-  const accepted = db.prepare("SELECT COUNT(*) as count FROM transactions WHERE transaction_status = 'ACCEPTED'").get();
-  const refused = db.prepare("SELECT COUNT(*) as count FROM transactions WHERE transaction_status = 'REFUSED'").get();
-  const tips = db.prepare('SELECT COALESCE(SUM(tips_amount), 0) as sum FROM transactions WHERE tips_amount > 0').get();
-  const tipsCount = db.prepare('SELECT COUNT(*) as count FROM transactions WHERE tips_amount > 0').get();
-  const terminals = db.prepare('SELECT COUNT(DISTINCT serial_number) as count FROM transactions WHERE serial_number IS NOT NULL').get();
+  const total = db.prepare('SELECT COUNT(*) as count FROM visible_transactions').get();
+  const totalAmount = db.prepare(`SELECT COALESCE(SUM(${NET_AMOUNT}), 0) as sum FROM visible_transactions`).get();
+  const accepted = db.prepare("SELECT COUNT(*) as count FROM visible_transactions WHERE transaction_status = 'ACCEPTED'").get();
+  const refused = db.prepare("SELECT COUNT(*) as count FROM visible_transactions WHERE transaction_status = 'REFUSED'").get();
+  const tips = db.prepare('SELECT COALESCE(SUM(tips_amount), 0) as sum FROM visible_transactions WHERE tips_amount > 0').get();
+  const tipsCount = db.prepare('SELECT COUNT(*) as count FROM visible_transactions WHERE tips_amount > 0').get();
+  const terminals = db.prepare('SELECT COUNT(DISTINCT serial_number) as count FROM visible_transactions WHERE serial_number IS NOT NULL').get();
 
   const todayPrefix = localDayPrefix();
-  const todayTotal = db.prepare('SELECT COUNT(*) as count FROM transactions WHERE date_time LIKE ?').get(todayPrefix + '%');
-  const todayAmount = db.prepare(`SELECT COALESCE(SUM(${NET_AMOUNT}), 0) as sum FROM transactions WHERE date_time LIKE ?`).get(todayPrefix + '%');
+  const todayTotal = db.prepare('SELECT COUNT(*) as count FROM visible_transactions WHERE date_time LIKE ?').get(todayPrefix + '%');
+  const todayAmount = db.prepare(`SELECT COALESCE(SUM(${NET_AMOUNT}), 0) as sum FROM visible_transactions WHERE date_time LIKE ?`).get(todayPrefix + '%');
 
   return {
     total: total.count,
@@ -714,7 +748,10 @@ function getStats() {
     tipsCount: tipsCount.count,
     terminals: terminals.count,
     todayTotal: todayTotal.count,
-    todayAmount: todayAmount.sum
+    todayAmount: todayAmount.sum,
+    // Sans commercant declare, le perimetre visible est vide : le dashboard
+    // doit le dire plutot que d'afficher des zeros muets.
+    merchantCount: q('SELECT COUNT(*) AS n FROM merchants').get().n
   };
 }
 
@@ -726,7 +763,7 @@ function getStatsDaily({ days = 30 } = {}) {
       SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN 1 ELSE 0 END) as accepted,
       SUM(CASE WHEN transaction_status = 'REFUSED' THEN 1 ELSE 0 END) as refused,
       SUM(${NET_AMOUNT}) as amount
-    FROM transactions
+    FROM visible_transactions
     WHERE date_time IS NOT NULL
     GROUP BY substr(date_time, 1, 8)
     ORDER BY day DESC
@@ -749,7 +786,7 @@ function getSparkline({ days = 12 } = {}) {
     SELECT substr(date_time, 1, 8) as day,
            COUNT(*) as count,
            SUM(${NET_AMOUNT}) as amount
-    FROM transactions
+    FROM visible_transactions
     WHERE date_time >= ? AND date_time <= ?
     GROUP BY substr(date_time, 1, 8)
   `).all(dayList[0] + '000000', dayList[dayList.length - 1] + '235959');
@@ -767,7 +804,7 @@ function getStatsSchemes() {
       COALESCE(scheme, 'INCONNU') as scheme,
       COUNT(*) as count,
       SUM(${NET_AMOUNT}) as amount
-    FROM transactions
+    FROM visible_transactions
     GROUP BY scheme
     ORDER BY count DESC
   `).all();
@@ -782,18 +819,18 @@ function getStatsTerminals() {
       COUNT(*) as count,
       SUM(${NET_AMOUNT}) as amount,
       MAX(date_time) as last_transaction
-    FROM transactions
+    FROM visible_transactions
     GROUP BY serial_number
     ORDER BY count DESC
   `).all();
 }
 
 function getFilterOptions() {
-  const types = db.prepare('SELECT DISTINCT transaction_type FROM transactions WHERE transaction_type IS NOT NULL ORDER BY transaction_type').all();
-  const schemes = db.prepare('SELECT DISTINCT scheme FROM transactions WHERE scheme IS NOT NULL ORDER BY scheme').all();
+  const types = db.prepare('SELECT DISTINCT transaction_type FROM visible_transactions WHERE transaction_type IS NOT NULL ORDER BY transaction_type').all();
+  const schemes = db.prepare('SELECT DISTINCT scheme FROM visible_transactions WHERE scheme IS NOT NULL ORDER BY scheme').all();
   const terminals = db.prepare(`
     SELECT serial_number, MAX(model) as model, MAX(pos_alias) as pos_alias
-    FROM transactions
+    FROM visible_transactions
     WHERE serial_number IS NOT NULL
     GROUP BY serial_number
     ORDER BY serial_number
@@ -926,7 +963,9 @@ const merchantTerminalsStmt = db.prepare(`
 function getMerchantInfo(merchantId) {
   // Une seule requete : la jointure sur MAX(date_time) rapporte directement la
   // derniere transaction de chaque terminal (avant : une requete par terminal).
-  const rows = merchantTerminalsStmt.all({ merchantId });
+  // Meme cle que le perimetre visible : "72166099212525217--135" saisi en
+  // Configuration doit retrouver les TPE de l'idMerchant 72166099212525217.
+  const rows = merchantTerminalsStmt.all({ merchantId: merchantKey(merchantId) });
 
   const tpes = rows.map(t => {
     // applicationName est un champ IPN documente, desormais stocke en colonne.
@@ -1085,6 +1124,7 @@ module.exports = {
   ping,
   localDayPrefix,
   neptingToMillis,
+  merchantKey,
   bootstrapPassword,
   verifyPassword,
   setPassword,

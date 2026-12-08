@@ -117,6 +117,13 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   // donnerait un dashboard inaccessible apres restauration.
   const hasHash = db.prepare("SELECT COUNT(*) c FROM app_settings WHERE key = 'auth_password_hash'").get().c;
   check('hash du mot de passe present', hasHash === 1);
+  // Le dashboard ne montre que les commercants declares (vues visible_* de
+  // database.js) : le total attendu de l'API se calcule avec la meme regle,
+  // sinon une transaction d'un commercant non declare faisait echouer la
+  // comparaison alors que la sauvegarde est complete.
+  const visibleTx = db.prepare(`SELECT COUNT(*) c FROM transactions WHERE id_merchant IN (
+    SELECT trim(CASE WHEN instr(merchant_id, '--') > 0
+      THEN substr(merchant_id, 1, instr(merchant_id, '--') - 1) ELSE merchant_id END) FROM merchants)`).get().c;
   db.close();
 
   // --- 3. L'application demarre-t-elle sur la base restauree ? ---
@@ -152,7 +159,9 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
       check('login sur la base restauree', true);
       const tx = await get('/api/transactions?limit=5', cookie);
       const parsed = JSON.parse(tx.body);
-      const expectedTx = EXPECTED.transactions;
+      // Les lignes de la table ont deja ete comparees a la production plus
+      // haut ; ici on verifie que l'API sert bien le perimetre visible.
+      const expectedTx = visibleTx;
       check(`GET /api/transactions -> ${parsed.total} transaction(s)`,
         tx.status === 200 && (expectedTx === undefined || parsed.total === expectedTx));
 

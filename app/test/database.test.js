@@ -1,10 +1,12 @@
 // Regles de database.js qui ne se lisent pas dans le code : heure locale des
 // terminaux, upsert par fusion, identifiants exacts, sens des montants,
 // recherche litterale, rapprochement des remises, journal des notifications.
-const { tx } = require('./helpers');
+const { tx, MERCHANT, declareMerchant } = require('./helpers');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const db = require('../services/database');
+
+declareMerchant(db);
 
 test('neptingToMillis lit l\'heure locale du terminal, pas l\'UTC', () => {
   // 2 h du matin a Paris en ete = minuit UTC.
@@ -35,7 +37,7 @@ test('une notification partielle n\'efface pas une valeur connue', () => {
 });
 
 test('une valeur vide ou absente reste NULL, jamais 0', () => {
-  db.ingestIPN({ transactionList: [{ uuid: 'u-null', amount: '', tipsAmount: null }] });
+  db.ingestIPN({ transactionList: [{ uuid: 'u-null', idMerchant: MERCHANT, amount: '', tipsAmount: null }] });
   const row = db.getTransaction('u-null');
   assert.equal(row.amount, null);
   assert.equal(row.tips_amount, null);
@@ -73,7 +75,7 @@ test('le montant net deduit remboursements et annulations, ignore les autorisati
 
 test('rapprochement : remise conforme, en ecart, ou sans aucune IPN', () => {
   const base = { sessionDateTime: '20261001230000', firstTransactionAppliLocalTime: '20261001080000',
-    lastTransactionAppliLocalTime: '20261001200000', status: 'UPLOADED' };
+    lastTransactionAppliLocalTime: '20261001200000', status: 'UPLOADED', idMerchant: MERCHANT };
   db.ingestIPN({ transactionList: [
     tx('r-1', { serialNumber: 'T-OK', dateTime: '20261001090000', amount: 1500 }),
     tx('r-2', { serialNumber: 'T-OK', dateTime: '20261001100000', amount: 500 }),
@@ -98,8 +100,41 @@ test('rapprochement : remise conforme, en ecart, ou sans aucune IPN', () => {
 });
 
 test('rapprochement inconnu quand l\'ISN ne donne aucun total', () => {
-  const r = db.ingestISN({ sessionNumber: 9, terminalIdentification: 'T-X', sessionDateTime: '20261002120000' });
+  const r = db.ingestISN({ sessionNumber: 9, terminalIdentification: 'T-X', sessionDateTime: '20261002120000',
+    idMerchant: MERCHANT });
   assert.equal(db.getSession(r.sessionId).reconciliation.status, 'inconnu');
+});
+
+test('seuls les commercants declares sont visibles, l\'ingestion garde tout', () => {
+  const autre = '72183167308417347';
+  db.ingestIPN({ transactionList: [
+    tx('v-autre', { idMerchant: autre, serialNumber: 'SN-AUTRE', scheme: 'AUTRE' }),
+    tx('v-moi', { serialNumber: 'SN-MOI' })
+  ] });
+  const isn = db.ingestISN({ sessionNumber: 77, terminalIdentification: 'SN-AUTRE',
+    sessionDateTime: '20260902230000', idMerchant: autre, totalAmountDebit: 1000 });
+
+  // Enregistre (rien n'est perdu) mais invisible partout cote dashboard.
+  assert.equal(db.getTransaction('v-autre'), undefined);
+  assert.equal(db.getTransactions({ search: 'v-autre' }).total, 0);
+  assert.equal(db.getSession(isn.sessionId), undefined);
+  assert.deepEqual(db.getSessionTransactions(isn.sessionId), []);
+  assert.ok(!db.getSessions({ limit: 500 }).sessions.some(s => s.id === isn.sessionId));
+  assert.ok(!db.getStatsSchemes().some(s => s.scheme === 'AUTRE'));
+  assert.ok(!db.getStatsTerminals().some(t => t.serial_number === 'SN-AUTRE'));
+  assert.ok(!db.getFilterOptions().terminals.some(t => t.serial_number === 'SN-AUTRE'));
+  assert.ok(db.getTransaction('v-moi'), 'le commercant declare reste visible');
+  assert.equal(db.getMerchantInfo(MERCHANT + '--135').tpe_count > 0, true);
+
+  // Declarer le commercant apres coup rend visible son historique.
+  const avant = db.getStats().total;
+  const ajout = db.addMerchant(autre, 'Hailey DEV');
+  assert.ok(db.getTransaction('v-autre'));
+  assert.ok(db.getSession(isn.sessionId));
+  assert.equal(db.getStats().total, avant + 1);
+  db.deleteMerchant(ajout.lastInsertRowid);
+  assert.equal(db.getTransaction('v-autre'), undefined);
+  assert.equal(db.getStats().merchantCount, 1);
 });
 
 test('journal : rejets, erreurs et IPN vides ressortent comme a regarder', () => {
