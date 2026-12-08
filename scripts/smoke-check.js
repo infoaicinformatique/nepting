@@ -9,7 +9,8 @@
 // arrondi, l'absence de boucle de sauvegarde quand
 // BACKUP_HOUR n'est pas defini, le repli du WAL a l'arret, un /health qui
 // lit reellement la base, le journal des notifications (filtre, detail,
-// rejeu), le rapprochement des remises et le retrait de /api/servers.
+// rejeu), le rapprochement des remises, le retrait de /api/servers et le
+// perimetre visible (seuls les commercants declares en Configuration).
 const http = require('http');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -45,8 +46,12 @@ function req(method, path, { headers = {}, body, cookie } = {}) {
   });
 }
 
+// Le dashboard ne montre que les commercants declares : toutes les
+// transactions de test portent celui-ci, declare apres le login.
+const MERCHANT = '72166099212525217';
+
 const tx = (uuid, extra = {}) => ({
-  uuid, transactionId: 1, amount: 1234, dateTime: '20260902120000',
+  uuid, idMerchant: MERCHANT, transactionId: 1, amount: 1234, dateTime: '20260902120000',
   transactionStatus: 'ACCEPTED', transactionType: 'DEBIT', serialNumber: 'SN1',
   merchant: 'Brasserie', scheme: 'CB', ...extra
 });
@@ -99,7 +104,7 @@ const tx = (uuid, extra = {}) => ({
     { headers: { 'x-api-key': KEY }, body: { transactionList: [tx('uuid-xkey', { merchant: '100%' })] } });
   check('POST ingestion avec x-api-key -> 200', xkey.status === 200, 'recu ' + xkey.status);
 
-  const token = await req('POST', '/api/transactions', { body: { apitoken: KEY, uuid: 'uuid-apitoken', amount: 500 } });
+  const token = await req('POST', '/api/transactions', { body: { apitoken: KEY, uuid: 'uuid-apitoken', idMerchant: MERCHANT, amount: 500 } });
   check('POST ingestion avec apitoken dans le corps -> 200', token.status === 200, 'recu ' + token.status);
 
   const bad = await req('POST', '/api/transactions',
@@ -125,6 +130,29 @@ const tx = (uuid, extra = {}) => ({
     { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: loginBody });
   const cookie = (login.headers['set-cookie'] || []).map(s => s.split(';')[0]).join('; ');
   check('login dashboard', !!cookie && login.status === 302, 'statut ' + login.status);
+
+  // --- 3 bis. Perimetre visible : commercants declares seulement ---
+  const autre = await req('POST', '/api/transactions', { headers: { 'x-api-key': KEY },
+    body: { transactionList: [tx('uuid-autre', { idMerchant: '72183167308417347', serialNumber: 'SN-AUTRE' })] } });
+  check('IPN d\'un commercant non declare acquittee 200 (rien n\'est perdu)', autre.status === 200,
+    'recu ' + autre.status);
+  const avantDecl = JSON.parse((await req('GET', '/api/stats', { cookie })).body);
+  check('sans commercant declare : dashboard vide et signale',
+    avantDecl.total === 0 && avantDecl.merchantCount === 0,
+    `total=${avantDecl.total} merchantCount=${avantDecl.merchantCount}`);
+  // Saisi comme le portail Nepting l'affiche, numero de serveur compris.
+  await req('POST', '/api/merchants', { cookie, body: { merchantId: MERCHANT + '--135', label: 'Test' } });
+  await req('POST', '/api/merchants', { cookie, body: { merchantId: '72164558369718463', label: 'ISN' } });
+  const visibles = JSON.parse((await req('GET', '/api/transactions?limit=50', { cookie })).body);
+  check('commercant declare (suffixe serveur ignore) : ses transactions apparaissent',
+    visibles.total === 3, visibles.total + ' transaction(s), attendu 3');
+  check('commercant non declare : absent de la liste',
+    !visibles.transactions.some(t => t.uuid === 'uuid-autre'));
+  check('commercant non declare : detail introuvable',
+    (await req('GET', '/api/transactions/uuid-autre', { cookie })).status === 404);
+  const filtres = JSON.parse((await req('GET', '/api/filters', { cookie })).body);
+  check('commercant non declare : absent des filtres',
+    !filtres.terminals.some(t => t.serial_number === 'SN-AUTRE'));
 
   // --- 4. Plafond de pagination ---
   const gros = JSON.parse((await req('GET', '/api/transactions?limit=5000000', { cookie })).body);
@@ -156,7 +184,8 @@ const tx = (uuid, extra = {}) => ({
   const m2 = await req('POST', '/api/merchants', { cookie, body: { merchantId: 'M123', label: 'Deux' } });
   check('premier commercant accepte', m1.status === 200, 'recu ' + m1.status);
   check('doublon refuse en 409', m2.status === 409, 'recu ' + m2.status + ' ' + m2.body);
-  const merchants = JSON.parse((await req('GET', '/api/merchants', { cookie })).body);
+  const merchants = JSON.parse((await req('GET', '/api/merchants', { cookie })).body)
+    .filter(m => m.merchant_id === 'M123');
   check('une seule ligne en base', merchants.length === 1, merchants.length + ' ligne(s)');
 
   // --- 6 bis. Sens des montants ---
@@ -173,7 +202,8 @@ const tx = (uuid, extra = {}) => ({
     { headers: { 'x-api-key': KEY }, body: { transactionList: mouvements } });
   check('ingestion des remboursements et annulations', ingest.status === 200, 'recu ' + ingest.status);
   await req('POST', '/api/sessions', { headers: { 'x-api-key': KEY },
-    body: { sessionNumber: 1, terminalIdentification: 'SN1', sessionDateTime: '20260902235900' } });
+    body: { sessionNumber: 1, terminalIdentification: 'SN1', sessionDateTime: '20260902235900',
+      idMerchant: MERCHANT } });
 
   const stats = JSON.parse((await req('GET', '/api/stats', { cookie })).body);
   check('montant net : remboursements et annulations deduits, autorisation ignoree',
@@ -192,7 +222,7 @@ const tx = (uuid, extra = {}) => ({
   // Corps ecrit a la main : JSON.stringify arrondirait l'identifiant avant
   // meme l'envoi. La chaine piege verifie qu'un nombre dans un texte (avec
   // guillemet echappe) n'est pas touche.
-  const bigTx = '{"apitoken":"' + KEY + '","transactionList":[{"uuid":"uuid-big",' +
+  const bigTx = '{"apitoken":"' + KEY + '","transactionList":[{"uuid":"uuid-big","idMerchant":"' + MERCHANT + '",' +
     '"transactionId":72178301107438593,"amount":826,"tipsAmount":0,"dateTime":"20260902130000",' +
     '"transactionStatus":"ACCEPTED","transactionType":"DEBIT","serialNumber":"SN-BIG",' +
     '"privateData":"ref \\"x\\" 99999999999999999999"}]}';

@@ -1,6 +1,6 @@
 # Backoffice Nepting - etat du projet
 
-Mis a jour le 04/12/2026. Ce fichier remplace le plan d'ameliorations du
+Mis a jour le 08/12/2026. Ce fichier remplace le plan d'ameliorations du
 09/07/2026, dont les 9 items sont livres (recapitulatif en fin de document).
 
 ## Architecture
@@ -84,6 +84,18 @@ car ils s'authentifient par cle API et non par session.
 
 ## Points a connaitre avant de modifier
 
+- **Le dashboard ne montre que les commercants declares** (page Configuration,
+  table `merchants`). Toutes les lectures passent par les vues TEMP
+  `visible_transactions` / `visible_sessions` de database.js ; l'ingestion
+  ecrit toujours dans les tables et enregistre tous les commercants (refuser
+  une notification la perdrait). Declarer un commercant rend visible tout son
+  historique, le retirer le masque sans rien supprimer. L'identifiant peut etre
+  saisi suivi du numero de serveur (`72166099212525217--135`) : seule la partie
+  avant `--` est comparee. Sans aucun commercant declare, le dashboard est vide
+  et un bandeau le dit. Une nouvelle requete de lecture doit utiliser ces vues,
+  jamais `transactions` / `sessions` directement. Hors perimetre, volontairement :
+  le journal des notifications et la surveillance (/health, alertes), qui
+  restent globaux.
 - **`date_time` est en heure locale du terminal.** Le conteneur doit partager le
   meme fuseau (`TZ`), sinon les stats "aujourd'hui" et le seuil d'inactivite des
   TPE se decalent. `neptingToMillis()` interprete dans le fuseau du serveur.

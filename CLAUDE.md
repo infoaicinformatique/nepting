@@ -82,6 +82,9 @@ syntaxique minimale. En local sans Docker, le serveur exige
   client. Le sens vient de `transactionType` : toute somme passe par
   `NET_AMOUNT` (ou `DEBIT_AMOUNT` / `REFUND_AMOUNT`) de database.js, jamais par
   un `SUM(amount)` brut.
+- **Perimetre visible** : les lectures du dashboard passent par les vues
+  `visible_transactions` / `visible_sessions` (commercants declares en
+  Configuration), jamais par les tables. L'ingestion, elle, garde tout.
 - **SQL** : parametres toujours lies ; le cache `q()` est indexe par texte SQL.
   Colonnes de tri via la liste blanche `ALLOWED_SORT_COLUMNS`. Recherche LIKE
   via `escapeLike()`.

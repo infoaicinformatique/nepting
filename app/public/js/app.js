@@ -616,6 +616,13 @@ const App = (() => {
     // Bandeaux d'anomalie : une icone et un titre portent l'etat, le detail
     // chiffre vient en dessous. La couleur seule ne suffit jamais.
     let anomalyHtml = '';
+    // Le dashboard ne lit que les commercants declares en Configuration : sans
+    // aucun, tout est vide et il faut dire pourquoi.
+    if (stats.merchantCount === 0) {
+      anomalyHtml += alertBar('warning', 'Aucun commerçant configuré',
+        'Seules les transactions des identifiants commerçant déclarés dans Configuration sont affichées. ' +
+        'Ajoutez-en un pour voir ses transactions et ses remises.');
+    }
     if (stats.anomalies) {
       if (stats.anomalies.highRefusalRate) {
         anomalyHtml += alertBar('critical', 'Taux de refus eleve',
