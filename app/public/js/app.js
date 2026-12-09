@@ -1411,6 +1411,11 @@ const App = (() => {
       if (!Array.isArray(row) && row.fill) {
         ops.push('0.95 g', `${M} ${(y - 4).toFixed(2)} ${(W - 2 * M).toFixed(2)} ${ROW} re f`, '0 g');
       }
+      // Trait epais au-dessus d'un groupe (commercant, TPE, profil) et du
+      // total : les sections se distinguent aussi sur papier.
+      if (!Array.isArray(row) && row.rule) {
+        ops.push('0.2 G 1.6 w', `${M} ${(y + ROW - 4).toFixed(2)} m ${W - M} ${(y + ROW - 4).toFixed(2)} l S`, '0 G');
+      }
       if (!Array.isArray(row) && row.span) {
         txt(bold ? 'F2' : 'F1', SIZE, M, y, fitText(row.span, W - 2 * M, SIZE, bold));
       } else {
@@ -1516,13 +1521,14 @@ const App = (() => {
       rows = [];
       bdLast.groups.forEach(g => {
         const ident = bdLast.by === 'workspace' || !g.key || g.key === g.label ? '' : '  ·  ' + g.key;
-        rows.push({ span: g.label + ident + (g.detail && g.detail !== g.key ? '  ·  ' + g.detail : ''), bold: true });
+        rows.push({ span: g.label + ident + (g.detail && g.detail !== g.key ? '  ·  ' + g.detail : ''), bold: true,
+          rule: rows.length > 0 });
         g.lines.forEach(r => rows.push(['   ' + label(r), ...nums(r)]));
         rows.push({ cells: ['Sous-total', ...nums(g.subtotal)], bold: true, fill: true });
       });
     }
     const totalRow = bdLast.flat ? [bdLast.totalLabel, '', ...nums(bdLast.totals)] : [bdLast.totalLabel, ...nums(bdLast.totals)];
-    if (rows.length) rows.push({ cells: totalRow, bold: true, fill: true });
+    if (rows.length) rows.push({ cells: totalRow, bold: true, fill: true, rule: !bdLast.flat });
     const t = bdLast.totals;
     const pdf = buildPdf({
       title: 'Ventilation',
