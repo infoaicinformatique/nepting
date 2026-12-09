@@ -32,7 +32,7 @@ class ReportBuilder {
 	/**
 	 * Periode du favori a l'instant $now : de 06:30 la veille a 06:29 le
 	 * jour meme (bornes a la minute, incluses, comme le bouton favori). A
-	 * 04:30 elle couvre le service de la veille jusqu'a la fermeture.
+	 * 06:30, heure d'envoi du rapport, ce service de la veille est complet.
 	 *
 	 * @return array{from: string, to: string, start: \DateTimeImmutable, end: \DateTimeImmutable}
 	 */
