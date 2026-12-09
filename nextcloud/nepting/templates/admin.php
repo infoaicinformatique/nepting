@@ -47,7 +47,7 @@
 
 	<h3>Rapport quotidien par e-mail</h3>
 	<p class="settings-hint">
-		Chaque matin à 4 h 30 (heure de Paris), chaque collaborateur choisi ci-dessous reçoit la
+		Chaque matin à 6 h 30 (heure de Paris), chaque collaborateur choisi ci-dessous reçoit la
 		ventilation « favori » : par commerçant, service de 6 h 30 la veille à 6 h 30,
 		CB / Visa / Mastercard et Amex fusionnés, limitée aux commerçants auxquels il a accès.
 		L'envoi passe par la messagerie de Nextcloud (Paramètres de base, serveur e-mail) et

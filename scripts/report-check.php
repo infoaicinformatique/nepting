@@ -23,12 +23,12 @@ if (isset($argv[1])) {
 	exit(0);
 }
 
-// Periode : a 04:30 a Paris (hiver comme ete), service de la veille.
-$p = RB::period(new DateTimeImmutable('2026-12-09 04:30', new DateTimeZone('Europe/Paris')));
+// Periode : a 06:30 a Paris (heure d'envoi, hiver comme ete), service de la veille.
+$p = RB::period(new DateTimeImmutable('2026-12-09 06:30', new DateTimeZone('Europe/Paris')));
 check('periode hiver : 08/12 06:30 -> 09/12 06:29', $p['from'] === '202612080630' && $p['to'] === '202612090629', $p['from'] . ' ' . $p['to']);
-$p2 = RB::period(new DateTimeImmutable('2026-07-01 02:31', new DateTimeZone('UTC')));
+$p2 = RB::period(new DateTimeImmutable('2026-07-01 04:31', new DateTimeZone('UTC')));
 check('periode ete, horloge UTC : jour de Paris', $p2['from'] === '202606300630' && $p2['to'] === '202607010629', $p2['from'] . ' ' . $p2['to']);
-$p3 = RB::period(new DateTimeImmutable('2026-03-01 04:30', new DateTimeZone('Europe/Paris')));
+$p3 = RB::period(new DateTimeImmutable('2026-03-01 06:30', new DateTimeZone('Europe/Paris')));
 check('changement de mois', $p3['from'] === '202602280630');
 
 check('libelle contrat', RB::contractLabel('CB/SANS_CONTACT') === 'CB sans contact' && RB::contractLabel('AMERICAN_EXPRESS/CONTACT') === 'AMERICAN EXPRESS contact'
