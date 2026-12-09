@@ -3,7 +3,8 @@
 ?>
 <div id="nepting-admin" class="section"
 	data-merchants-url="<?php p($_['merchantsUrl']); ?>"
-	data-save-url="<?php p($_['saveUrl']); ?>">
+	data-save-url="<?php p($_['saveUrl']); ?>"
+	data-users-url="<?php p($_['usersUrl']); ?>">
 	<h2>Nepting TPE</h2>
 	<p class="settings-hint">
 		Le tableau de bord lit les données du backoffice Nepting. Chaque utilisateur ne voit que les
@@ -26,7 +27,8 @@
 	<h3>Commerçants et accès</h3>
 	<p class="settings-hint">
 		Les commerçants sont ceux déclarés dans la page Configuration du backoffice.
-		Groupes et utilisateurs : identifiants Nextcloud séparés par des virgules.
+		Groupes : identifiants Nextcloud séparés par des virgules. Utilisateurs : tapez au moins
+		deux lettres du nom, du login ou de l'e-mail, puis choisissez la personne.
 	</p>
 	<datalist id="nepting-groups">
 		<?php foreach ($_['groups'] as $g): ?>

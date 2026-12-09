@@ -23,6 +23,84 @@
 
 		// Toujours par textContent / setAttribute : libelles et identifiants
 		// viennent du backoffice et des saisies.
+		// Selecteur d'utilisateurs : recherche par nom (avec LDAP l'identifiant
+		// Nextcloud est un UUID illisible), une pastille par personne choisie,
+		// l'identifiant reste dans data-uid.
+		let userNames = {};
+		function userPicker(uids, label) {
+			const box = el('div', { class: 'nepting-users' });
+			const chips = el('div', { class: 'nepting-chips' });
+			const wrap = el('div', { class: 'nepting-search' });
+			const input = el('input', { type: 'text', autocomplete: 'off',
+				placeholder: 'Rechercher un utilisateur…', 'aria-label': 'Ajouter un utilisateur pour ' + label });
+			const list = el('ul', { class: 'nepting-suggest', role: 'listbox', hidden: '' });
+			function addChip(uid, name) {
+				if (chips.querySelector('[data-uid="' + CSS.escape(uid) + '"]')) return;
+				const chip = el('span', { class: 'nepting-chip', 'data-uid': uid, title: uid }, name || uid);
+				const x = el('button', { type: 'button', class: 'nepting-chip-x', 'aria-label': 'Retirer ' + (name || uid) }, '×');
+				x.addEventListener('click', () => chip.remove());
+				chip.appendChild(x);
+				chips.appendChild(chip);
+			}
+			uids.forEach(uid => addChip(uid, userNames[uid]));
+			let timer = null;
+			let seq = 0;
+			input.addEventListener('input', () => {
+				clearTimeout(timer);
+				const q = input.value.trim();
+				if (q.length < 2) { list.hidden = true; return; }
+				timer = setTimeout(async () => {
+					const mine = ++seq;
+					let found = [];
+					try {
+						found = (await call(root.dataset.usersUrl + '?search=' + encodeURIComponent(q))).users || [];
+					} catch (e) { found = []; }
+					if (mine !== seq) return;
+					list.textContent = '';
+					if (!found.length) {
+						list.appendChild(el('li', { class: 'nepting-suggest-empty' }, 'Aucun utilisateur trouvé'));
+					}
+					found.forEach(u => {
+						const li = el('li', { role: 'option', tabindex: '-1' }, u.name || u.id);
+						if (u.name && u.name !== u.id) li.appendChild(el('span', { class: 'nepting-id' }, ' ' + u.id));
+						const pick = () => {
+							userNames[u.id] = u.name || u.id;
+							addChip(u.id, u.name);
+							input.value = '';
+							list.hidden = true;
+							input.focus();
+						};
+						li.addEventListener('mousedown', (e) => { e.preventDefault(); pick(); });
+						li.addEventListener('keydown', (e) => { if (e.key === 'Enter') pick(); });
+						list.appendChild(li);
+					});
+					list.hidden = false;
+				}, 250);
+			});
+			input.addEventListener('keydown', (e) => {
+				if (e.key === 'ArrowDown' && !list.hidden) {
+					const first = list.querySelector('li[role="option"]');
+					if (first) { e.preventDefault(); first.focus(); }
+				}
+				if (e.key === 'Escape') list.hidden = true;
+			});
+			list.addEventListener('keydown', (e) => {
+				const li = e.target.closest('li');
+				if (!li) return;
+				if (e.key === 'ArrowDown' && li.nextElementSibling) { e.preventDefault(); li.nextElementSibling.focus(); }
+				if (e.key === 'ArrowUp') { e.preventDefault(); (li.previousElementSibling || input).focus(); }
+				if (e.key === 'Escape') { list.hidden = true; input.focus(); }
+			});
+			input.addEventListener('blur', () => setTimeout(() => {
+				if (!list.contains(document.activeElement)) list.hidden = true;
+			}, 150));
+			wrap.appendChild(input);
+			wrap.appendChild(list);
+			box.appendChild(chips);
+			box.appendChild(wrap);
+			return box;
+		}
+
 		function render(merchants, rules) {
 			body.textContent = '';
 			if (!merchants.length) {
@@ -40,9 +118,7 @@
 				const g = el('input', { type: 'text', list: 'nepting-groups', class: 'nepting-groups',
 					placeholder: 'ex. Comptabilite', 'aria-label': 'Groupes pour ' + (m.label || m.merchant_id) });
 				g.value = (rule.groups || []).join(', ');
-				const u = el('input', { type: 'text', class: 'nepting-users',
-					placeholder: 'ex. jdupont', 'aria-label': 'Utilisateurs pour ' + (m.label || m.merchant_id) });
-				u.value = (rule.users || []).join(', ');
+				const u = userPicker(rule.users || [], m.label || m.merchant_id);
 				tr.appendChild(el('td')).appendChild(g);
 				tr.appendChild(el('td')).appendChild(u);
 				body.appendChild(tr);
@@ -62,6 +138,7 @@
 		async function load() {
 			try {
 				const data = await call(root.dataset.merchantsUrl);
+				userNames = data.userNames || {};
 				render(data.merchants, data.rules);
 			} catch (e) {
 				body.textContent = '';
@@ -76,7 +153,7 @@
 				merchant: tr.dataset.merchant,
 				label: tr.dataset.label,
 				groups: split(tr.querySelector('.nepting-groups').value),
-				users: split(tr.querySelector('.nepting-users').value)
+				users: [...tr.querySelectorAll('.nepting-chip')].map(c => c.dataset.uid)
 			}));
 			say('Enregistrement…');
 			try {
@@ -86,6 +163,7 @@
 					rules
 				}) });
 				document.getElementById('nepting-key').value = '';
+				userNames = Object.assign(userNames, data.userNames || {});
 				render(data.merchants, data.rules);
 				const unknown = [...data.unknown.groups.map(g => 'groupe ' + g), ...data.unknown.users.map(u => 'utilisateur ' + u)];
 				if (unknown.length) say('Enregistré, mais introuvable(s) dans Nextcloud : ' + unknown.join(', '), 'error');

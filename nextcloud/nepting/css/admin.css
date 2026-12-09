@@ -9,3 +9,14 @@
 #nepting-admin .nepting-msg { margin-left: 12px; }
 #nepting-admin .nepting-msg--error { color: var(--color-error); }
 #nepting-admin .nepting-msg--ok { color: var(--color-success); }
+#nepting-admin .nepting-users { display: flex; flex-direction: column; gap: 4px; min-width: 260px; }
+#nepting-admin .nepting-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+#nepting-admin .nepting-chip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 10px; border-radius: var(--border-radius-pill, 16px); background: var(--color-primary-element-light, var(--color-background-dark)); color: var(--color-primary-element-light-text, var(--color-main-text)); font-size: 0.92em; }
+#nepting-admin .nepting-chip-x { min-height: 0; min-width: 0; height: 22px; width: 22px; padding: 0; margin: 0; border: 0; border-radius: 50%; background: transparent; line-height: 1; cursor: pointer; }
+#nepting-admin .nepting-chip-x:hover, #nepting-admin .nepting-chip-x:focus-visible { background: var(--color-background-hover); }
+#nepting-admin .nepting-search { position: relative; }
+#nepting-admin .nepting-suggest { position: absolute; z-index: 20; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px 0; list-style: none; max-height: 240px; overflow: auto; background: var(--color-main-background); border: 1px solid var(--color-border-dark, var(--color-border)); border-radius: var(--border-radius-large, 8px); box-shadow: 0 2px 8px rgba(0, 0, 0, .15); }
+#nepting-admin .nepting-suggest[hidden] { display: none; }
+#nepting-admin .nepting-suggest li { padding: 6px 10px; cursor: pointer; }
+#nepting-admin .nepting-suggest li:hover, #nepting-admin .nepting-suggest li:focus { background: var(--color-background-hover); outline: none; }
+#nepting-admin .nepting-suggest .nepting-suggest-empty { color: var(--color-text-maxcontrast); cursor: default; }

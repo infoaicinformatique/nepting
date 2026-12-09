@@ -42,6 +42,24 @@ class AdminController extends Controller {
 	}
 
 	/**
+	 * Recherche d'utilisateurs par nom affiche, login ou e-mail. Avec LDAP,
+	 * l'identifiant Nextcloud est souvent un UUID interne (B853B562-...) :
+	 * avant, l'administrateur devait le saisir a la main ; desormais il
+	 * cherche la personne par son nom et l'identifiant est enregistre.
+	 */
+	public function users(string $search = ''): JSONResponse {
+		$search = trim($search);
+		if (mb_strlen($search) < 2) {
+			return new JSONResponse(['users' => []]);
+		}
+		$out = [];
+		foreach ($this->userManager->searchDisplayName($search, 20) as $user) {
+			$out[] = ['id' => $user->getUID(), 'name' => $user->getDisplayName()];
+		}
+		return new JSONResponse(['users' => $out]);
+	}
+
+	/**
 	 * @param array<int, array<string, mixed>> $rules
 	 */
 	public function save(string $backofficeUrl = '', string $apiKey = '', array $rules = []): JSONResponse {
@@ -95,6 +113,7 @@ class AdminController extends Controller {
 		$this->settings->setRules($clean);
 		$data = $check->getData();
 		$data['rules'] = $clean;
+		$data['userNames'] = $this->userNames($clean);
 		$data['unknown'] = [
 			'groups' => array_values(array_unique($unknown['groups'])),
 			'users' => array_values(array_unique($unknown['users'])),
@@ -109,9 +128,11 @@ class AdminController extends Controller {
 			$detail = json_decode($result['body'], true)['error'] ?? ('HTTP ' . $result['status']);
 			return new JSONResponse(['error' => 'Backoffice : ' . $detail], Http::STATUS_BAD_GATEWAY);
 		}
+		$rules = $this->settings->getRules();
 		return new JSONResponse([
 			'merchants' => json_decode($result['body'], true) ?: [],
-			'rules' => $this->settings->getRules(),
+			'rules' => $rules,
+			'userNames' => $this->userNames($rules),
 		]);
 	}
 
@@ -133,5 +154,24 @@ class AdminController extends Controller {
 			}
 		}
 		return array_values(array_unique($out));
+	}
+
+	/**
+	 * Noms affiches des utilisateurs cites dans les regles : l'interface
+	 * montre "Jean Dupont", pas l'UUID LDAP.
+	 *
+	 * @param array<int, array{users?: string[]}> $rules
+	 * @return array<string, string>
+	 */
+	private function userNames(array $rules): array {
+		$names = [];
+		foreach ($rules as $rule) {
+			foreach ($rule['users'] ?? [] as $uid) {
+				if (!isset($names[$uid])) {
+					$names[$uid] = $this->userManager->getDisplayName($uid) ?? $uid;
+				}
+			}
+		}
+		return $names;
 	}
 }
