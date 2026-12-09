@@ -148,9 +148,13 @@ contrat, sous-totaux cote client). Le tout suit l'espace actif. Par profil :
 une requete `by=contract` par espace de travail avec ses `wsm`/`wst`,
 l'espace actif ignore ; les profils pouvant se recouper, les sous-totaux ne
 s'additionnent pas et la part est rapportee au net de tout le perimetre.
-Un TPE est nomme "numero de serie (NLPA)", le NLPA etant son alias
-`pos_alias`, ou son seul numero de serie sans alias (le modele ne le
-distingue pas). Une transaction sans `date_time` n'entre dans aucune
+Un TPE est nomme "numero de serie (NLPA)" (le modele ne le distingue
+pas). Le NLPA n'est dans aucun champ Nepting (`posAlias` est vide sur les
+TPE reels) : il est lu sur le ticket commercant, en tete de la ligne
+"NLPA REMISE TRANSACTION" (`008 001 000151 C @`), par `ticketNlpa()` a
+l'ingestion, colonne `nlpa` ; reprise unique des transactions anterieures
+au demarrage (`app_settings.nlpa_backfill`). L'alias, s'il existe, passe
+dans le detail. Une transaction sans `date_time` n'entre dans aucune
 periode. Export CSV genere dans le navigateur, memes lignes que l'ecran
 (`;`, virgule decimale, BOM).
 

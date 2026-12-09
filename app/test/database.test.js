@@ -217,18 +217,28 @@ test('ventilations : par TPE, commercant et type de paiement sur une periode', (
   const parTpe = db.getBreakdown({ by: 'terminal', from: '20261101', to: '20261130' });
   const bar = parTpe.rows.find(r => r.key === 'SN-V1');
   // Numero de serie, puis l'alias (NLPA) entre parentheses.
-  assert.equal(bar.label, 'SN-V1 (Bar)');
+  // Sans ticket, pas de NLPA : le numero de serie seul, l'alias dans le detail.
+  assert.equal(bar.label, 'SN-V1');
+  assert.ok(/Bar$/.test(bar.detail));
   assert.equal(parTpe.rows.find(r => r.key === 'SN-V2').label, 'SN-V2');
   // Decoupe par contrat : le meme libelle sur toutes les lignes du TPE,
   // meme si l'alias n'est connu que sur une partie de ses transactions.
   db.ingestIPN({ transactionList: [
-    tx('n-1', { serialNumber: 'SN-N', posAlias: '87654321', scheme: 'CB', inputMode: 'ICC', amount: 100, dateTime: '20240105100000' }),
+    tx('n-1', { serialNumber: 'SN-N', merchantTicket: 'CARTE BANCAIRE\nGINA\n8054824 90821675700017 18315\n008 001 000151 C @ \nNUM AUTO : 418135', scheme: 'CB', inputMode: 'ICC', amount: 100, dateTime: '20240105100000' }),
     tx('n-2', { serialNumber: 'SN-N', scheme: 'VISA', inputMode: 'EMV_CONTACTLESS', amount: 900, dateTime: '20240105110000' })
   ] });
   const nRows = db.getBreakdown({ by: 'terminal', from: '20240105', to: '20240105', split: 'contract' }).rows
     .filter(r => r.key === 'SN-N');
   assert.equal(nRows.length, 2);
-  assert.ok(nRows.every(r => r.label === 'SN-N (87654321)'));
+  assert.ok(nRows.every(r => r.label === 'SN-N (008)'));
+  // Lecture du ticket : la ligne NLPA REMISE TRANSACTION, rien d'autre.
+  assert.equal(db.ticketNlpa('A\n008 001 000151 C @ \nB'), '008');
+  assert.equal(db.ticketNlpa('8054824 90821675700017 18315\n2010'), null);
+  assert.equal(db.ticketNlpa(null), null);
+  // Une IPN partielle (sans ticket) n'efface pas le NLPA deja lu.
+  db.ingestIPN({ transactionList: [tx('n-1', { serialNumber: 'SN-N', amount: 100, dateTime: '20240105100000' })] });
+  assert.equal(db.getBreakdown({ by: 'terminal', from: '20240105', to: '20240105' }).rows
+    .find(r => r.key === 'SN-N').label, 'SN-N (008)');
   assert.deepEqual([bar.count, bar.debit, bar.refund, bar.net, bar.tips], [2, 1000, 300, 700, 200]);
   const v2 = parTpe.rows.find(r => r.key === 'SN-V2');
   // Hors periode (decembre) exclu ; refusee comptee mais sans montant.
