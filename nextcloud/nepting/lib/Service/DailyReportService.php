@@ -1,0 +1,101 @@
+<?php
+
+declare(strict_types=1);
+
+namespace OCA\Nepting\Service;
+
+use OCP\IURLGenerator;
+use OCP\IUser;
+use OCP\IUserManager;
+use OCP\Mail\IMailer;
+use Psr\Log\LoggerInterface;
+
+/**
+ * Rapport quotidien par e-mail : a chaque collaborateur valide par
+ * l'administrateur, la ventilation "favori" de SES commercants (droits de
+ * l'app : AccessService), envoyee par la messagerie de Nextcloud (reglages
+ * de base, serveur SMTP). Les journaux ne portent que des compteurs.
+ */
+class DailyReportService {
+	public function __construct(
+		private SettingsService $settings,
+		private AccessService $access,
+		private BackofficeClient $backoffice,
+		private IUserManager $userManager,
+		private IMailer $mailer,
+		private IURLGenerator $url,
+		private LoggerInterface $logger,
+	) {
+	}
+
+	/**
+	 * Envoi a tous les destinataires valides.
+	 *
+	 * @return array{sent: int, skipped: int, failed: int}
+	 */
+	public function sendAll(\DateTimeImmutable $now): array {
+		$stats = ['sent' => 0, 'skipped' => 0, 'failed' => 0];
+		foreach ($this->settings->getReportRecipients() as $uid) {
+			$user = $this->userManager->get($uid);
+			$result = $user === null ? 'utilisateur introuvable' : $this->sendTo($user, $now);
+			if ($result === true) {
+				$stats['sent']++;
+			} elseif (str_starts_with($result, 'echec')) {
+				$stats['failed']++;
+			} else {
+				$stats['skipped']++;
+				$this->logger->info('Rapport Nepting non envoye', ['app' => 'nepting', 'uid' => $uid, 'raison' => $result]);
+			}
+		}
+		$this->logger->info('Rapport Nepting quotidien', ['app' => 'nepting'] + $stats);
+		return $stats;
+	}
+
+	/**
+	 * @return true|string true si envoye, sinon la raison (en francais).
+	 */
+	public function sendTo(IUser $user, \DateTimeImmutable $now): bool|string {
+		if (!$this->backoffice->isConfigured()) {
+			return 'backoffice non configure';
+		}
+		$email = $user->getEMailAddress();
+		if ($email === null || $email === '') {
+			return 'pas d\'adresse e-mail dans le profil Nextcloud';
+		}
+		// Droits relus a chaque envoi : un collaborateur retire d'un
+		// commercant ne recoit plus ses chiffres des le lendemain.
+		$merchants = $this->access->merchantsFor($user);
+		if ($merchants !== null && count($merchants) === 0) {
+			return 'aucun commercant attribue';
+		}
+		$period = ReportBuilder::period($now);
+		$query = http_build_query(['by' => 'merchant', 'split' => 'contract',
+			'from' => $period['from'], 'to' => $period['to']]);
+		$result = $this->backoffice->get('stats/breakdown', $query, $merchants, $user->getUID());
+		$data = json_decode($result['body'], true);
+		if ($result['status'] !== 200 || !is_array($data)) {
+			$this->logger->warning('Rapport Nepting : backoffice en erreur',
+				['app' => 'nepting', 'uid' => $user->getUID(), 'status' => $result['status']]);
+			return 'echec : backoffice HTTP ' . $result['status'];
+		}
+		$report = ReportBuilder::build($data);
+		$name = $user->getDisplayName();
+		$link = $this->url->linkToRouteAbsolute('nepting.page.index');
+		try {
+			$message = $this->mailer->createMessage();
+			$message->setTo([$email => $name]);
+			$message->setSubject(ReportBuilder::subject($period));
+			$message->setHtmlBody(ReportBuilder::html($report, $period, $name, $link));
+			$message->setPlainBody(ReportBuilder::text($report, $period, $name, $link));
+			$failed = $this->mailer->send($message);
+			if ($failed) {
+				return 'echec : adresse refusee par le serveur de messagerie';
+			}
+		} catch (\Throwable $e) {
+			$this->logger->warning('Rapport Nepting : envoi impossible',
+				['app' => 'nepting', 'uid' => $user->getUID(), 'exception' => $e]);
+			return 'echec : ' . $e->getMessage();
+		}
+		return true;
+	}
+}

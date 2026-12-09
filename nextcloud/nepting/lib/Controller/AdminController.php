@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace OCA\Nepting\Controller;
 
 use OCA\Nepting\AppInfo\Application;
+use OCA\Nepting\Service\AccessService;
 use OCA\Nepting\Service\BackofficeClient;
+use OCA\Nepting\Service\DailyReportService;
 use OCA\Nepting\Service\SettingsService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
@@ -27,6 +29,8 @@ class AdminController extends Controller {
 		private IGroupManager $groupManager,
 		private IUserManager $userManager,
 		private IUserSession $userSession,
+		private AccessService $access,
+		private DailyReportService $reports,
 	) {
 		parent::__construct(Application::APP_ID, $request);
 	}
@@ -62,7 +66,8 @@ class AdminController extends Controller {
 	/**
 	 * @param array<int, array<string, mixed>> $rules
 	 */
-	public function save(string $backofficeUrl = '', string $apiKey = '', array $rules = []): JSONResponse {
+	public function save(string $backofficeUrl = '', string $apiKey = '', array $rules = [],
+		bool $reportEnabled = false, array $reportRecipients = []): JSONResponse {
 		$url = rtrim(trim($backofficeUrl), '/');
 		if (!preg_match('~^https?://[^\s/?#]+(:\d+)?(/[^\s?#]*)?$~', $url)) {
 			return new JSONResponse(['error' => 'Adresse du backoffice invalide (http:// ou https://)'],
@@ -111,9 +116,15 @@ class AdminController extends Controller {
 		$this->settings->setBackofficeUrl($url);
 		$this->settings->setApiKey($key);
 		$this->settings->setRules($clean);
+		// Rapport quotidien : seuls des comptes existants sont retenus.
+		$recipients = array_values(array_filter($this->cleanList($reportRecipients),
+			fn ($uid) => $this->userManager->userExists($uid)));
+		$this->settings->setReportRecipients($recipients);
+		$this->settings->setReportEnabled($reportEnabled);
 		$data = $check->getData();
 		$data['rules'] = $clean;
 		$data['userNames'] = $this->userNames($clean);
+		$data['report'] = $this->reportState();
 		$data['unknown'] = [
 			'groups' => array_values(array_unique($unknown['groups'])),
 			'users' => array_values(array_unique($unknown['users'])),
@@ -133,7 +144,50 @@ class AdminController extends Controller {
 			'merchants' => json_decode($result['body'], true) ?: [],
 			'rules' => $rules,
 			'userNames' => $this->userNames($rules),
+			'report' => $this->reportState(),
 		]);
+	}
+
+	/**
+	 * Apercu du rapport quotidien, envoye tout de suite a l'administrateur
+	 * connecte (ses droits : tous les commercants).
+	 */
+	public function reportTest(): JSONResponse {
+		$user = $this->userSession->getUser();
+		if ($user === null) {
+			return new JSONResponse(['error' => 'Session expiree'], Http::STATUS_UNAUTHORIZED);
+		}
+		$result = $this->reports->sendTo($user, new \DateTimeImmutable('now'));
+		if ($result !== true) {
+			return new JSONResponse(['error' => 'Aperçu non envoyé : ' . $result], Http::STATUS_BAD_GATEWAY);
+		}
+		return new JSONResponse(['sent' => $user->getEMailAddress()]);
+	}
+
+	/**
+	 * Etat du rapport pour l'interface : destinataires avec nom, presence
+	 * d'une adresse e-mail et nombre de commercants accessibles (null =
+	 * administrateur, tous), pour signaler qui ne recevra rien.
+	 *
+	 * @return array{enabled: bool, lastDate: string, recipients: list<array<string, mixed>>}
+	 */
+	private function reportState(): array {
+		$out = [];
+		foreach ($this->settings->getReportRecipients() as $uid) {
+			$user = $this->userManager->get($uid);
+			if ($user === null) {
+				continue;
+			}
+			$merchants = $this->access->merchantsFor($user);
+			$out[] = [
+				'id' => $uid,
+				'name' => $user->getDisplayName(),
+				'email' => (string)($user->getEMailAddress() ?? '') !== '',
+				'merchants' => $merchants === null ? null : count($merchants),
+			];
+		}
+		return ['enabled' => $this->settings->isReportEnabled(),
+			'lastDate' => $this->settings->getReportLastDate(), 'recipients' => $out];
 	}
 
 	/**

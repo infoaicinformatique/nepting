@@ -453,6 +453,33 @@ Mise a jour d'une version installee : remplacer le dossier
 `custom_apps/nepting` puis `sudo -u www-data php occ upgrade` (le numero de
 version d'`appinfo/info.xml` doit augmenter quand les routes changent).
 
+### Rapport quotidien par e-mail (app 1.4.0)
+
+Chaque matin a 04:30 (Europe/Paris), chaque collaborateur choisi par
+l'administrateur (Parametres d'administration > Nepting TPE > Rapport
+quotidien) recoit la vue "favori" de la Ventilation, limitee a SES
+commercants (`AccessService::merchantsFor`, relu a chaque envoi ; un admin
+recoit tout) :
+
+- `BackgroundJob/DailyReportJob` (TimedJob 5 min, `TIME_SENSITIVE`, declare
+  dans info.xml) : n'envoie qu'au premier passage a partir de 04:30, une fois
+  par jour ; le jour (`report_last_date`) est note avant l'envoi, un envoi
+  interrompu n'est pas rejoue (pas de doublon). Depend du cron de Nextcloud
+  (AIO : toutes les 5 minutes).
+- `Service/DailyReportService` : lit `/api/stats/breakdown?by=merchant&split=contract`
+  avec le perimetre du destinataire, envoie par `IMailer` (serveur SMTP des
+  Parametres de base de Nextcloud) a l'adresse du profil. Journaux : compteurs
+  et raisons d'omission seulement.
+- `Service/ReportBuilder` (PHP pur) : periode (06:30 la veille -> 06:29 le
+  jour meme, comme le bouton favori ; a 04:30 le service de la veille jusqu'a
+  la fermeture), fusions et libelles (copies de `BD_FAVORITE` et
+  `contractLabel()` d'app.js : les garder alignes), HTML a styles en ligne et
+  version texte. Verifie par `php scripts/report-check.php` (CI).
+- Reglages : `report_enabled`, `report_recipients` (uid), avertissement a
+  l'ecran pour un destinataire sans e-mail ou sans commercant ; bouton
+  "M'envoyer un apercu maintenant" (`admin#reportTest`) qui envoie le
+  rapport de l'administrateur connecte.
+
 Teste sur Nextcloud 31 (conteneur `nextcloud:31-apache`) : perimetre par
 groupe et par utilisateur, refus sans attribution, ecriture refusee (405),
 fiche d'un commercant hors perimetre (404), reglages admin, theme sombre.

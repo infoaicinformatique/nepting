@@ -4,7 +4,8 @@
 <div id="nepting-admin" class="section"
 	data-merchants-url="<?php p($_['merchantsUrl']); ?>"
 	data-save-url="<?php p($_['saveUrl']); ?>"
-	data-users-url="<?php p($_['usersUrl']); ?>">
+	data-users-url="<?php p($_['usersUrl']); ?>"
+	data-report-test-url="<?php p($_['reportTestUrl']); ?>">
 	<h2>Nepting TPE</h2>
 	<p class="settings-hint">
 		Le tableau de bord lit les données du backoffice Nepting. Chaque utilisateur ne voit que les
@@ -43,6 +44,28 @@
 			<tr><td colspan="4" class="nepting-empty">Chargement…</td></tr>
 		</tbody>
 	</table>
+
+	<h3>Rapport quotidien par e-mail</h3>
+	<p class="settings-hint">
+		Chaque matin à 4 h 30 (heure de Paris), chaque collaborateur choisi ci-dessous reçoit la
+		ventilation « favori » : par commerçant, service de 6 h 30 la veille à 6 h 30,
+		CB / Visa / Mastercard et Amex fusionnés, limitée aux commerçants auxquels il a accès.
+		L'envoi passe par la messagerie de Nextcloud (Paramètres de base, serveur e-mail) et
+		l'adresse e-mail du profil de chacun.
+	</p>
+	<p>
+		<input type="checkbox" id="nepting-report-on" class="checkbox">
+		<label for="nepting-report-on">Envoyer le rapport quotidien</label>
+	</p>
+	<div class="nepting-field nepting-report-users">
+		<label>Collaborateurs destinataires</label>
+		<div id="nepting-report-users"></div>
+		<ul id="nepting-report-warn" class="nepting-report-warn"></ul>
+	</div>
+	<p>
+		<button id="nepting-report-test" class="button" type="button">M'envoyer un aperçu maintenant</button>
+		<span id="nepting-report-msg" class="nepting-msg" role="status"></span>
+	</p>
 
 	<p>
 		<button id="nepting-save" class="button primary">Enregistrer</button>

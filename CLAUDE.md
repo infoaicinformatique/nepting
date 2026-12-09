@@ -48,6 +48,7 @@ scripts/smoke-test.sh      # server.js, routes/, services/ : image reconstruite 
 scripts/test-restore.sh    # sauvegarde : restaure la derniere dans un conteneur jetable
 npm install jsdom@24 --prefix /tmp/nepting-ui-check   # une fois (jsdom 30+ exige Node 22)
 NODE_PATH=/tmp/nepting-ui-check/node_modules node scripts/ui-check.js   # index.html, app.js, style.css
+php scripts/report-check.php  # rapport quotidien de l'app Nextcloud (ReportBuilder)
 ```
 
 Pas de linter. Les tests unitaires (`app/test/*.test.js`, `node:test`) doivent
@@ -98,6 +99,9 @@ syntaxique minimale. En local sans Docker, le serveur exige
   `data-standalone-only` ce qui n'a pas de sens dans Nextcloud. Toute route
   ajoutee a l'API de service doit l'etre dans `SERVICE_PATHS` (server.js) ET
   dans la liste blanche d'`ApiController.php`.
+- **Rapport quotidien** (app Nextcloud) : `ReportBuilder::MERGES` et
+  `contractLabel()` sont des copies de `BD_FAVORITE` / `contractLabel()`
+  d'app.js : modifier les deux ensemble.
 - **Ventilations** : "contrat" = type de paiement (marque + mode de
   lecture, cle `PAYMENT_TYPE`), jamais `merchant_contract`. Les fusions de
   contrats sont un affichage cote client, les sommes restent celles du serveur.

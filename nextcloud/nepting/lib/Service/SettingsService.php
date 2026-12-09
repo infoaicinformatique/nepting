@@ -51,4 +51,40 @@ class SettingsService {
 	public function setRules(array $rules): void {
 		$this->config->setAppValue(Application::APP_ID, 'rules', json_encode(array_values($rules)));
 	}
+
+	// --- Rapport quotidien par e-mail ---
+
+	public function isReportEnabled(): bool {
+		return $this->config->getAppValue(Application::APP_ID, 'report_enabled', 'no') === 'yes';
+	}
+
+	public function setReportEnabled(bool $on): void {
+		$this->config->setAppValue(Application::APP_ID, 'report_enabled', $on ? 'yes' : 'no');
+	}
+
+	/**
+	 * Collaborateurs valides pour le rapport (identifiants Nextcloud).
+	 *
+	 * @return list<string>
+	 */
+	public function getReportRecipients(): array {
+		$list = json_decode($this->config->getAppValue(Application::APP_ID, 'report_recipients', '[]'), true);
+		return is_array($list) ? array_values(array_filter($list, 'is_string')) : [];
+	}
+
+	/**
+	 * @param list<string> $uids
+	 */
+	public function setReportRecipients(array $uids): void {
+		$this->config->setAppValue(Application::APP_ID, 'report_recipients', json_encode(array_values($uids)));
+	}
+
+	/** Dernier jour d'envoi (AAAA-MM-JJ, heure de Paris). */
+	public function getReportLastDate(): string {
+		return $this->config->getAppValue(Application::APP_ID, 'report_last_date', '');
+	}
+
+	public function setReportLastDate(string $day): void {
+		$this->config->setAppValue(Application::APP_ID, 'report_last_date', $day);
+	}
 }

@@ -64,6 +64,13 @@ jobs:
           npm install jsdom@24 --prefix /tmp/nepting-ui-check --no-audit --no-fund
           NODE_PATH=/tmp/nepting-ui-check/node_modules node scripts/ui-check.js
 
+      # Rapport quotidien de l'app Nextcloud : periode, fusions, rendu (PHP
+      # seul, sans Nextcloud).
+      - name: Verification du rapport quotidien (report-check.php)
+        run: |
+          for f in $(find nextcloud/nepting -name '*.php'); do php -l "$f" > /dev/null; done
+          php scripts/report-check.php
+
       - name: Connexion a ghcr.io
         if: github.ref == 'refs/heads/main'
         uses: docker/login-action@v3
