@@ -10,6 +10,37 @@ const App = (() => {
   let notifIssuesOnly = false;
   const REFRESH_INTERVAL = 30000;
 
+  // --- Hote : dashboard autonome ou app Nextcloud ---
+  // Le meme fichier sert les deux. Dans Nextcloud, le gabarit de l'app
+  // enveloppe la page dans #nepting-root et y indique la base de l'API (le
+  // serveur Nextcloud relaie vers le backoffice) ; la session est celle de
+  // Nextcloud, pas le cookie du backoffice.
+  const ROOT = document.getElementById('nepting-root');
+  const HOST = (ROOT && ROOT.dataset) || {};
+  const IN_NEXTCLOUD = HOST.mode === 'nextcloud';
+  const API_BASE = HOST.apiBase || '/api';
+  // Les jetons de couleur vivent sur body.light en autonome, sur
+  // #nepting-root dans Nextcloud (styles cantonnes a l'app).
+  const THEME_HOST = IN_NEXTCLOUD ? ROOT : document.body;
+
+  function apiUrl(url) {
+    return url.startsWith('/api/') ? API_BASE + url.slice(4) : url;
+  }
+
+  function requestHeaders(extra) {
+    const headers = Object.assign({ Accept: 'application/json' }, extra || {});
+    // Jeton CSRF de Nextcloud, expose sur <head data-requesttoken>.
+    const token = IN_NEXTCLOUD && document.head.dataset.requesttoken;
+    if (token) headers.requesttoken = token;
+    return headers;
+  }
+
+  function onUnauthenticated() {
+    // Dans Nextcloud, la session a expire : recharger renvoie a sa connexion.
+    if (IN_NEXTCLOUD) window.location.reload();
+    else window.location.href = '/login.html';
+  }
+
   // --- Column definitions ---
 
   function paymentModeLabel(tx) {
@@ -390,15 +421,16 @@ const App = (() => {
 
   // --- Reseau ---
 
-  async function api(url) {
+  async function api(url, opts) {
     let res;
+    const target = (opts && opts.noWorkspace) ? url : withWorkspace(url);
     try {
-      res = await fetch(url, { headers: { Accept: 'application/json' } });
+      res = await fetch(apiUrl(target), { headers: requestHeaders() });
     } catch (e) {
       throw new Error('Serveur injoignable');
     }
     if (res.status === 401) {
-      window.location.href = '/login.html';
+      onUnauthenticated();
       throw new Error('Non authentifie');
     }
     if (!res.ok) {
@@ -416,19 +448,19 @@ const App = (() => {
   }
 
   async function apiSend(url, method, payload) {
-    const options = { method, headers: { Accept: 'application/json' } };
+    const options = { method, headers: requestHeaders() };
     if (payload !== undefined) {
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(payload);
     }
     let res;
     try {
-      res = await fetch(url, options);
+      res = await fetch(apiUrl(url), options);
     } catch (e) {
       throw new Error('Serveur injoignable');
     }
     if (res.status === 401) {
-      window.location.href = '/login.html';
+      onUnauthenticated();
       throw new Error('Non authentifie');
     }
     let body = null;
@@ -464,6 +496,671 @@ const App = (() => {
       showError(label + ' : ' + (e && e.message ? e.message : e));
       return undefined;
     }
+  }
+
+  // --- Espaces de travail ---
+  // Un espace est une selection nommee de commercants et de TPE. L'espace
+  // actif filtre toutes les lectures (KPI, transactions, remises, graphes,
+  // export) via ?wsm= / ?wst= ; il ne donne aucun droit, le serveur le croise
+  // avec le perimetre de l'utilisateur. Stockage : base du backoffice en
+  // autonome, preferences de l'utilisateur dans Nextcloud. Le dernier espace
+  // choisi est retenu par navigateur (localStorage, facultatif).
+
+  const WS_URL = IN_NEXTCLOUD ? (HOST.workspacesUrl || '') : '/api/workspaces';
+  const WS_STORE_KEY = 'nepting.workspace';
+  let workspaces = [];
+  let activeWorkspace = null;
+  let wsEditing = null; // null = liste ; {} = creation ; {id,...} = modification
+
+  function withWorkspace(url) {
+    if (!activeWorkspace || !url.startsWith('/api/')) return url;
+    const params = new URLSearchParams();
+    params.set('wsm', activeWorkspace.merchants.join(','));
+    params.set('wst', activeWorkspace.terminals.join(','));
+    return url + (url.includes('?') ? '&' : '?') + params.toString();
+  }
+
+  function storedWorkspaceId() {
+    try { return window.localStorage.getItem(WS_STORE_KEY) || ''; } catch (e) { return ''; }
+  }
+
+  function storeWorkspaceId(id) {
+    try {
+      if (id) window.localStorage.setItem(WS_STORE_KEY, String(id));
+      else window.localStorage.removeItem(WS_STORE_KEY);
+    } catch (e) { /* stockage indisponible : le choix vaut pour la page */ }
+  }
+
+  function wsSummary(ws) {
+    const parts = [];
+    if (ws.merchants.length) parts.push(ws.merchants.length + ' commerçant' + (ws.merchants.length > 1 ? 's' : ''));
+    if (ws.terminals.length) parts.push(ws.terminals.length + ' TPE');
+    return parts.join(' · ');
+  }
+
+  async function loadWorkspaces() {
+    if (!WS_URL) return;
+    const data = await api(WS_URL, { noWorkspace: true });
+    workspaces = (data && data.workspaces) || [];
+    const wanted = activeWorkspace ? String(activeWorkspace.id) : storedWorkspaceId();
+    activeWorkspace = workspaces.find(w => String(w.id) === wanted) || null;
+    if (!activeWorkspace && wanted) storeWorkspaceId('');
+    renderWorkspaceSwitch();
+  }
+
+  function renderWorkspaceSwitch() {
+    const sel = document.getElementById('wsSelect');
+    while (sel.options.length > 1) sel.remove(1);
+    workspaces.forEach(ws => {
+      const opt = document.createElement('option');
+      opt.value = ws.id;
+      opt.textContent = ws.name;
+      sel.appendChild(opt);
+    });
+    sel.value = activeWorkspace ? String(activeWorkspace.id) : '';
+    // Le rail est etroit : nom complet au survol.
+    sel.title = activeWorkspace ? activeWorkspace.name : '';
+    sel.closest('.ws-switch').classList.toggle('ws-on', !!activeWorkspace);
+    const badge = document.getElementById('wsBadge');
+    badge.hidden = !activeWorkspace;
+    badge.textContent = activeWorkspace ? 'Espace : ' + activeWorkspace.name : '';
+    if (activeWorkspace) badge.title = wsSummary(activeWorkspace);
+  }
+
+  // Bascule : toutes les vues repartent de la premiere page, et le compteur
+  // de nouvelles transactions est remis a zero (sinon changer d'espace
+  // ressemblerait a l'arrivee de transactions).
+  async function switchWorkspace(id) {
+    activeWorkspace = workspaces.find(w => String(w.id) === String(id)) || null;
+    storeWorkspaceId(activeWorkspace ? activeWorkspace.id : '');
+    renderWorkspaceSwitch();
+    currentPage = 1;
+    sessPage = 1;
+    lastSeenTotal = null;
+    // Un TPE choisi dans le filtre peut ne pas appartenir au nouvel espace :
+    // la liste serait vide sans raison apparente.
+    document.getElementById('filterTerminal').value = '';
+    const tab = document.querySelector('.tab.active').dataset.tab;
+    const loads = [loadStats(), loadFilters(), loadTransactions()];
+    if (tab === 'sessions') loads.push(loadSessions());
+    if (tab === 'stats') loads.push(loadCharts());
+    if (tab === 'breakdown') loads.push(loadBreakdown());
+    await Promise.all(loads);
+    updateTimestamp();
+  }
+
+  function initWorkspaces() {
+    const sel = document.getElementById('wsSelect');
+    if (!WS_URL) {
+      sel.closest('.ws-switch').hidden = true;
+      return;
+    }
+    sel.addEventListener('change', () => switchWorkspace(sel.value));
+  }
+
+  // --- Gestion des espaces (fenetre) ---
+
+  function openWorkspaceManager() {
+    wsEditing = null;
+    document.getElementById('modalTitle').textContent = 'Espaces de travail';
+    renderWorkspaceManager();
+    document.getElementById('modalOverlay').classList.add('active');
+  }
+
+  function renderWorkspaceManager() {
+    const body = document.getElementById('modalBody');
+    let html = '<p class="ws-hint">Un espace regroupe les commerçants et les TPE sur lesquels vous travaillez. ' +
+      'Basculez à tout moment depuis la liste « Espace de travail ».</p>';
+    if (!workspaces.length) {
+      html += '<p class="ws-empty">Aucun espace pour l\'instant.</p>';
+    } else {
+      html += '<div class="ws-list">' + workspaces.map(ws => {
+        const on = activeWorkspace && activeWorkspace.id === ws.id;
+        return `<div class="ws-item${on ? ' active' : ''}">
+          <div class="ws-item-main">
+            <div class="ws-item-name">${esc(ws.name)}${on ? ' <span class="ws-id">(actif)</span>' : ''}</div>
+            <div class="ws-item-sub">${esc(wsSummary(ws))}</div>
+          </div>
+          <div class="ws-item-actions">
+            ${on ? '' : `<button type="button" class="btn btn-small btn-primary" data-action="useWorkspace" data-id="${esc(ws.id)}">Utiliser</button>`}
+            <button type="button" class="btn btn-small" data-action="editWorkspace" data-id="${esc(ws.id)}">Modifier</button>
+            <button type="button" class="btn btn-small btn-danger" data-action="deleteWorkspace" data-id="${esc(ws.id)}">Supprimer</button>
+          </div>
+        </div>`;
+      }).join('') + '</div>';
+    }
+    html += '<button type="button" class="btn btn-primary" data-action="newWorkspace">+ Nouvel espace</button>';
+    body.innerHTML = html;
+  }
+
+  // Le choix se fait dans le perimetre complet de l'utilisateur : listes
+  // chargees SANS l'espace actif.
+  async function renderWorkspaceEditor(ws) {
+    wsEditing = ws || {};
+    const [merchantsRes, filters] = await Promise.all([
+      api('/api/merchants', { noWorkspace: true }),
+      api('/api/filters', { noWorkspace: true })
+    ]);
+    const merchants = Array.isArray(merchantsRes) ? merchantsRes : (merchantsRes.merchants || []);
+    const key = id => String(id || '').split('--')[0].trim();
+    const pickedM = new Set((wsEditing.merchants || []).map(key));
+    const pickedT = new Set(wsEditing.terminals || []);
+
+    const merchantBoxes = merchants.length ? merchants.map(m => `
+      <label class="ws-check"><input type="checkbox" name="wsMerchant" value="${esc(m.merchant_id)}"${pickedM.has(key(m.merchant_id)) ? ' checked' : ''}>
+        <span>${esc(m.label || m.merchant_id)} <span class="ws-id">${esc(m.merchant_id)}</span></span></label>`).join('')
+      : '<p class="ws-empty">Aucun commerçant.</p>';
+
+    // TPE regroupes par commercant, libelle declare en priorite.
+    const labelOf = new Map(merchants.map(m => [key(m.merchant_id), m.label || m.merchant_id]));
+    const groups = new Map();
+    (filters.terminals || []).forEach(t => {
+      const g = labelOf.get(key(t.id_merchant)) || t.merchant || t.id_merchant || 'Autre';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(t);
+    });
+    const terminalBoxes = groups.size ? [...groups.entries()].map(([g, list]) =>
+      `<div class="ws-group-title">${esc(g)}</div>` + list.map(t => `
+        <label class="ws-check"><input type="checkbox" name="wsTerminal" value="${esc(t.serial_number)}"${pickedT.has(t.serial_number) ? ' checked' : ''}>
+          <span>${esc(t.pos_alias || t.model || t.serial_number)} <span class="ws-id">${esc(t.serial_number)}</span></span></label>`).join('')
+    ).join('') : '<p class="ws-empty">Aucun TPE n\'a encore transmis de transaction.</p>';
+
+    document.getElementById('modalTitle').textContent = wsEditing.id ? 'Modifier l\'espace' : 'Nouvel espace de travail';
+    document.getElementById('modalBody').innerHTML = `
+      <div class="ws-form">
+        <label class="ws-name-label" for="wsName">Nom</label>
+        <input type="text" id="wsName" maxlength="60" placeholder="ex. Bar de la plage" value="${esc(wsEditing.name || '')}">
+        <div class="ws-pick">
+          <fieldset>
+            <legend>Commerçants</legend>
+            <p class="ws-hint">Toutes les transactions et remises du commerçant.</p>
+            ${merchantBoxes}
+          </fieldset>
+          <fieldset>
+            <legend>TPE</legend>
+            <p class="ws-hint">Uniquement ces terminaux (s'ajoutent aux commerçants cochés).</p>
+            ${terminalBoxes}
+          </fieldset>
+        </div>
+        <div class="ws-form-actions">
+          <button type="button" class="btn btn-primary" data-action="saveWorkspace">Enregistrer</button>
+          <button type="button" class="btn" data-action="cancelWorkspace">Annuler</button>
+          <span class="ws-msg" id="wsMsg" role="alert"></span>
+        </div>
+      </div>`;
+    document.getElementById('wsName').focus();
+  }
+
+  async function saveWorkspace() {
+    const values = name => [...document.querySelectorAll(`#modalBody input[name="${name}"]:checked`)].map(i => i.value);
+    const payload = {
+      name: document.getElementById('wsName').value.trim(),
+      merchants: values('wsMerchant'),
+      terminals: values('wsTerminal')
+    };
+    const msg = document.getElementById('wsMsg');
+    if (!payload.name) { msg.textContent = 'Donnez un nom à l\'espace.'; return; }
+    if (!payload.merchants.length && !payload.terminals.length) {
+      msg.textContent = 'Cochez au moins un commerçant ou un TPE.';
+      return;
+    }
+    try {
+      const editingId = wsEditing && wsEditing.id;
+      const saved = editingId
+        ? await apiSend(WS_URL + '/' + encodeURIComponent(editingId), 'PUT', payload)
+        : await apiSend(WS_URL, 'POST', payload);
+      await loadWorkspaces();
+      // Un espace cree est aussitot actif ; un espace actif modifie est
+      // recharge avec ses nouveaux criteres.
+      if (!editingId || (activeWorkspace && String(activeWorkspace.id) === String(editingId))) {
+        await switchWorkspace(saved.id);
+      }
+      wsEditing = null;
+      document.getElementById('modalTitle').textContent = 'Espaces de travail';
+      renderWorkspaceManager();
+    } catch (e) {
+      msg.textContent = e.message;
+    }
+  }
+
+  async function deleteWorkspace(id) {
+    const ws = workspaces.find(w => String(w.id) === String(id));
+    if (!ws || !window.confirm('Supprimer l\'espace « ' + ws.name + ' » ?')) return;
+    await guard('Suppression de l\'espace', async () => {
+      await apiSend(WS_URL + '/' + encodeURIComponent(id), 'DELETE');
+      const wasActive = activeWorkspace && String(activeWorkspace.id) === String(id);
+      await loadWorkspaces();
+      if (wasActive) await switchWorkspace('');
+      renderWorkspaceManager();
+    });
+  }
+
+  // --- Ventilations ---
+  // Regroupe une periode par TPE, commercant, contrat (calcul serveur,
+  // /api/stats/breakdown) ou espace de travail (une requete par espace avec
+  // ses propres ?wsm= / ?wst=, l'espace actif etant alors ignore). Les jours
+  // sont ceux du navigateur, suppose dans le fuseau des TPE comme le serveur.
+
+  // La ventilation au sens metier est le decoupage par contrat avec un
+  // total. Les autres modes regroupent ce decoupage par TPE, commercant ou
+  // profil, avec un sous-total par groupe.
+  const BD_MODES = {
+    contract: { title: 'Ventilation par contrat' },
+    terminal: { title: 'Ventilation par contrat, par TPE', group: 'TPE', unit: ['TPE', 'TPE'] },
+    merchant: { title: 'Ventilation par contrat, par ID commerçant', group: 'Commerçant', unit: ['commerçant', 'commerçants'] },
+    workspace: { title: 'Ventilation par contrat, par profil', group: 'Profil', unit: ['profil', 'profils'] }
+  };
+  let bdBy = 'contract';
+  let bdLast = null; // derniere ventilation affichee, pour l'export
+
+  function ymd(d) {
+    return d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+  }
+
+  function bdPeriod() {
+    const kind = document.getElementById('bdPeriod').value;
+    const now = new Date();
+    const day = (offset) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    switch (kind) {
+      case 'today': return [ymd(now), ymd(now)];
+      case 'yesterday': return [ymd(day(-1)), ymd(day(-1))];
+      case 'week': return [ymd(day(-((now.getDay() + 6) % 7))), ymd(now)];
+      case 'last7': return [ymd(day(-6)), ymd(now)];
+      case 'lastMonth': return [ymd(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
+        ymd(new Date(now.getFullYear(), now.getMonth(), 0))];
+      case 'last30': return [ymd(day(-29)), ymd(now)];
+      case 'year': return [ymd(new Date(now.getFullYear(), 0, 1)), ymd(now)];
+      case 'custom': {
+        const from = document.getElementById('bdFrom').value.replace(/-/g, '');
+        const to = document.getElementById('bdTo').value.replace(/-/g, '');
+        return (from && to) ? [from, to] : null;
+      }
+      default: return [ymd(new Date(now.getFullYear(), now.getMonth(), 1)), ymd(now)];
+    }
+  }
+
+  function formatDay(d) {
+    return d.slice(6, 8) + '/' + d.slice(4, 6) + '/' + d.slice(0, 4);
+  }
+
+  function bdEmpty(title, text) {
+    return `<tr><td colspan="10"><div class="empty-state"><div class="icon">&#9783;</div>
+      <h3>${esc(title)}</h3><p>${esc(text)}</p></div></td></tr>`;
+  }
+
+  function loadBreakdown() {
+    return guard('Chargement des ventilations', renderBreakdown);
+  }
+
+  // Le "contrat" est le type de paiement : cle serveur "MARQUE/MODE"
+  // (CB/SANS_CONTACT), affichee "CB sans contact".
+  const PAYMENT_MODES = { SANS_CONTACT: 'sans contact', CONTACT: 'contact', PISTE: 'piste',
+    SAISIE: 'saisie manuelle', CHEQUE: 'chèque' };
+  const contractLabel = c => {
+    if (!c) return 'Type inconnu';
+    const [scheme, mode] = String(c).split('/');
+    const name = (scheme || 'Carte').replace(/_/g, ' ');
+    // Sans mode transmis : explicite, pour ne pas se confondre avec une
+    // fusion nommee "CB".
+    return name + ' ' + (mode ? (PAYMENT_MODES[mode] || mode.toLowerCase().replace(/_/g, ' ')) : '(mode inconnu)');
+  };
+
+  // --- Fusions de contrats ---
+  // Une fusion additionne plusieurs contrats sous un seul libelle (ex. "CB"
+  // pour CB contact + CB sans contact). Elle s'applique ici, sur les lignes
+  // deja calculees par le serveur : les montants sont additifs, aucune
+  // requete de plus, et le meme calcul vaut pour tous les modes et l'export.
+  // Rangement : /api/contract-merges (autonome) ou preferences Nextcloud.
+  const MERGES_URL = IN_NEXTCLOUD ? (HOST.mergesUrl || '') : '/api/contract-merges';
+  const MERGES_OFF_PREF = 'nepting.mergesOff';
+  let bdMerges = [];
+  let bdMergesLoaded = false;
+  let mergeEditing = null; // index de la fusion editee, -1 pour une nouvelle
+
+  async function loadMerges() {
+    if (!MERGES_URL) { bdMergesLoaded = true; return; }
+    const data = await api(MERGES_URL, { noWorkspace: true });
+    bdMerges = (data && Array.isArray(data.merges)) ? data.merges : [];
+    bdMergesLoaded = true;
+  }
+
+  function mergesActive() {
+    const box = document.getElementById('bdMergeOn');
+    return !!(box && box.checked && bdMerges.length);
+  }
+
+  // Lignes (groupe, contrat) -> lignes ou les contrats d'une meme fusion sont
+  // additionnes. `grouped` : les lignes portent un groupe (r.key) a garder.
+  const BD_SUM_FIELDS = ['count', 'accepted', 'refused', 'debit', 'refund', 'net', 'tips'];
+  function applyMerges(rows, grouped) {
+    if (!mergesActive()) return rows;
+    const target = new Map();
+    bdMerges.forEach(m => m.contracts.forEach(c => target.set(c, m.name)));
+    const out = new Map();
+    rows.forEach(r => {
+      const c = r.contract == null ? '' : String(r.contract);
+      const name = target.get(c);
+      const g = grouped ? r.key + '\u0000' : '';
+      if (name === undefined) { out.set(g + 'c:' + c, r); return; }
+      const id = g + 'm:' + name;
+      const acc = out.get(id);
+      if (!acc) {
+        // Le detail (nombre de TPE) ne s'additionne pas : un TPE accepte
+        // plusieurs types de paiement. La ligne rappelle les types fusionnes.
+        out.set(id, Object.assign({}, r, { contract: name, merged: [c], detail: '' }));
+        return;
+      }
+      acc.merged.push(c);
+      BD_SUM_FIELDS.forEach(f => { acc[f] = (acc[f] || 0) + (r[f] || 0); });
+      if ((r.last_transaction || '') > (acc.last_transaction || '')) acc.last_transaction = r.last_transaction;
+    });
+    return [...out.values()].sort((x, y) => y.net - x.net);
+  }
+
+  const mergedList = r => r.merged.slice().sort().map(contractLabel).join(' + ');
+
+  function openMergeManager() {
+    mergeEditing = null;
+    document.getElementById('modalTitle').textContent = 'Fusions de contrats';
+    document.getElementById('modalOverlay').classList.add('active');
+    return guard('Chargement des fusions', async () => {
+      await loadMerges();
+      renderMergeManager();
+    });
+  }
+
+  function renderMergeManager() {
+    let html = '<p class="ws-hint">Une fusion additionne plusieurs contrats sous un seul nom dans les ventilations ' +
+      '(ex. « CB » pour CB contact et CB sans contact). Les données ne sont pas modifiées.</p>';
+    if (!bdMerges.length) {
+      html += '<p class="ws-empty">Aucune fusion pour l\'instant.</p>';
+    } else {
+      html += '<div class="ws-list">' + bdMerges.map((m, i) => `<div class="ws-item">
+          <div class="ws-item-main">
+            <div class="ws-item-name">${esc(m.name)}</div>
+            <div class="ws-item-sub">${esc(m.contracts.map(contractLabel).join(' + '))}</div>
+          </div>
+          <div class="ws-item-actions">
+            <button type="button" class="btn btn-small" data-action="editMerge" data-index="${i}">Modifier</button>
+            <button type="button" class="btn btn-small btn-danger" data-action="deleteMerge" data-index="${i}">Supprimer</button>
+          </div>
+        </div>`).join('') + '</div>';
+    }
+    html += '<button type="button" class="btn btn-primary" data-action="newMerge">+ Nouvelle fusion</button>';
+    document.getElementById('modalBody').innerHTML = html;
+  }
+
+  // Contrats proposes : tous ceux du perimetre (sans l'espace actif), sur
+  // toute la periode connue, plus ceux deja cites dans une fusion.
+  async function renderMergeEditor(index) {
+    mergeEditing = index;
+    const current = index >= 0 ? bdMerges[index] : { name: '', contracts: [] };
+    const data = await api('/api/stats/breakdown?by=contract&from=20000101&to=' + ymd(new Date()), { noWorkspace: true });
+    const known = new Map();
+    (data.rows || []).forEach(r => known.set(r.key == null ? '' : String(r.key), r.detail || ''));
+    bdMerges.forEach(m => m.contracts.forEach(c => { if (!known.has(c)) known.set(c, ''); }));
+    const owner = new Map();
+    bdMerges.forEach((m, i) => { if (i !== index) m.contracts.forEach(c => owner.set(c, m.name)); });
+    const picked = new Set(current.contracts);
+    const boxes = known.size ? [...known.entries()]
+      .sort((a, b) => contractLabel(a[0]).localeCompare(contractLabel(b[0]), 'fr'))
+      .map(([c, detail]) => {
+        const taken = owner.get(c);
+        return `<label class="ws-check${taken ? ' is-disabled' : ''}"><input type="checkbox" name="mergeContract" value="${esc(c)}"${picked.has(c) ? ' checked' : ''}${taken ? ' disabled' : ''}>
+          <span>${esc(contractLabel(c))} <span class="ws-id">${esc(taken ? 'déjà dans « ' + taken + ' »' : detail)}</span></span></label>`;
+      }).join('')
+      : '<p class="ws-empty">Aucun type de paiement n\'a encore été transmis par les TPE.</p>';
+    document.getElementById('modalTitle').textContent = index >= 0 ? 'Modifier la fusion' : 'Nouvelle fusion';
+    document.getElementById('modalBody').innerHTML = `
+      <div class="ws-form">
+        <label class="ws-name-label" for="mergeName">Nom affiché</label>
+        <input type="text" id="mergeName" maxlength="60" placeholder="ex. CB" value="${esc(current.name)}">
+        <fieldset class="merge-pick">
+          <legend>Contrats à additionner</legend>
+          <p class="ws-hint">Cochez au moins deux contrats. Un contrat ne peut appartenir qu'à une fusion.</p>
+          ${boxes}
+        </fieldset>
+        <div class="ws-form-actions">
+          <button type="button" class="btn btn-primary" data-action="saveMerge">Enregistrer</button>
+          <button type="button" class="btn" data-action="cancelMerge">Annuler</button>
+          <span class="ws-msg" id="mergeMsg" role="alert"></span>
+        </div>
+      </div>`;
+    document.getElementById('mergeName').focus();
+  }
+
+  async function storeMerges(list) {
+    const saved = await apiSend(MERGES_URL, 'PUT', { merges: list });
+    bdMerges = (saved && saved.merges) || list;
+    if (document.getElementById('section-breakdown').classList.contains('active')) loadBreakdown();
+  }
+
+  async function saveMerge() {
+    const msg = document.getElementById('mergeMsg');
+    const name = document.getElementById('mergeName').value.trim();
+    const contracts = [...document.querySelectorAll('#modalBody input[name="mergeContract"]:checked')].map(i => i.value);
+    if (!name) { msg.textContent = 'Donnez un nom à la fusion.'; return; }
+    if (contracts.length < 2) { msg.textContent = 'Cochez au moins deux contrats.'; return; }
+    const list = bdMerges.slice();
+    if (mergeEditing >= 0) list[mergeEditing] = { name, contracts };
+    else list.push({ name, contracts });
+    try {
+      await storeMerges(list);
+      mergeEditing = null;
+      document.getElementById('modalTitle').textContent = 'Fusions de contrats';
+      renderMergeManager();
+    } catch (e) {
+      msg.textContent = e.message;
+    }
+  }
+
+  async function deleteMerge(index) {
+    const m = bdMerges[index];
+    if (!m || !window.confirm('Supprimer la fusion « ' + m.name + ' » ?')) return;
+    await guard('Suppression de la fusion', async () => {
+      await storeMerges(bdMerges.filter((x, i) => i !== index));
+      renderMergeManager();
+    });
+  }
+
+  // Regroupe des lignes (groupe, contrat) en groupes tries par net, avec
+  // leurs sous-totaux.
+  function bdGroups(rows) {
+    const map = new Map();
+    rows.forEach(r => {
+      if (!map.has(r.key)) map.set(r.key, { key: r.key, label: r.label, detail: r.detail, lines: [] });
+      map.get(r.key).lines.push(r);
+    });
+    const sum = (lines, f) => lines.reduce((a, r) => a + (r[f] || 0), 0);
+    return [...map.values()].map(g => {
+      g.lines.sort((x, y) => y.net - x.net);
+      g.subtotal = {};
+      ['count', 'accepted', 'refused', 'debit', 'refund', 'net', 'tips'].forEach(f => { g.subtotal[f] = sum(g.lines, f); });
+      return g;
+    }).sort((x, y) => y.subtotal.net - x.subtotal.net);
+  }
+
+  async function renderBreakdown() {
+    const mode = BD_MODES[bdBy];
+    document.getElementById('bdTitle').textContent = mode.title;
+    const note = document.getElementById('bdNote');
+    const body = document.getElementById('bdBody');
+    const foot = document.getElementById('bdFoot');
+    const info = document.getElementById('bdInfo');
+    const period = bdPeriod();
+    const stop = (title, text) => {
+      body.innerHTML = bdEmpty(title, text);
+      foot.innerHTML = '';
+      info.textContent = '';
+      bdLast = null;
+    };
+    if (!period) return stop('Période incomplète', 'Choisissez les deux dates de la période.');
+    const [from, to] = period;
+    if (from > to) return stop('Période incohérente', 'La date de début est après la date de fin.');
+    const qs = `from=${from}&to=${to}`;
+    if (!bdMergesLoaded) {
+      // Sans fusions lisibles, la ventilation reste utilisable telle quelle.
+      try { await loadMerges(); } catch (e) { bdMergesLoaded = true; }
+    }
+    let groups = null, flat = null, totals, totalLabel = 'Total';
+    note.hidden = true;
+
+    if (bdBy === 'workspace') {
+      // Total de reference : tout le perimetre, sans l'espace actif. Les
+      // profils peuvent se recouper : on ne les additionne pas.
+      const all = await api('/api/stats/breakdown?by=contract&' + qs, { noWorkspace: true });
+      totals = all.totals;
+      totalLabel = 'Tout le périmètre';
+      const results = await Promise.all(workspaces.map(ws => {
+        const p = new URLSearchParams({ wsm: ws.merchants.join(','), wst: ws.terminals.join(',') });
+        return api(`/api/stats/breakdown?by=contract&${qs}&${p}`, { noWorkspace: true })
+          .then(r => r.rows.map(row => Object.assign({}, row,
+            { contract: row.key, key: ws.id, label: ws.name, detail: wsSummary(ws) })));
+      }));
+      groups = bdGroups(applyMerges(results.flat(), true));
+      note.textContent = 'Un TPE peut appartenir à plusieurs profils : les sous-totaux ne s\'additionnent pas. ' +
+        'La part est calculée sur le net de tout le périmètre.';
+      note.hidden = false;
+    } else if (bdBy === 'contract') {
+      const data = await api('/api/stats/breakdown?by=contract&' + qs);
+      flat = applyMerges(data.rows.map(r => Object.assign({}, r, { contract: r.key })), false);
+      totals = data.totals;
+    } else {
+      const data = await api(`/api/stats/breakdown?by=${bdBy}&split=contract&${qs}`);
+      groups = bdGroups(applyMerges(data.rows, true));
+      totals = data.totals;
+    }
+    if (bdBy !== 'workspace' && activeWorkspace) {
+      totalLabel = 'Total de l\'espace';
+      note.textContent = 'Limité à l\'espace de travail « ' + activeWorkspace.name + ' ».';
+      note.hidden = false;
+    }
+
+    const base = totals.net > 0 ? totals.net : 0;
+    const shareCell = net => {
+      const pct = base > 0 ? Math.max(0, net) / base * 100 : 0;
+      return `<td><div class="bd-share"><div class="bd-bar"><span style="width:${pct.toFixed(1)}%"></span></div>
+        <span class="bd-pct">${pct.toFixed(1).replace('.', ',')} %</span></div></td>`;
+    };
+    const figures = r => `
+      <td class="amount">${r.count}</td>
+      <td class="amount">${r.accepted || 0}</td>
+      <td class="amount${r.refused ? ' bd-refused' : ''}">${r.refused || 0}</td>
+      <td class="amount">${formatAmount(r.debit)}</td>
+      <td class="amount">${r.refund ? formatAmount(r.refund) : '-'}</td>
+      <td class="amount">${formatAmount(r.net)}</td>
+      <td class="amount">${r.tips ? formatAmount(r.tips) : '-'}</td>`;
+
+    const nContracts = flat ? flat.length : new Set(groups.flatMap(g => g.lines.map(l => l.contract))).size;
+    const anyMerged = (flat || groups.flatMap(g => g.lines)).some(r => r.merged);
+    info.textContent = `${formatDay(from)} – ${formatDay(to)} · ${nContracts} contrat${nContracts !== 1 ? 's' : ''}` +
+      (groups ? ` · ${groups.length} ${mode.unit[groups.length > 1 ? 1 : 0]}` : '') +
+      (anyMerged ? ' · fusions appliquées' : '');
+
+    if ((flat && !flat.length) || (groups && !groups.length)) {
+      body.innerHTML = bdBy === 'workspace' && !workspaces.length
+        ? bdEmpty('Aucun profil', 'Créez-en un avec la roue dentée « Espace de travail ».')
+        : bdEmpty('Aucune transaction', 'Rien sur cette période.');
+    } else if (flat) {
+      // Vue a plat : le nombre de TPE sous le type de paiement.
+      body.innerHTML = flat.map(r => `<tr>
+        <td class="bd-label">${esc(contractLabel(r.contract))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}<span class="bd-id">${esc(r.detail || '')}</span></td>
+        ${figures(r)}${shareCell(r.net)}</tr>`).join('');
+    } else {
+      body.innerHTML = groups.map(g => {
+        // En TPE, l'identifiant brut reste visible a cote de l'alias.
+        const ident = bdBy === 'terminal' && g.key && g.key !== g.label ? g.key : '';
+        const sub = [g.detail, ident].filter(Boolean).join(' · ');
+        return `<tr class="bd-group"><td colspan="9">${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}</td></tr>` +
+          g.lines.map(r => `<tr class="bd-line">
+            <td class="bd-contract">${esc(contractLabel(r.contract))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
+          `<tr class="bd-subtotal"><td>Sous-total ${esc(g.label || '')}</td>${figures(g.subtotal)}${shareCell(g.subtotal.net)}</tr>`;
+      }).join('');
+    }
+    foot.innerHTML = `<tr><td>${esc(totalLabel)}</td>${figures(totals)}<td></td></tr>`;
+    bdLast = { by: bdBy, from, to, flat, groups, totals, totalLabel };
+  }
+
+  // CSV pour Excel (France) : separateur ";", virgule decimale, BOM UTF-8.
+  // Memes lignes que l'ecran : contrats, sous-totaux, total.
+  function exportBreakdown() {
+    if (!bdLast) return;
+    const mode = BD_MODES[bdLast.by];
+    const cell = v => {
+      const t = String(v == null ? '' : v);
+      return /[";\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+    };
+    const euros = c => ((c || 0) / 100).toFixed(2).replace('.', ',');
+    const nums = r => [r.count, r.accepted || 0, r.refused || 0, euros(r.debit), euros(r.refund), euros(r.net), euros(r.tips)];
+    const label = r => contractLabel(r.contract) + (r.merged ? ' (' + mergedList(r) + ')' : '');
+    const numHead = ['Transactions', 'Acceptees', 'Refusees', 'Encaissements', 'Remboursements', 'Net', 'Pourboires'];
+    let lines;
+    if (bdLast.flat) {
+      lines = [['Contrat', 'TPE', ...numHead],
+        ...bdLast.flat.map(r => [label(r), r.detail, ...nums(r)]),
+        [bdLast.totalLabel, '', ...nums(bdLast.totals)]];
+    } else {
+      lines = [[mode.group, 'Identifiant', 'Contrat', ...numHead]];
+      bdLast.groups.forEach(g => {
+        const ident = bdLast.by === 'workspace' ? '' : g.key;
+        g.lines.forEach(r => lines.push([g.label, ident, label(r), ...nums(r)]));
+        lines.push([g.label, ident, 'Sous-total', ...nums(g.subtotal)]);
+      });
+      lines.push([bdLast.totalLabel, '', '', ...nums(bdLast.totals)]);
+    }
+    const csv = '\ufeff' + lines.map(l => l.map(cell).join(';')).join('\r\n') + '\r\n';
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ventilation-contrats-${bdLast.by === 'contract' ? '' : bdLast.by + '-'}${bdLast.from}-${bdLast.to}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function initBreakdown() {
+    const seg = document.getElementById('bdBy');
+    // Sans espaces de travail (hote sans stockage), pas de ventilation par profil.
+    if (!WS_URL) seg.querySelector('[data-by="workspace"]').hidden = true;
+    // Fusions : masquees si l'hote n'a pas de stockage ; l'interrupteur est
+    // memorise par navigateur (confort, sans consequence sur les donnees).
+    const mergeOn = document.getElementById('bdMergeOn');
+    if (!MERGES_URL) {
+      document.querySelectorAll('#section-breakdown .bd-merge-ctl').forEach(el => { el.hidden = true; });
+    } else {
+      try { mergeOn.checked = localStorage.getItem(MERGES_OFF_PREF) !== '1'; } catch (e) { /* stockage bloque */ }
+      mergeOn.addEventListener('change', () => {
+        try { localStorage.setItem(MERGES_OFF_PREF, mergeOn.checked ? '0' : '1'); } catch (e) { /* idem */ }
+        loadBreakdown();
+      });
+    }
+    seg.addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      bdBy = btn.dataset.by;
+      seg.querySelectorAll('.seg-btn').forEach(b => {
+        const on = b === btn;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+      loadBreakdown();
+    });
+    const period = document.getElementById('bdPeriod');
+    period.addEventListener('change', () => {
+      const custom = period.value === 'custom';
+      document.querySelectorAll('#section-breakdown .bd-custom').forEach(f => { f.hidden = !custom; });
+      if (custom && !document.getElementById('bdFrom').value) {
+        const [from, to] = [new Date(), new Date()];
+        from.setDate(1);
+        const iso = d => ymd(d).replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3');
+        document.getElementById('bdFrom').value = iso(from);
+        document.getElementById('bdTo').value = iso(to);
+      }
+      loadBreakdown();
+    });
+    ['bdFrom', 'bdTo'].forEach(id => document.getElementById(id).addEventListener('change', loadBreakdown));
   }
 
   // --- Sparklines ---
@@ -528,6 +1225,15 @@ const App = (() => {
   // --- Theme ---
 
   function initTheme() {
+    // Dans Nextcloud, le theme suit celui de l'utilisateur (body[data-themes]
+    // : light, dark, ou default = celui du systeme) ; pas de bouton propre.
+    if (IN_NEXTCLOUD) {
+      const themes = document.body.dataset.themes || '';
+      const dark = themes.includes('dark') ||
+        (!themes.includes('light') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      THEME_HOST.classList.toggle('light', !dark);
+      return;
+    }
     const saved = localStorage.getItem('nepting-theme');
     if (saved === 'light') {
       document.body.classList.add('light');
@@ -549,7 +1255,7 @@ const App = (() => {
   // l'interface : un seul endroit a modifier, et le basculement clair/sombre
   // reste coherent.
   function cssVar(name) {
-    return getComputedStyle(document.body).getPropertyValue(name).trim();
+    return getComputedStyle(THEME_HOST).getPropertyValue(name).trim();
   }
 
   function getChartColors() {
@@ -723,6 +1429,12 @@ const App = (() => {
 
   async function renderFilters() {
     const data = await api('/api/filters');
+    // Les listes sont rechargees a chaque changement d'espace de travail :
+    // on repart de la seule option "Tous" (sinon les valeurs s'empilent).
+    ['filterType', 'filterScheme', 'filterTerminal'].forEach(id => {
+      const sel = document.getElementById(id);
+      while (sel.options.length > 1) sel.remove(1);
+    });
     const typeSelect = document.getElementById('filterType');
     data.types.forEach(t => {
       const opt = document.createElement('option');
@@ -932,7 +1644,7 @@ const App = (() => {
 
   function exportCSV() {
     const params = getFilterParams();
-    window.location.href = '/api/transactions/export?' + params;
+    window.location.href = apiUrl(withWorkspace('/api/transactions/export?' + params));
   }
 
   // --- Transaction detail modal ---
@@ -949,6 +1661,11 @@ const App = (() => {
     document.getElementById('modalTitle').textContent = 'Transaction ' + (tx.uuid || '').slice(0, 12) + '...';
 
     let html = '<div class="detail-grid">';
+
+    // Le ticket commercant passe en tete : c'est ce que l'on vient chercher en
+    // cliquant une transaction (justificatif). Avant, il etait relegue sous
+    // six blocs techniques et ne pouvait pas etre enregistre.
+    html += merchantTicketSection(tx);
 
     html += `<div class="detail-section">
       <h4>Transaction</h4>
@@ -1012,12 +1729,6 @@ const App = (() => {
       ${detailRow('Magasin', tx.store_label)}
     </div>`;
 
-    if (tx.merchant_ticket) {
-      html += `<div class="detail-section ticket-section">
-        <h4>Ticket commercant</h4>
-        <div class="ticket">${esc(tx.merchant_ticket)}</div>
-      </div>`;
-    }
     if (tx.customer_ticket) {
       html += `<div class="detail-section ticket-section">
         <h4>Ticket client</h4>
@@ -1027,8 +1738,103 @@ const App = (() => {
 
     html += '</div>';
 
-    document.getElementById('modalBody').innerHTML = html;
+    const body = document.getElementById('modalBody');
+    body.innerHTML = html;
+    // Pas d'onclick en ligne (CSP script-src 'self') : liaison apres rendu.
+    const save = body.querySelector('[data-ticket-action="save"]');
+    if (save) save.addEventListener('click', () => saveTicket(tx));
+    const print = body.querySelector('[data-ticket-action="print"]');
+    if (print) print.addEventListener('click', () => printTicket(tx, print));
     document.getElementById('modalOverlay').classList.add('active');
+  }
+
+  // --- Ticket commercant : affichage, enregistrement, impression ---
+
+  function merchantTicketSection(tx) {
+    if (!tx.merchant_ticket) {
+      return `<div class="detail-section ticket-section merchant-ticket">
+        <h4>Ticket commercant</h4>
+        <p class="ticket-missing">Ticket non transmis par le terminal pour cette transaction.</p>
+      </div>`;
+    }
+    return `<div class="detail-section ticket-section merchant-ticket">
+      <div class="ticket-head">
+        <h4>Ticket commercant</h4>
+        <div class="ticket-actions">
+          <button type="button" class="btn btn-small" data-ticket-action="save" title="Telecharger le ticket au format texte">Enregistrer (.txt)</button>
+          <button type="button" class="btn btn-small" data-ticket-action="print" title="Imprimer, ou choisir Enregistrer au format PDF">Imprimer / PDF</button>
+        </div>
+      </div>
+      <div class="ticket">${esc(tx.merchant_ticket)}</div>
+    </div>`;
+  }
+
+  // Nom de fichier stable et sans caractere exotique : date locale du TPE +
+  // identifiant de transaction (a defaut le debut de l'UUID).
+  function ticketFileName(tx, ext) {
+    const day = String(tx.date_time || '').replace(/\D/g, '').slice(0, 12);
+    const id = String(tx.transaction_id || tx.uuid || 'transaction').replace(/[^0-9A-Za-z_-]/g, '').slice(0, 40);
+    return `ticket-commercant-${day ? day + '-' : ''}${id}.${ext}`;
+  }
+
+  // En-tete ajoute au fichier : le ticket brut ne nomme pas toujours le
+  // commercant ni la date complete, utiles pour classer le justificatif.
+  function ticketText(tx) {
+    const lines = [
+      'Commercant : ' + (tx.merchant || tx.id_merchant || '-'),
+      'Date : ' + formatDate(tx.date_time),
+      'Montant : ' + formatAmount(tx.amount) + ' (' + (tx.transaction_type || '-') + ', ' + (tx.transaction_status || '-') + ')',
+      'Transaction : ' + (tx.transaction_id || '-') + ' / ' + (tx.uuid || '-'),
+      ''.padEnd(32, '-'),
+      tx.merchant_ticket
+    ];
+    return lines.join('\n') + '\n';
+  }
+
+  function saveTicket(tx) {
+    // BOM UTF-8 : le Bloc-notes Windows affiche alors correctement les accents.
+    const blob = new Blob(['\ufeff' + ticketText(tx).replace(/\n/g, '\r\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = ticketFileName(tx, 'txt');
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Impression dans un iframe cache plutot que window.print() : la page
+  // (dashboard ou Nextcloud) n'est pas imprimee, seul le ticket l'est, et le
+  // dialogue du navigateur propose "Enregistrer au format PDF". Le contenu
+  // est insere par textContent : aucune donnee de notification n'est
+  // interpretee comme du HTML.
+  function printTicket(tx, trigger) {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument;
+    doc.open();
+    doc.write('<!doctype html><html><head><meta charset="utf-8"><title></title></head><body></body></html>');
+    doc.close();
+    doc.title = ticketFileName(tx, 'pdf').replace(/\.pdf$/, '');
+    const style = doc.createElement('style');
+    style.textContent = '@page{margin:12mm}body{margin:0;font:12px/1.45 "Courier New",monospace;color:#000}' +
+      'pre{white-space:pre-wrap;margin:0;max-width:80mm}';
+    doc.head.appendChild(style);
+    const pre = doc.createElement('pre');
+    pre.textContent = ticketText(tx);
+    doc.body.appendChild(pre);
+    const cleanup = () => setTimeout(() => frame.remove(), 500);
+    frame.contentWindow.addEventListener('afterprint', cleanup);
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
+    // Le focus reste sinon dans l'iframe : Echap ne fermerait plus la fiche.
+    window.focus();
+    if (trigger) trigger.focus();
+    // Navigateurs sans afterprint : retrait differe.
+    setTimeout(cleanup, 60000);
   }
 
   // --- Session detail modal ---
@@ -1635,6 +2441,7 @@ const App = (() => {
     transactions: ['Suivi', 'Transactions'],
     sessions: ['Suivi', 'Remises'],
     stats: ['Suivi', 'Statistiques'],
+    breakdown: ['Suivi', 'Ventilations'],
     notifications: ['Administration', 'Journal des notifications'],
     settings: ['Administration', 'Configuration']
   };
@@ -1655,6 +2462,7 @@ const App = (() => {
 
         if (tab.dataset.tab === 'sessions') loadSessions();
         if (tab.dataset.tab === 'stats') loadCharts();
+        if (tab.dataset.tab === 'breakdown') loadBreakdown();
         if (tab.dataset.tab === 'notifications') loadNotifications();
         if (tab.dataset.tab === 'settings') loadSettings();
       });
@@ -1671,6 +2479,8 @@ const App = (() => {
         loadTransactions();
       } else if (activeTab === 'sessions') {
         loadSessions();
+      } else if (activeTab === 'breakdown') {
+        loadBreakdown();
       } else if (activeTab === 'notifications') {
         loadNotifications();
       }
@@ -1736,7 +2546,22 @@ const App = (() => {
     replayNotification: (el) => replayNotification(el.dataset.id),
     deleteMerchant: (el) => deleteMerchant(el.dataset.id),
     merchantInfo: (el) => showMerchantInfo(el.dataset.merchantId, el.dataset.merchantLabel),
-    toggleChartTable: (el) => toggleChartTable(el)
+    toggleChartTable: (el) => toggleChartTable(el),
+    exportBreakdown: () => exportBreakdown(),
+    manageMerges: () => openMergeManager(),
+    newMerge: () => guard('Chargement des contrats', () => renderMergeEditor(-1)),
+    editMerge: (el) => guard('Chargement des contrats', () => renderMergeEditor(Number(el.dataset.index))),
+    cancelMerge: () => { mergeEditing = null; document.getElementById('modalTitle').textContent = 'Fusions de contrats'; renderMergeManager(); },
+    saveMerge: () => saveMerge(),
+    deleteMerge: (el) => deleteMerge(Number(el.dataset.index)),
+    manageWorkspaces: () => openWorkspaceManager(),
+    newWorkspace: () => guard('Chargement des commerçants', () => renderWorkspaceEditor(null)),
+    editWorkspace: (el) => guard('Chargement des commerçants', () =>
+      renderWorkspaceEditor(workspaces.find(w => String(w.id) === el.dataset.id))),
+    cancelWorkspace: () => openWorkspaceManager(),
+    saveWorkspace: () => saveWorkspace(),
+    deleteWorkspace: (el) => deleteWorkspace(el.dataset.id),
+    useWorkspace: (el) => switchWorkspace(el.dataset.id).then(renderWorkspaceManager)
   };
 
   function initActions() {
@@ -1988,6 +2813,12 @@ const App = (() => {
     initActions();
     loadVisibleColumns();
     renderTransactionThead();
+    initWorkspaces();
+    initBreakdown();
+    // L'espace actif doit etre connu avant le premier chargement ; une liste
+    // indisponible n'empeche pas le dashboard de s'afficher (tout le
+    // perimetre).
+    await guard('Chargement des espaces de travail', loadWorkspaces);
     // guard() absorbe deja les erreurs : un appel en echec n'empeche plus les
     // deux autres de s'afficher.
     await Promise.all([loadStats(), loadFilters(), loadTransactions()]);

@@ -137,6 +137,158 @@ test('seuls les commercants declares sont visibles, l\'ingestion garde tout', ()
   assert.equal(db.getStats().merchantCount, 1);
 });
 
+test('perimetre Nextcloud : un utilisateur ne voit que ses commercants', () => {
+  const autre = '72100000000000001';
+  const ajout = db.addMerchant(autre, 'Autre');
+  db.ingestIPN({ transactionList: [
+    tx('s-moi', { serialNumber: 'SN-S1', scheme: 'SCOPE-MOI' }),
+    tx('s-autre', { idMerchant: autre, serialNumber: 'SN-S2', scheme: 'SCOPE-AUTRE' })
+  ] });
+
+  const seul = db.withScope([autre], () => ({
+    moi: db.getTransaction('s-moi'),
+    autre: db.getTransaction('s-autre'),
+    schemes: db.getStatsSchemes().map(s => s.scheme),
+    merchants: db.getMerchants().map(m => m.merchant_id),
+    count: db.getStats().merchantCount,
+    visibleMoi: db.isMerchantVisible(MERCHANT)
+  }));
+  assert.equal(seul.moi, undefined);
+  assert.ok(seul.autre);
+  assert.ok(seul.schemes.includes('SCOPE-AUTRE') && !seul.schemes.includes('SCOPE-MOI'));
+  assert.deepEqual(seul.merchants, [autre]);
+  assert.equal(seul.count, 1);
+  assert.equal(seul.visibleMoi, false);
+
+  // Liste vide : rien. Le suffixe serveur est accepte dans le perimetre aussi.
+  assert.equal(db.withScope([], () => db.getStats().total), 0);
+  assert.ok(db.withScope([MERCHANT + '--135'], () => db.getTransaction('s-moi')));
+  // Un identifiant attribue mais non declare en Configuration reste masque.
+  assert.equal(db.withScope(['79999999999999999'], () => db.getStats().total), 0);
+
+  // Hors withScope (ou apres une exception), le perimetre est leve.
+  assert.throws(() => db.withScope([autre], () => { throw new Error('x'); }));
+  assert.ok(db.getTransaction('s-moi') && db.getTransaction('s-autre'));
+  assert.throws(() => db.withScope([autre], async () => 1), /asynchrone/);
+  db.deleteMerchant(ajout.lastInsertRowid);
+});
+
+test('espace de travail : filtre par commercant ou par terminal, sans sortir du perimetre', () => {
+  const autre = '72100000000000002';
+  const ajout = db.addMerchant(autre, 'Autre');
+  db.ingestIPN({ transactionList: [
+    tx('w-a1', { serialNumber: 'SN-WA1', posAlias: 'NLSA-A1' }),
+    tx('w-a2', { serialNumber: 'SN-WA2' }),
+    tx('w-b1', { idMerchant: autre, serialNumber: 'SN-WB1' })
+  ] });
+  db.ingestISN({ sessionNumber: 901, terminalIdentification: 'NLSA-A1', idMerchant: MERCHANT,
+    dateTime: '20260902180000' });
+  const uuids = () => db.getTransactions({ limit: 500 }).transactions
+    .map(t => t.uuid).filter(u => u.startsWith('w-')).sort();
+  const sessionsSeen = () => db.getSessions({ limit: 500 }).sessions.map(s => s.session_number);
+
+  // Commercant seul.
+  assert.deepEqual(db.withScope(null, uuids, { merchants: [autre], terminals: [] }), ['w-b1']);
+  // Terminal seul : sa remise (designee par l'alias NLSA) suit.
+  const parTerminal = db.withScope(null, () => ({ tx: uuids(), sess: sessionsSeen() }),
+    { merchants: [], terminals: ['SN-WA1'] });
+  assert.deepEqual(parTerminal.tx, ['w-a1']);
+  assert.ok(parTerminal.sess.includes(901));
+  // Union commercant + terminal ; identifiant avec suffixe serveur accepte.
+  assert.deepEqual(db.withScope(null, uuids, { merchants: [autre + '--111'], terminals: ['SN-WA2'] }),
+    ['w-a2', 'w-b1']);
+  // L'espace ne donne aucun droit : hors perimetre, rien.
+  assert.deepEqual(db.withScope([MERCHANT], uuids, { merchants: [autre], terminals: [] }), []);
+  // Stats et filtres suivent l'espace.
+  assert.equal(db.withScope(null, () => db.getFilterOptions().terminals.length,
+    { merchants: [], terminals: ['SN-WA1'] }), 1);
+  // Apres coup, plus de filtre.
+  assert.deepEqual(uuids(), ['w-a1', 'w-a2', 'w-b1']);
+  db.deleteMerchant(ajout.lastInsertRowid);
+});
+
+test('ventilations : par TPE, commercant et type de paiement sur une periode', () => {
+  db.ingestIPN({ transactionList: [
+    tx('v-1', { serialNumber: 'SN-V1', posAlias: 'Bar', scheme: 'CB', inputMode: 'EMV_CONTACTLESS', merchantContract: 'C-100', amount: 1000, dateTime: '20261101100000', tipsAmount: 200 }),
+    tx('v-2', { serialNumber: 'SN-V1', posAlias: 'Bar', scheme: 'CB', inputMode: 'EMV_CONTACTLESS', merchantContract: 'C-100', amount: 300, dateTime: '20261102100000', transactionType: 'REFUND' }),
+    tx('v-3', { serialNumber: 'SN-V2', scheme: 'CB', inputMode: 'ICC', merchantContract: 'C-200', amount: 500, dateTime: '20261103100000', transactionStatus: 'REFUSED' }),
+    tx('v-4', { serialNumber: 'SN-V2', scheme: 'CB', inputMode: 'ICC', merchantContract: 'C-200', amount: 700, dateTime: '20261201100000' })
+  ] });
+  const parTpe = db.getBreakdown({ by: 'terminal', from: '20261101', to: '20261130' });
+  const bar = parTpe.rows.find(r => r.key === 'SN-V1');
+  assert.equal(bar.label, 'Bar');
+  assert.deepEqual([bar.count, bar.debit, bar.refund, bar.net, bar.tips], [2, 1000, 300, 700, 200]);
+  const v2 = parTpe.rows.find(r => r.key === 'SN-V2');
+  // Hors periode (decembre) exclu ; refusee comptee mais sans montant.
+  assert.deepEqual([v2.count, v2.refused, v2.net], [1, 1, 0]);
+
+  // Contrat = type de paiement (marque + mode de lecture), pas le numero de
+  // contrat commercant : contact et sans contact sont separes.
+  const parContrat = db.getBreakdown({ by: 'contract', from: '20261101', to: '20261231' });
+  assert.equal(parContrat.rows.find(r => r.key === 'CB/CONTACT').net, 700);
+  assert.equal(parContrat.rows.find(r => r.key === 'CB/SANS_CONTACT').net, 700);
+  // Libelle declare en Configuration plutot que le nom transmis.
+  const parCom = db.getBreakdown({ by: 'merchant', from: '20261101', to: '20261231' });
+  assert.equal(parCom.rows.find(r => r.key === MERCHANT).label, 'Test');
+  assert.equal(parCom.totals.net, parContrat.totals.net);
+  // L'espace de travail s'applique aussi.
+  const filtre = db.withScope(null, () => db.getBreakdown({ by: 'terminal', from: '20261101', to: '20261231' }),
+    { merchants: [], terminals: ['SN-V2'] });
+  assert.deepEqual(filtre.rows.map(r => r.key), ['SN-V2']);
+  assert.throws(() => db.getBreakdown({ by: 'x', from: '20261101', to: '20261130' }));
+
+  // Decoupage par contrat a l'interieur de chaque TPE : sous-totaux = lignes
+  // du groupe, somme = total.
+  db.ingestIPN({ transactionList: [
+    tx('v-5', { serialNumber: 'SN-V1', posAlias: 'Bar', scheme: 'American Express', inputMode: 'MAGSTRIPE', merchantContract: 'AMEX-9', amount: 400, dateTime: '20261105100000' })
+  ] });
+  const ventile = db.getBreakdown({ by: 'terminal', from: '20261101', to: '20261130', split: 'contract' });
+  assert.equal(ventile.split, 'contract');
+  const barLignes = ventile.rows.filter(r => r.key === 'SN-V1');
+  assert.deepEqual(barLignes.map(r => r.contract).sort(), ['AMERICAN_EXPRESS/PISTE', 'CB/SANS_CONTACT']);
+  assert.equal(barLignes.reduce((a, r) => a + r.net, 0), 1100);
+  assert.equal(ventile.rows.reduce((a, r) => a + r.net, 0), ventile.totals.net);
+});
+
+test('espaces de travail : enregistrement et validation', () => {
+  const ws = require('../services/workspaces');
+  assert.throws(() => ws.normalizeWorkspace({ name: '', merchants: ['1'] }), /Nom requis/);
+  assert.throws(() => ws.normalizeWorkspace({ name: 'Vide' }), /au moins un/);
+  assert.throws(() => ws.normalizeWorkspace({ name: 'X', merchants: ["1' OR 1=1"] }), /invalide/);
+  const clean = ws.normalizeWorkspace({ name: '  Bar   GINA ', merchants: [MERCHANT, MERCHANT], terminals: ['000*****279'] });
+  assert.deepEqual(clean, { name: 'Bar GINA', merchants: [MERCHANT], terminals: ['000*****279'] });
+
+  const created = db.createWorkspace(clean);
+  assert.equal(db.listWorkspaces().length, 1);
+  assert.equal(db.updateWorkspace(created.id, { ...clean, name: 'Bar' }).name, 'Bar');
+  assert.equal(db.updateWorkspace(9999, clean), null);
+  assert.ok(db.deleteWorkspace(created.id));
+  assert.equal(db.listWorkspaces().length, 0);
+
+  assert.deepEqual(ws.parseViewQuery({}), { view: null });
+  assert.deepEqual(ws.parseViewQuery({ wsm: 'a1,a1', wst: '' }).view, { merchants: ['a1'], terminals: [] });
+  assert.ok(ws.parseViewQuery({ wsm: 'a b' }).error);
+});
+
+test('fusions de contrats : validation et enregistrement', () => {
+  const ws = require('../services/workspaces');
+  assert.throws(() => ws.normalizeMerges({}), /Liste de fusions/);
+  assert.throws(() => ws.normalizeMerges({ merges: [{ name: '', contracts: ['A', 'B'] }] }), /Nom/);
+  assert.throws(() => ws.normalizeMerges({ merges: [{ name: 'CB', contracts: ['A'] }] }), /deux contrats/);
+  assert.throws(() => ws.normalizeMerges({ merges: [{ name: 'CB', contracts: ['A', 'B,C'] }] }), /invalide/);
+  assert.throws(() => ws.normalizeMerges({ merges: [
+    { name: 'CB', contracts: ['A', 'B'] }, { name: 'Autre', contracts: ['B', 'C'] }] }), /deux fusions/);
+  // '' = transactions sans contrat, fusionnable comme les autres.
+  const clean = ws.normalizeMerges({ merges: [{ name: '  CB  ', contracts: ['1234567', ' 7654321 ', '1234567', ''] }] });
+  assert.deepEqual(clean, [{ name: 'CB', contracts: ['1234567', '7654321', ''] }]);
+
+  assert.deepEqual(db.getContractMerges(), []);
+  db.setContractMerges(clean);
+  assert.deepEqual(db.getContractMerges(), clean);
+  db.setContractMerges([]);
+  assert.deepEqual(db.getContractMerges(), []);
+});
+
 test('journal : rejets, erreurs et IPN vides ressortent comme a regarder', () => {
   db.logNotification('IPN', { uuid: 'a' }, '10.0.0.1', 200, 'inserted=1 updated=0 total=1');
   db.logNotification('IPN', { autre: 1 }, '10.0.0.1', 200, 'inserted=0 updated=0 total=0');

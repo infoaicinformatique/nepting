@@ -6,6 +6,7 @@ const db = require('./services/database');
 const backup = require('./services/backup');
 const monitoring = require('./services/monitoring');
 const { parsePreciseJson } = require('./services/precise-json');
+const workspaces = require('./services/workspaces');
 const { ingestTransaction, ingestSession, dashboardRouter } = require('./routes/api');
 
 const app = express();
@@ -281,6 +282,87 @@ function dashboardAuth(req, res, next) {
   res.redirect('/login.html');
 }
 
+// --- API de service : app Nextcloud ---
+// Le serveur Nextcloud relaie les lectures du dashboard pour ses utilisateurs
+// (le navigateur ne parle jamais au backoffice). Il s'authentifie par
+// NEXTCLOUD_API_KEY, distincte de la cle d'ingestion detenue par n8n, et
+// annonce dans X-Nepting-Merchants les commercants attribues a l'utilisateur
+// ("*" = tous les commercants declares, pour les administrateurs Nextcloud).
+// Lecture seule et liste blanche : le journal, la surveillance, les
+// sauvegardes, le rejeu et la gestion des commercants restent au dashboard
+// d'exploitation.
+const NEXTCLOUD_API_KEY = process.env.NEXTCLOUD_API_KEY || '';
+const SERVICE_PATHS = [
+  /^\/transactions(\/export|\/[^/]+)?$/,
+  /^\/sessions(\/\d+(\/transactions)?)?$/,
+  /^\/stats(\/(daily|schemes|terminals|breakdown))?$/,
+  /^\/filters$/,
+  /^\/merchants(\/[^/]+\/info)?$/
+];
+const MERCHANT_SCOPE_RE = /^[0-9A-Za-z_-]{1,64}$/;
+
+function parseMerchantScope(header) {
+  if (header === undefined) return { error: 'X-Nepting-Merchants requis' };
+  const value = String(header).trim();
+  if (value === '*') return { keys: null };
+  // Liste vide : aucun commercant attribue, l'utilisateur ne voit rien.
+  const keys = value ? value.split(',').map(k => k.trim()).filter(Boolean) : [];
+  if (keys.length > 200 || !keys.every(k => MERCHANT_SCOPE_RE.test(k))) {
+    return { error: 'X-Nepting-Merchants invalide' };
+  }
+  return { keys };
+}
+
+function serviceAuth(req, res, next) {
+  const auth = req.headers.authorization;
+  if (!auth || !/^Bearer\s/i.test(auth)) return next();
+  // Une requete qui porte un Bearer est traitee ici et jamais par la session.
+  if (!NEXTCLOUD_API_KEY || !safeEqual(auth.replace(/^Bearer\s+/i, ''), NEXTCLOUD_API_KEY)) {
+    logger.warn('Cle de service refusee', { ip: req.ip, path: req.path });
+    return res.status(401).json({ error: 'Cle de service invalide' });
+  }
+  if (req.method !== 'GET' || !SERVICE_PATHS.some(re => re.test(req.path))) {
+    return res.status(403).json({ error: 'Operation non autorisee pour l\'app Nextcloud' });
+  }
+  const scope = parseMerchantScope(req.headers['x-nepting-merchants']);
+  if (scope.error) return res.status(400).json({ error: scope.error });
+
+  const ws = workspaces.parseViewQuery(req.query);
+  if (ws.error) return res.status(400).json({ error: ws.error });
+
+  req.service = { user: String(req.headers['x-nepting-user'] || '').slice(0, 64) || null };
+  runScopedRead(req, res, next, scope.keys, ws.view);
+}
+
+// Le routeur et ses gestionnaires de lecture sont synchrones : perimetre et
+// espace de travail sont poses autour de leur execution complete (withScope
+// refuse un traitement asynchrone).
+function runScopedRead(req, res, next, keys, view) {
+  db.withScope(keys, () => {
+    dashboardRouter(req, res, err => {
+      if (err) return next(err);
+      res.status(404).json({ error: 'Introuvable' });
+    });
+  }, view);
+  if (!res.headersSent) {
+    logger.error('Reponse de lecture non emise de facon synchrone', { path: req.path });
+  }
+}
+
+// Dashboard autonome : un espace de travail (?wsm= / ?wst=) ne s'applique
+// qu'aux lectures de la liste SERVICE_PATHS, toutes synchrones. Les autres
+// routes (journal, sauvegardes, ecritures) l'ignorent et passent telles
+// quelles, asynchrones comprises.
+function dashboardWithWorkspace(req, res, next) {
+  if (req.method !== 'GET' || !SERVICE_PATHS.some(re => re.test(req.path))) {
+    return dashboardRouter(req, res, next);
+  }
+  const ws = workspaces.parseViewQuery(req.query);
+  if (ws.error) return res.status(400).json({ error: ws.error });
+  if (!ws.view) return dashboardRouter(req, res, next);
+  runScopedRead(req, res, next, null, ws.view);
+}
+
 // Defense en profondeur au-dessus de SameSite=Strict : on refuse une requete
 // mutante dont l'Origin annonce un autre site.
 function sameOriginOnly(req, res, next) {
@@ -341,6 +423,9 @@ app.get('/logout', (req, res) => {
 app.post('/api/transactions', ingestRateLimit, apiKeyAuth, preciseJsonBody, ingestTransaction);
 app.post('/api/sessions', ingestRateLimit, apiKeyAuth, preciseJsonBody, ingestSession);
 
+// 4 bis. API de lecture de l'app Nextcloud (cle de service, voir serviceAuth)
+app.use('/api', serviceAuth);
+
 // 5. Dashboard auth for everything below
 app.use(dashboardAuth);
 app.use(sameOriginOnly);
@@ -383,7 +468,7 @@ app.post('/change-password', (req, res) => {
 app.use(express.static(path.join(__dirname, 'public')));
 
 // 8. Protected dashboard API routes
-app.use('/api', dashboardRouter);
+app.use('/api', dashboardWithWorkspace);
 
 // 9. Gestionnaire d'erreurs : toute exception non rattrapee donne une reponse
 // JSON propre plutot qu'une trace Express.

@@ -1,0 +1,61 @@
+/* =========================================================================
+   App Nextcloud : ajustements propres a l'integration (ajoutes par
+   nextcloud/build.js apres style.css cantonne a #nepting-root).
+
+   Les surfaces, l'encre, les traits et l'accent suivent les variables du
+   theme Nextcloud de l'utilisateur (clair, sombre, couleur de l'instance) :
+   l'app se fond dans le Nextcloud du client. Les couleurs de donnees
+   (series, statuts accepte / refuse) restent celles de la palette validee
+   de style.css, en version claire ou sombre selon le theme.
+   La double selection #nepting-root, #nepting-root.light l'emporte sur la
+   variante .light de style.css (meme specificite, declaree apres).
+   ========================================================================= */
+
+#nepting-root,
+#nepting-root.light {
+  --plane: var(--color-background-hover);
+  --surface: var(--color-main-background);
+  --surface-raised: var(--color-background-dark);
+  --surface-sunken: var(--color-background-hover);
+  --text: var(--color-main-text);
+  --text-muted: var(--color-text-maxcontrast);
+  --text-dim: var(--color-text-maxcontrast);
+  --border: var(--color-border);
+  --border-strong: var(--color-border-dark);
+  --accent: var(--color-primary-element);
+  --accent-hover: var(--color-primary-element-hover);
+  --accent-wash: var(--color-primary-element-light);
+  --font-ui: var(--font-face);
+  --radius-sm: var(--border-radius, 8px);
+  --radius: var(--border-radius-large, 12px);
+
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+}
+
+/* Le gabarit vit dans #content (sous l'en-tete Nextcloud) : la hauteur est
+   celle du conteneur, plus celle de la fenetre. */
+#nepting-root .app { min-height: 0; height: 100%; }
+#nepting-root .rail { height: 100%; }
+#nepting-root .content { height: 100%; overflow: auto; }
+
+/* Le nom de l'app figure deja dans l'en-tete Nextcloud. */
+#nepting-root .brand { display: none; }
+
+/* Les styles globaux de Nextcloud (min-height, marges des champs et
+   boutons) ne doivent pas deformer les barres d'outils du dashboard. */
+#nepting-root input,
+#nepting-root select,
+#nepting-root button { margin: 0; min-height: 0; }
+#nepting-root .btn { min-height: 34px; }
+
+/* Cases a cocher de l'editeur d'espaces : Nextcloud leur donne une taille
+   de zone cliquable qui decale le libelle sur une autre ligne. */
+#nepting-root .ws-check input[type="checkbox"] {
+  width: 16px; height: 16px; min-height: 0; padding: 0; flex: none;
+  accent-color: var(--color-primary-element);
+}
+#nepting-root .ws-check { align-items: center; }
+/* Selecteur d'espace : le remplissage de Nextcloud tronquait le libelle. */
+#nepting-root .ws-row select { padding: 4px 6px; height: 34px; }

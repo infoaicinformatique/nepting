@@ -121,6 +121,17 @@ CREATE TABLE IF NOT EXISTS merchants (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+-- Espaces de travail du dashboard autonome : selections nommees de
+-- commercants et de terminaux (JSON : tableaux de chaines).
+CREATE TABLE IF NOT EXISTS workspace_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  merchants TEXT NOT NULL DEFAULT '[]',
+  terminals TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
 -- Cle/valeur persistante (volume Docker) : hash du mot de passe dashboard,
 -- horodatage du dernier changement (revocation des sessions), etc.
 CREATE TABLE IF NOT EXISTS app_settings (

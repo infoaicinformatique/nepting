@@ -26,6 +26,7 @@ app/test/                 tests unitaires node:test (hors image)
 app/db/schema.sql         CREATE TABLE IF NOT EXISTS (les ajouts de colonne
                           passent par addColumnIfMissing dans database.js)
 app/public/js/app.js      tout le front, module App (IIFE)
+nextcloud/                app Nextcloud native (PHP) + build.js qui y injecte le front
 n8n-workflow-*.json       webhook Nepting -> n8n -> POST vers le backoffice
 API-IPN/ISN-Specifications.md  specs Nepting de reference
 scripts/                  verifications de bout en bout (voir plus bas)
@@ -91,6 +92,19 @@ syntaxique minimale. En local sans Docker, le serveur exige
 - **Sauvegarde** : toujours `db.backupTo()` (API sqlite3_backup), jamais une
   copie du `.sqlite` seul (les donnees recentes sont dans le `-wal`).
 - **Mot de passe** : la base fait foi, `AUTH_PASS` ne sert qu'a l'amorcage.
+- **App Nextcloud** : app.js tourne aussi dans Nextcloud (`#nepting-root`,
+  `data-mode="nextcloud"`). Passer par `apiUrl()` / `requestHeaders()` pour
+  tout appel, `THEME_HOST` pour les variables CSS ; marquer
+  `data-standalone-only` ce qui n'a pas de sens dans Nextcloud. Toute route
+  ajoutee a l'API de service doit l'etre dans `SERVICE_PATHS` (server.js) ET
+  dans la liste blanche d'`ApiController.php`.
+- **Ventilations** : "contrat" = type de paiement (marque + mode de
+  lecture, cle `PAYMENT_TYPE`), jamais `merchant_contract`. Les fusions de
+  contrats sont un affichage cote client, les sommes restent celles du serveur.
+- **Espaces de travail** : filtre de confort (`?wsm=` / `?wst=`) pose
+  par-dessus le perimetre, jamais a sa place. Toute nouvelle lecture passe
+  par les vues `visible_*` et en herite ; cote front, `api()` l'ajoute seul
+  (`noWorkspace` pour lire tout le perimetre, ex. l'editeur d'espaces).
 - **Front** : toute donnee issue d'une notification passe par `esc()`. CSP
   stricte (`script-src 'self'`) : pas de script en ligne ni de CDN. Les boutons
   de navigation gardent `class="tab"` + `data-tab`, les sections `#section-<nom>`.

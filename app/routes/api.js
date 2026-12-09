@@ -3,6 +3,7 @@ const db = require('../services/database');
 const backup = require('../services/backup');
 const monitoring = require('../services/monitoring');
 const logger = require('../services/logger');
+const workspaces = require('../services/workspaces');
 
 // --- Ingestion handlers (applied with apiKeyAuth + rateLimit in server.js) ---
 
@@ -239,9 +240,13 @@ dashboardRouter.get('/stats', (req, res) => {
     };
     // Alertes de surveillance en cours (sauvegarde, erreurs d'ingestion...) :
     // le bandeau du dashboard les montre aussi, webhook configure ou non.
-    stats.monitoring = monitoring.activeAlerts();
-    // Compteur du rail "Journal" : notifications a regarder.
-    stats.notificationIssues = db.countNotificationIssues();
+    // L'app Nextcloud (req.service) sert les equipes du client : l'etat du
+    // serveur et le journal technique ne les concernent pas.
+    if (!req.service) {
+      stats.monitoring = monitoring.activeAlerts();
+      // Compteur du rail "Journal" : notifications a regarder.
+      stats.notificationIssues = db.countNotificationIssues();
+    }
 
     res.json(stats);
   } catch (err) {
@@ -273,6 +278,27 @@ dashboardRouter.get('/stats/terminals', (req, res) => {
     res.json(db.getStatsTerminals());
   } catch (err) {
     logger.error('GET stats/terminals failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Ventilation de la periode par TPE, commercant ou contrat. Periode en jours
+// locaux du terminal (AAAAMMJJ), 400 si absente ou incoherente.
+dashboardRouter.get('/stats/breakdown', (req, res) => {
+  const { by, from, to, split } = req.query;
+  if (split !== undefined && split !== 'contract') {
+    return res.status(400).json({ error: 'Parametre split : contract' });
+  }
+  if (!['terminal', 'merchant', 'contract'].includes(by)) {
+    return res.status(400).json({ error: 'Parametre by : terminal, merchant ou contract' });
+  }
+  if (!/^\d{8}$/.test(from || '') || !/^\d{8}$/.test(to || '') || from > to) {
+    return res.status(400).json({ error: 'Periode invalide (from et to au format AAAAMMJJ)' });
+  }
+  try {
+    res.json(db.getBreakdown({ by, from, to, split }));
+  } catch (err) {
+    logger.error('GET stats/breakdown failed', { error: err.message });
     res.status(500).json({ error: err.message });
   }
 });
@@ -374,8 +400,62 @@ dashboardRouter.post('/merchants', (req, res) => {
   }
 });
 
+// --- Espaces de travail (dashboard autonome ; Nextcloud a les siens) ---
+
+dashboardRouter.get('/workspaces', (req, res) => {
+  res.json({ workspaces: db.listWorkspaces() });
+});
+
+function workspaceError(res, err) {
+  res.status(400).json({ error: err.message });
+}
+
+dashboardRouter.post('/workspaces', (req, res) => {
+  let ws;
+  try { ws = workspaces.normalizeWorkspace(req.body); } catch (err) { return workspaceError(res, err); }
+  if (db.countWorkspaces() >= workspaces.MAX_WORKSPACES) {
+    return res.status(400).json({ error: `${workspaces.MAX_WORKSPACES} espaces maximum` });
+  }
+  res.status(201).json(db.createWorkspace(ws));
+});
+
+dashboardRouter.put('/workspaces/:id', (req, res) => {
+  let ws;
+  try { ws = workspaces.normalizeWorkspace(req.body); } catch (err) { return workspaceError(res, err); }
+  const updated = db.updateWorkspace(parseInt(req.params.id, 10), ws);
+  if (!updated) return res.status(404).json({ error: 'Espace introuvable' });
+  res.json(updated);
+});
+
+dashboardRouter.delete('/workspaces/:id', (req, res) => {
+  if (!db.deleteWorkspace(parseInt(req.params.id, 10))) {
+    return res.status(404).json({ error: 'Espace introuvable' });
+  }
+  res.json({ success: true });
+});
+
+// --- Fusions de contrats (dashboard autonome ; Nextcloud a les siennes) ---
+
+dashboardRouter.get('/contract-merges', (req, res) => {
+  res.json({ merges: db.getContractMerges() });
+});
+
+dashboardRouter.put('/contract-merges', (req, res) => {
+  let merges;
+  try { merges = workspaces.normalizeMerges(req.body); } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  db.setContractMerges(merges);
+  res.json({ merges });
+});
+
 dashboardRouter.get('/merchants/:merchantId/info', (req, res) => {
   try {
+    // Hors perimetre (commercant non declare, ou non attribue a l'utilisateur
+    // Nextcloud) : meme reponse qu'un commercant inconnu.
+    if (!db.isMerchantVisible(req.params.merchantId)) {
+      return res.status(404).json({ error: 'Commercant introuvable' });
+    }
     const info = db.getMerchantInfo(req.params.merchantId);
     res.json(info);
   } catch (err) {

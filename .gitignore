@@ -20,3 +20,6 @@ node_modules/
 
 # Divers
 .DS_Store
+
+# Sortie de construction de l'app Nextcloud
+nextcloud/build/

@@ -76,14 +76,92 @@ function merchantKey(merchantId) {
   return String(merchantId).split('--')[0].trim();
 }
 
+// Perimetre de la requete en cours (app Nextcloud) : un utilisateur Nextcloud
+// ne voit que les commercants que l'administrateur lui a attribues. Quand
+// scope_active contient une ligne, les vues ne gardent en plus que les
+// identifiants de scope_merchants. Tables TEMP : propres a la connexion,
+// remplies et videes par withScope() autour d'un traitement synchrone.
+const SCOPE_FILTER = `(NOT EXISTS (SELECT 1 FROM temp.scope_active)
+      OR %COL% IN (SELECT merchant_key FROM temp.scope_merchants))`;
+
+// Espace de travail (profil choisi par l'utilisateur) : un filtre de confort
+// qui se pose PAR-DESSUS le perimetre. Une ligne est retenue si son
+// commercant est dans le profil OU si son terminal l'est ; elle doit en plus
+// appartenir au perimetre (visible_merchant_keys), qui reste seul garant des
+// droits. view_terminals contient les numeros de serie choisis et leurs
+// alias (NLSA) : l'ISN designe le terminal par terminalIdentification.
+const VIEW_FILTER = `(NOT EXISTS (SELECT 1 FROM temp.view_active)
+      OR %MERCHANT% IN (SELECT merchant_key FROM temp.view_merchants)
+      OR %TERMINAL% IN (SELECT term_id FROM temp.view_terminals))`;
+
 db.exec(`
+  CREATE TEMP TABLE IF NOT EXISTS scope_active (on_ INTEGER);
+  CREATE TEMP TABLE IF NOT EXISTS scope_merchants (merchant_key TEXT PRIMARY KEY);
+  CREATE TEMP TABLE IF NOT EXISTS view_active (on_ INTEGER);
+  CREATE TEMP TABLE IF NOT EXISTS view_merchants (merchant_key TEXT PRIMARY KEY);
+  CREATE TEMP TABLE IF NOT EXISTS view_terminals (term_id TEXT PRIMARY KEY);
+  CREATE TEMP VIEW IF NOT EXISTS visible_merchant_keys AS
+    SELECT ${MERCHANT_KEY_SQL} AS merchant_key, id AS merchant_row FROM merchants
+    WHERE ${SCOPE_FILTER.replace('%COL%', MERCHANT_KEY_SQL)};
   CREATE TEMP VIEW IF NOT EXISTS visible_transactions AS
     SELECT * FROM transactions
-    WHERE id_merchant IN (SELECT ${MERCHANT_KEY_SQL} FROM merchants);
+    WHERE id_merchant IN (SELECT merchant_key FROM visible_merchant_keys)
+      AND ${VIEW_FILTER.replace('%MERCHANT%', 'id_merchant').replace('%TERMINAL%', 'serial_number')};
   CREATE TEMP VIEW IF NOT EXISTS visible_sessions AS
     SELECT * FROM sessions
-    WHERE CAST(id_merchant AS TEXT) IN (SELECT ${MERCHANT_KEY_SQL} FROM merchants);
+    WHERE CAST(id_merchant AS TEXT) IN (SELECT merchant_key FROM visible_merchant_keys)
+      AND ${VIEW_FILTER.replace('%MERCHANT%', 'CAST(id_merchant AS TEXT)').replace('%TERMINAL%', 'terminal_identification')};
 `);
+
+const clearScopeStmts = [
+  'scope_active', 'scope_merchants', 'view_active', 'view_merchants', 'view_terminals'
+].map(t => db.prepare(`DELETE FROM temp.${t}`));
+const activateScopeStmt = db.prepare('INSERT INTO temp.scope_active (on_) VALUES (1)');
+const addScopeStmt = db.prepare('INSERT OR IGNORE INTO temp.scope_merchants (merchant_key) VALUES (?)');
+const activateViewStmt = db.prepare('INSERT INTO temp.view_active (on_) VALUES (1)');
+const addViewMerchantStmt = db.prepare('INSERT OR IGNORE INTO temp.view_merchants (merchant_key) VALUES (?)');
+const addViewTerminalStmt = db.prepare('INSERT OR IGNORE INTO temp.view_terminals (term_id) VALUES (?)');
+const terminalAliasesStmt = db.prepare(
+  'SELECT DISTINCT pos_alias FROM transactions WHERE serial_number = ? AND pos_alias IS NOT NULL');
+
+// Execute fn avec le perimetre restreint aux identifiants `keys` (null =
+// tous les commercants declares) et, si `view` est fourni, filtre par
+// l'espace de travail { merchants: [...], terminals: [...] }. fn DOIT etre
+// synchrone : perimetre et espace sont un etat de la connexion, une attente
+// laisserait une autre requete les lire. better-sqlite3 et tous les
+// gestionnaires de lecture de l'API sont synchrones.
+function withScope(keys, fn, view) {
+  const hasScope = keys !== null && keys !== undefined;
+  if (!hasScope && !view) return fn();
+  clearScopeStmts.forEach(st => st.run());
+  if (hasScope) {
+    activateScopeStmt.run();
+    for (const k of keys) {
+      const key = merchantKey(k);
+      if (key) addScopeStmt.run(key);
+    }
+  }
+  if (view) {
+    activateViewStmt.run();
+    for (const m of view.merchants || []) {
+      const key = merchantKey(m);
+      if (key) addViewMerchantStmt.run(key);
+    }
+    for (const t of view.terminals || []) {
+      addViewTerminalStmt.run(t);
+      for (const row of terminalAliasesStmt.all(t)) addViewTerminalStmt.run(row.pos_alias);
+    }
+  }
+  try {
+    const result = fn();
+    if (result && typeof result.then === 'function') {
+      throw new Error('withScope : traitement asynchrone interdit');
+    }
+    return result;
+  } finally {
+    clearScopeStmts.forEach(st => st.run());
+  }
+}
 
 logger.info('Database initialized', { path: DB_PATH });
 
@@ -751,7 +829,7 @@ function getStats() {
     todayAmount: todayAmount.sum,
     // Sans commercant declare, le perimetre visible est vide : le dashboard
     // doit le dire plutot que d'afficher des zeros muets.
-    merchantCount: q('SELECT COUNT(*) AS n FROM merchants').get().n
+    merchantCount: q('SELECT COUNT(*) AS n FROM visible_merchant_keys').get().n
   };
 }
 
@@ -825,11 +903,87 @@ function getStatsTerminals() {
   `).all();
 }
 
+// --- Ventilations ---
+// Regroupement des transactions de la periode [from, to] (jours locaux
+// AAAAMMJJ, bornes incluses) par TPE, commercant ou contrat. Montants en
+// centimes via DEBIT_AMOUNT / REFUND_AMOUNT / NET_AMOUNT, jamais SUM(amount).
+// La ventilation par espace de travail est faite cote client (une requete
+// par espace, avec ses ?wsm= / ?wst=) : un TPE peut appartenir a plusieurs
+// espaces, et ceux de Nextcloud ne sont pas dans cette base.
+// "Contrat" au sens du dashboard = type de paiement : marque de la carte +
+// mode de lecture (CB contact, CB sans contact, VISA piste...). Avant, la
+// ventilation lisait merchant_contract, le numero de contrat d'acceptation
+// du commercant, ce qui ne separait pas le contact du sans contact.
+// Cle sans espace ni virgule ("CB/SANS_CONTACT") : elle sert aussi
+// d'identifiant dans les fusions ; le libelle est compose cote client.
+const PAYMENT_MODE = `CASE
+    WHEN t.input_mode IN ('EMV_CONTACTLESS', 'NFC', 'RFID', 'TAPPED', 'MOBILE') THEN 'SANS_CONTACT'
+    WHEN t.input_mode IN ('ICC', 'SYNC_ICC') THEN 'CONTACT'
+    WHEN t.input_mode IN ('MAGSTRIPE', 'MAGSTRIPE_FALLBACK') THEN 'PISTE'
+    WHEN t.input_mode IN ('KEYED', 'MANUAL') THEN 'SAISIE'
+    WHEN t.input_mode IN ('CMC7', 'CMC7_KEYED', 'SCANNED') THEN 'CHEQUE'
+    ELSE NULL END`;
+const PAYMENT_TYPE = `TRIM(COALESCE(REPLACE(UPPER(TRIM(t.scheme)), ' ', '_'), '') || COALESCE('/' || ${PAYMENT_MODE}, ''), '/')`;
+
+const BREAKDOWN_GROUPS = {
+  terminal: {
+    key: "COALESCE(t.serial_number, '')",
+    // Le modele (A77...) ne distingue pas deux TPE : alias, sinon numero de
+    // serie ; le modele passe dans le detail.
+    label: "COALESCE(MAX(t.pos_alias), MAX(t.serial_number), 'Inconnu')",
+    detail: "TRIM(COALESCE(MAX(t.merchant), '') || COALESCE(' · ' || MAX(t.model), ''), ' ·')"
+  },
+  merchant: {
+    key: "COALESCE(t.id_merchant, '')",
+    label: "COALESCE((SELECT m.label FROM merchants m WHERE m.id = (SELECT merchant_row FROM visible_merchant_keys v WHERE v.merchant_key = t.id_merchant LIMIT 1)), MAX(t.merchant), MAX(t.id_merchant), 'Inconnu')",
+    detail: 'MAX(t.id_merchant)'
+  },
+  contract: {
+    key: PAYMENT_TYPE,
+    label: PAYMENT_TYPE,
+    // Un type de paiement couvre plusieurs commercants : nombre de TPE.
+    detail: "COUNT(DISTINCT t.serial_number) || ' TPE'"
+  }
+};
+
+// split = 'contract' : chaque groupe (TPE, commercant) est en plus decoupe
+// par type de paiement ; une ligne par couple (groupe, type), le client en tire
+// les sous-totaux. La ventilation au sens metier est ce decoupage par
+// contrat avec un total.
+function getBreakdown({ by, from, to, split }) {
+  const g = BREAKDOWN_GROUPS[by];
+  if (!g) throw new Error('Ventilation inconnue');
+  const byContract = split === 'contract' && by !== 'contract';
+  const contractKey = PAYMENT_TYPE;
+  const sums = `
+      COUNT(*) AS count,
+      SUM(CASE WHEN t.transaction_status = 'ACCEPTED' THEN 1 ELSE 0 END) AS accepted,
+      SUM(CASE WHEN t.transaction_status = 'REFUSED' THEN 1 ELSE 0 END) AS refused,
+      COALESCE(SUM(${DEBIT_AMOUNT}), 0) AS debit,
+      COALESCE(SUM(${REFUND_AMOUNT}), 0) AS refund,
+      COALESCE(SUM(${NET_AMOUNT}), 0) AS net,
+      COALESCE(SUM(CASE WHEN t.transaction_status = 'ACCEPTED' AND t.tips_amount > 0
+                        THEN t.tips_amount ELSE 0 END), 0) AS tips,
+      MAX(t.date_time) AS last_transaction`;
+  const where = 't.date_time >= @from AND t.date_time <= @to';
+  const params = { from: from + '000000', to: to + '235959' };
+  const rows = q(`
+    SELECT ${g.key} AS key, ${g.label} AS label, ${g.detail} AS detail,
+           ${byContract ? contractKey : "NULL"} AS contract, ${sums}
+    FROM visible_transactions t
+    WHERE ${where}
+    GROUP BY ${g.key}${byContract ? ', ' + contractKey : ''}
+    ORDER BY net DESC, count DESC`).all(params);
+  const totals = q(`SELECT ${sums} FROM visible_transactions t WHERE ${where}`).get(params);
+  return { by, split: byContract ? 'contract' : null, from, to, rows, totals };
+}
+
 function getFilterOptions() {
   const types = db.prepare('SELECT DISTINCT transaction_type FROM visible_transactions WHERE transaction_type IS NOT NULL ORDER BY transaction_type').all();
   const schemes = db.prepare('SELECT DISTINCT scheme FROM visible_transactions WHERE scheme IS NOT NULL ORDER BY scheme').all();
   const terminals = db.prepare(`
-    SELECT serial_number, MAX(model) as model, MAX(pos_alias) as pos_alias
+    SELECT serial_number, MAX(model) as model, MAX(pos_alias) as pos_alias,
+           MAX(id_merchant) as id_merchant, MAX(merchant) as merchant
     FROM visible_transactions
     WHERE serial_number IS NOT NULL
     GROUP BY serial_number
@@ -838,7 +992,10 @@ function getFilterOptions() {
   return {
     types: types.map(r => r.transaction_type),
     schemes: schemes.map(r => r.scheme),
-    terminals: terminals.map(r => ({ serial_number: r.serial_number, model: r.model, pos_alias: r.pos_alias }))
+    // id_merchant / merchant : regroupement par commercant dans l'editeur
+    // d'espaces de travail.
+    terminals: terminals.map(r => ({ serial_number: r.serial_number, model: r.model, pos_alias: r.pos_alias,
+      id_merchant: r.id_merchant, merchant: r.merchant }))
   };
 }
 
@@ -922,7 +1079,14 @@ function cleanupOldNotifications() {
 // --- Merchants CRUD ---
 
 function getMerchants() {
-  return db.prepare('SELECT * FROM merchants ORDER BY created_at DESC').all();
+  // Restreint au perimetre de la requete (app Nextcloud) ; sans perimetre,
+  // visible_merchant_keys contient tous les commercants declares.
+  return q(`SELECT * FROM merchants WHERE id IN (SELECT merchant_row FROM visible_merchant_keys)
+    ORDER BY created_at DESC`).all();
+}
+
+function isMerchantVisible(merchantId) {
+  return !!q('SELECT 1 FROM visible_merchant_keys WHERE merchant_key = ?').get(merchantKey(merchantId));
 }
 
 function addMerchant(merchantId, label) {
@@ -939,6 +1103,41 @@ function addMerchant(merchantId, label) {
 
 function deleteMerchant(id) {
   return db.prepare('DELETE FROM merchants WHERE id = ?').run(id);
+}
+
+// --- Espaces de travail (dashboard autonome) ---
+// Dans Nextcloud, chaque utilisateur range ses espaces dans ses preferences
+// Nextcloud : cette table ne sert qu'au compte unique du dashboard autonome.
+
+function rowToWorkspace(r) {
+  const parse = v => { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+  return { id: r.id, name: r.name, merchants: parse(r.merchants), terminals: parse(r.terminals) };
+}
+
+function listWorkspaces() {
+  return q('SELECT * FROM workspace_profiles ORDER BY name COLLATE NOCASE').all().map(rowToWorkspace);
+}
+
+function countWorkspaces() {
+  return q('SELECT COUNT(*) AS n FROM workspace_profiles').get().n;
+}
+
+function createWorkspace(ws) {
+  const r = q(`INSERT INTO workspace_profiles (name, merchants, terminals) VALUES (?, ?, ?)`)
+    .run(ws.name, JSON.stringify(ws.merchants), JSON.stringify(ws.terminals));
+  return rowToWorkspace(q('SELECT * FROM workspace_profiles WHERE id = ?').get(r.lastInsertRowid));
+}
+
+function updateWorkspace(id, ws) {
+  const r = q(`UPDATE workspace_profiles SET name = ?, merchants = ?, terminals = ?,
+    updated_at = datetime('now') WHERE id = ?`)
+    .run(ws.name, JSON.stringify(ws.merchants), JSON.stringify(ws.terminals), id);
+  if (!r.changes) return null;
+  return rowToWorkspace(q('SELECT * FROM workspace_profiles WHERE id = ?').get(id));
+}
+
+function deleteWorkspace(id) {
+  return q('DELETE FROM workspace_profiles WHERE id = ?').run(id).changes > 0;
 }
 
 // --- Merchant info (nombre de TPE + application de paiement) ---
@@ -1018,6 +1217,21 @@ function getSetting(key) {
 
 function setSetting(key, value) {
   setSettingStmt.run(key, value);
+}
+
+// Fusions de contrats du dashboard autonome (Nextcloud : preferences de
+// l'utilisateur). JSON valide par workspaces.normalizeMerges().
+function getContractMerges() {
+  try {
+    const list = JSON.parse(getSetting('contract_merges') || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function setContractMerges(list) {
+  setSetting('contract_merges', JSON.stringify(list));
 }
 
 const SCRYPT_KEYLEN = 64;
@@ -1109,6 +1323,7 @@ module.exports = {
   getStatsDaily,
   getStatsSchemes,
   getStatsTerminals,
+  getBreakdown,
   getFilterOptions,
   getNotifications,
   getNotification,
@@ -1125,6 +1340,15 @@ module.exports = {
   localDayPrefix,
   neptingToMillis,
   merchantKey,
+  withScope,
+  isMerchantVisible,
+  listWorkspaces,
+  countWorkspaces,
+  createWorkspace,
+  updateWorkspace,
+  deleteWorkspace,
+  getContractMerges,
+  setContractMerges,
   bootstrapPassword,
   verifyPassword,
   setPassword,

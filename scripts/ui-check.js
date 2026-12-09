@@ -96,7 +96,8 @@ const ROUTES = {
     ],
     total: 4
   },
-  '/api/transactions/tx-b': tx('tx-b', 'REFUSED', 1290),
+  '/api/transactions/tx-b': Object.assign(tx('tx-b', 'REFUSED', 1290),
+    { merchant_ticket: 'GINA\nTICKET COMMERCANT\n<img src=x>' }),
   '/api/stats/daily': [
     { day: '20260902', count: 12, accepted: 11, refused: 1, amount: 34210 },
     { day: '20260901', count: 66, accepted: 64, refused: 2, amount: 181000 }
@@ -111,6 +112,19 @@ const ROUTES = {
     { serial_number: 'SN2', model: 'Saturn1000F2', pos_alias: 'Terrasse', count: 18, amount: 50000, last_transaction: '20260902061200' }
   ],
   '/api/merchants': [{ id: 1, merchant_id: '24*****06', label: 'Brasserie du Port' }],
+  '/api/stats/breakdown': {
+    by: 'terminal', from: '20261201', to: '20261209',
+    rows: [
+      { key: 'CB/SANS_CONTACT', label: 'CB/SANS_CONTACT', detail: 'Brasserie', count: 3, accepted: 2, refused: 1,
+        debit: 3000, refund: 500, net: 2500, tips: 200 },
+      { key: '<b>AMEX', label: '<b>AMEX', detail: 'Brasserie', count: 1, accepted: 1, refused: 0,
+        debit: 2500, refund: 0, net: 2500, tips: 0 }
+    ],
+    totals: { count: 4, accepted: 3, refused: 1, debit: 5500, refund: 500, net: 5000, tips: 200 }
+  },
+  // Fusion des deux contrats de la ventilation ci-dessus.
+  '/api/contract-merges': { merges: [{ name: 'Cartes', contracts: ['CB/SANS_CONTACT', '<b>AMEX'] }] },
+  '/api/workspaces': { workspaces: [{ id: 1, name: 'Terrasse', merchants: [], terminals: ['SN2'] }] },
   '/api/monitoring': {
     health: { status: 'degraded', checks: { database: 'ok', disk: 'ok', backup: 'failed' } },
     alerts: [{ key: 'backup', level: 'critical', title: 'Sauvegarde en defaut', message: 'disque plein' }],
@@ -140,7 +154,9 @@ const ROUTES = {
   }
 };
 
+const fetched = [];
 function respond(url) {
+  fetched.push(String(url));
   const pathname = String(url).split('?')[0];
   let body = Object.prototype.hasOwnProperty.call(ROUTES, pathname) ? ROUTES[pathname] : null;
 
@@ -377,6 +393,12 @@ setTimeout(() => {
               check('la fiche detaillee est complete',
                 $$('#modalBody .detail-section').length >= 4,
                 $$('#modalBody .detail-section').length + ' bloc(s)');
+              const first = $('#modalBody .detail-section');
+              check('le ticket commercant ouvre la fiche',
+                first.classList.contains('merchant-ticket') && /TICKET COMMERCANT/.test(first.textContent));
+              check('le ticket peut etre enregistre et imprime',
+                !!first.querySelector('[data-ticket-action="save"]') && !!first.querySelector('[data-ticket-action="print"]'));
+              check('le ticket est echappe', !first.querySelector('img'));
 
               window.document.querySelector('[data-action="closeModal"]').click();
               setTimeout(runAdmin, 250);
@@ -415,11 +437,71 @@ setTimeout(() => {
                   check('liste des sauvegardes', /nepting-20261203-020000\.sqlite/.test($('#monitoringBody').textContent));
                   check('plus de panneau serveurs', !$('#serversBody') && !$('[data-action="addServer"]'));
 
-                  check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
+                  // --- 12. Espaces de travail ---
+                  const wsSel = $('#wsSelect');
+                  check('espaces proposes dans le rail', wsSel.options.length === 2 &&
+                    wsSel.options[1].textContent === 'Terrasse', wsSel.options.length + ' option(s)');
+                  check('aucun espace actif au depart', wsSel.value === '' && $('#wsBadge').hidden);
+                  check('sans espace, pas de filtre envoye', !fetched.some(u => /[?&]ws[mt]=/.test(u)));
+                  fetched.length = 0;
+                  wsSel.value = '1';
+                  wsSel.dispatchEvent(new window.Event('change'));
+                  setTimeout(() => {
+                    check('bascule : badge de l\'espace actif', !$('#wsBadge').hidden &&
+                      /Terrasse/.test($('#wsBadge').textContent));
+                    const lus = fetched.filter(u => u.startsWith('/api/stats') || u.startsWith('/api/transactions'));
+                    check('bascule : les lectures portent l\'espace', lus.length >= 2 &&
+                      lus.every(u => /[?&]wst=SN2/.test(u)), lus.join(' '));
+                    $('[data-action="manageWorkspaces"]').click();
+                    setTimeout(() => {
+                      check('gestion : liste des espaces', /Terrasse/.test($('#modalBody').textContent) &&
+                        /\(actif\)/.test($('#modalBody').textContent));
+                      $('[data-action="newWorkspace"]').click();
+                      setTimeout(() => {
+                        check('editeur : commercants et TPE a cocher',
+                          $$('#modalBody input[name="wsMerchant"]').length === 1 &&
+                          $$('#modalBody input[name="wsTerminal"]').length >= 1);
+                        check('editeur : listes lues sans l\'espace actif',
+                          fetched.filter(u => u.startsWith('/api/filters')).some(u => !/ws[mt]=/.test(u)));
 
-                  timers.forEach(t => window.clearInterval(t));
-                  console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
-                  process.exit(fail === 0 ? 0 : 1);
+                        window.document.querySelector('[data-action="closeModal"]').click();
+
+                        // --- 13. Ventilations ---
+                        $('.tab[data-tab="breakdown"]').click();
+                        setTimeout(() => {
+                          check('section Ventilations affichee', $('#section-breakdown').classList.contains('active') &&
+                            $('#pageTitle').textContent === 'Ventilations');
+                          // Fusions appliquees par defaut : les deux contrats additionnes.
+                          const merged = $$('#bdBody tr');
+                          check('fusion : une seule ligne', merged.length === 1, merged.length + ' ligne(s)');
+                          check('fusion : libelle, contrats rappeles et echappes',
+                            /^Cartes/.test(merged[0].textContent.trim()) && !$('#bdBody b') &&
+                            /Fusion : <b>AMEX \(mode inconnu\) \+ CB sans contact/.test($('#bdBody .bd-merge').textContent));
+                          check('fusion : montants additionnes', /50,00/.test(merged[0].textContent) && /100,0 %/.test(merged[0].textContent));
+                          check('fusion : signalee', /fusions appliqu/.test($('#bdInfo').textContent));
+                          const mergeBox = $('#bdMergeOn');
+                          mergeBox.checked = false;
+                          mergeBox.dispatchEvent(new window.Event('change'));
+                        setTimeout(() => {
+                          const bdRows = $$('#bdBody tr');
+                          check('sans fusion : une ligne par contrat', bdRows.length === 2, bdRows.length + ' ligne(s)');
+                          check('libelle echappe', !$('#bdBody b') && /<b>AMEX/.test($('#bdBody').textContent) && /CB sans contact/.test($('#bdBody').textContent));
+                          check('part du net', /50,0 %/.test(bdRows[0].textContent));
+                          check('ligne de total', /Total/.test($('#bdFoot').textContent) && /50,00/.test($('#bdFoot').textContent));
+                          check('periode envoyee au serveur', fetched.some(u => /\/api\/stats\/breakdown\?by=contract&from=\d{8}&to=\d{8}/.test(u)));
+                          check('dates personnalisees masquees par defaut',
+                            $$('#section-breakdown .bd-custom').every(f => f.hidden));
+
+                        check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
+
+                        timers.forEach(t => window.clearInterval(t));
+                        console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
+                        process.exit(fail === 0 ? 0 : 1);
+                        }, 200);
+                        }, 200);
+                      }, 150);
+                    }, 80);
+                  }, 150);
                 }, 150);
               }, 150);
             }, 150);

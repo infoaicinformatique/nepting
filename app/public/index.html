@@ -25,6 +25,19 @@
       </div>
     </div>
 
+    <!-- Espace de travail : selection nommee de commercants et de TPE.
+         Present dans les deux hotes (dashboard autonome et Nextcloud). -->
+    <div class="rail-group ws-switch">
+      <label class="rail-label" for="wsSelect">Espace de travail</label>
+      <div class="ws-row">
+        <select id="wsSelect" aria-label="Espace de travail">
+          <option value="">Tout le périmètre</option>
+        </select>
+        <button type="button" class="btn btn-small ws-manage" data-action="manageWorkspaces"
+                title="Créer et gérer les espaces de travail" aria-label="Gérer les espaces de travail">&#9881;</button>
+      </div>
+    </div>
+
     <div class="rail-group">
       <div class="rail-label">Suivi</div>
       <nav class="rail-nav">
@@ -42,10 +55,16 @@
           <span class="rail-icon">&#9639;</span>
           <span class="rail-text">Statistiques</span>
         </button>
+        <button class="tab" data-tab="breakdown">
+          <span class="rail-icon">&#9783;</span>
+          <span class="rail-text">Ventilations</span>
+        </button>
       </nav>
     </div>
 
-    <div class="rail-group">
+    <!-- data-standalone-only : retire du gabarit de l'app Nextcloud
+         (nextcloud/build.js), ou l'exploitation n'est pas exposee. -->
+    <div class="rail-group" data-standalone-only>
       <div class="rail-label">Administration</div>
       <nav class="rail-nav">
         <button class="tab" data-tab="notifications">
@@ -65,10 +84,10 @@
         <div class="live-dot"></div>
         <span id="lastUpdate">--</span>
       </div>
-      <button class="btn btn-small theme-toggle" id="themeToggle" data-action="toggleTheme">
+      <button class="btn btn-small theme-toggle" id="themeToggle" data-action="toggleTheme" data-standalone-only>
         <span aria-hidden="true">&#9790;</span> Th&egrave;me
       </button>
-      <button class="btn btn-small" data-action="logout">D&eacute;connexion</button>
+      <button class="btn btn-small" data-action="logout" data-standalone-only>D&eacute;connexion</button>
     </div>
 
   </aside>
@@ -81,6 +100,7 @@
         <span class="eyebrow" id="pageEyebrow">Suivi</span>
         <h1 id="pageTitle">Transactions</h1>
       </div>
+      <span class="ws-badge" id="wsBadge" hidden></span>
     </header>
 
     <main class="page">
@@ -236,8 +256,80 @@
 
       </section>
 
+      <!-- VENTILATIONS : regroupement d'une periode par TPE, commercant,
+           espace de travail ou contrat. -->
+      <section id="section-breakdown" class="section">
+
+        <div class="toolbar bd-toolbar">
+          <div class="field">
+            <span class="field-label" id="bdByLabel">Ventilation par contrat</span>
+            <div class="seg" role="radiogroup" aria-labelledby="bdByLabel" id="bdBy">
+              <button type="button" role="radio" aria-checked="true" class="seg-btn active" data-by="contract">Tous les contrats</button>
+              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="terminal">Par TPE</button>
+              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="merchant">Par ID commer&ccedil;ant</button>
+              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="workspace">Par profil</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="bdPeriod">P&eacute;riode</label>
+            <select id="bdPeriod">
+              <option value="today">Aujourd'hui</option>
+              <option value="yesterday">Hier</option>
+              <option value="week">Cette semaine</option>
+              <option value="last7">7 derniers jours</option>
+              <option value="month" selected>Ce mois-ci</option>
+              <option value="lastMonth">Mois dernier</option>
+              <option value="last30">30 derniers jours</option>
+              <option value="year">Cette ann&eacute;e</option>
+              <option value="custom">Personnalis&eacute;e&hellip;</option>
+            </select>
+          </div>
+          <div class="field bd-custom" hidden>
+            <label for="bdFrom">Du</label>
+            <input type="date" id="bdFrom">
+          </div>
+          <div class="field bd-custom" hidden>
+            <label for="bdTo">Au</label>
+            <input type="date" id="bdTo">
+          </div>
+          <div class="toolbar-actions">
+            <label class="bd-merge-ctl bd-merge-toggle"><input type="checkbox" id="bdMergeOn" checked> Appliquer les fusions</label>
+            <button type="button" class="btn btn-small bd-merge-ctl" data-action="manageMerges">Fusionner des contrats&hellip;</button>
+            <button type="button" class="btn btn-small" data-action="exportBreakdown">&darr; Export CSV</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 id="bdTitle">Ventilation par contrat</h2>
+            <span class="table-info" id="bdInfo"></span>
+          </div>
+          <p class="bd-note" id="bdNote" hidden></p>
+          <div class="table-scroll">
+            <table class="bd-table">
+              <thead>
+                <tr>
+                  <th>Contrat</th>
+                  <th class="amount">Transactions</th>
+                  <th class="amount">Accept&eacute;es</th>
+                  <th class="amount">Refus&eacute;es</th>
+                  <th class="amount">Encaissements</th>
+                  <th class="amount">Remboursements</th>
+                  <th class="amount">Net</th>
+                  <th class="amount">Pourboires</th>
+                  <th>Part du net</th>
+                </tr>
+              </thead>
+              <tbody id="bdBody"></tbody>
+              <tfoot id="bdFoot"></tfoot>
+            </table>
+          </div>
+        </div>
+
+      </section>
+
       <!-- JOURNAL DES NOTIFICATIONS -->
-      <section id="section-notifications" class="section">
+      <section id="section-notifications" class="section" data-standalone-only>
 
         <div class="panel">
           <div class="panel-head">
@@ -276,7 +368,7 @@
       </section>
 
       <!-- CONFIGURATION -->
-      <section id="section-settings" class="section">
+      <section id="section-settings" class="section" data-standalone-only>
 
         <div class="settings-grid">
 

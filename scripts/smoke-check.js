@@ -10,7 +10,8 @@
 // BACKUP_HOUR n'est pas defini, le repli du WAL a l'arret, un /health qui
 // lit reellement la base, le journal des notifications (filtre, detail,
 // rejeu), le rapprochement des remises, le retrait de /api/servers et le
-// perimetre visible (seuls les commercants declares en Configuration).
+// perimetre visible (seuls les commercants declares en Configuration) et
+// l'API de service de l'app Nextcloud.
 const http = require('http');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -66,6 +67,7 @@ const tx = (uuid, extra = {}) => ({
     BACKUP_DIR: BACKUPS,
     PORT: String(PORT),
     API_KEY: KEY,
+    NEXTCLOUD_API_KEY: 'cle-nextcloud-456',
     SESSION_SECRET: 'secret-de-test-suffisamment-long',
     AUTH_USER: 'admin',
     AUTH_PASS: 'motdepasse-test',
@@ -153,6 +155,101 @@ const tx = (uuid, extra = {}) => ({
   const filtres = JSON.parse((await req('GET', '/api/filters', { cookie })).body);
   check('commercant non declare : absent des filtres',
     !filtres.terminals.some(t => t.serial_number === 'SN-AUTRE'));
+
+  // --- 3 ter. API de service de l'app Nextcloud ---
+  const svc = (path, { scope = '*', key = 'cle-nextcloud-456', method = 'GET' } = {}) => {
+    const headers = { authorization: 'Bearer ' + key };
+    if (scope !== null) headers['x-nepting-merchants'] = scope;
+    return req(method, path, { headers });
+  };
+  check('service : cle invalide -> 401', (await svc('/api/stats', { key: 'mauvaise' })).status === 401);
+  check('service : cle d\'ingestion refusee -> 401', (await svc('/api/stats', { key: KEY })).status === 401);
+  check('service : perimetre absent -> 400', (await svc('/api/stats', { scope: null })).status === 400);
+  check('service : perimetre invalide -> 400',
+    (await svc('/api/stats', { scope: "1' OR 1=1" })).status === 400);
+  check('service : ecriture refusee -> 403', (await svc('/api/merchants', { method: 'POST' })).status === 403);
+  check('service : journal non expose -> 403', (await svc('/api/notifications')).status === 403);
+  check('service : surveillance non exposee -> 403', (await svc('/api/monitoring')).status === 403);
+  const svcTout = JSON.parse((await svc('/api/transactions?limit=50')).body);
+  check('service "*" : tous les commercants declares', svcTout.total === visibles.total,
+    svcTout.total + ' / ' + visibles.total);
+  const svcMoi = JSON.parse((await svc('/api/transactions?limit=50', { scope: MERCHANT })).body);
+  check('service : perimetre d\'un commercant', svcMoi.total === 3, svcMoi.total + ' transaction(s)');
+  const svcAutre = JSON.parse((await svc('/api/stats', { scope: '72164558369718463' })).body);
+  check('service : commercant sans transaction -> 0, sans etat serveur',
+    svcAutre.total === 0 && svcAutre.monitoring === undefined && svcAutre.notificationIssues === undefined,
+    JSON.stringify({ total: svcAutre.total, monitoring: svcAutre.monitoring }));
+  check('service : commercant non declare invisible meme attribue',
+    JSON.parse((await svc('/api/stats', { scope: '72183167308417347' })).body).total === 0);
+  check('service : fiche commercant hors perimetre -> 404',
+    (await svc('/api/merchants/' + MERCHANT + '/info', { scope: '72164558369718463' })).status === 404);
+  const svcMerch = JSON.parse((await svc('/api/merchants', { scope: MERCHANT })).body);
+  check('service : liste des commercants restreinte', svcMerch.length === 1, svcMerch.length + ' commercant(s)');
+  const apres = JSON.parse((await req('GET', '/api/transactions?limit=50', { cookie })).body);
+  check('dashboard : perimetre leve apres une requete de service', apres.total === visibles.total);
+
+  // --- 3 quater. Espaces de travail ---
+  const wsCree = await req('POST', '/api/workspaces', { cookie,
+    body: { name: 'Caisse 1', merchants: [], terminals: ['SN1'] } });
+  check('espace : creation -> 201', wsCree.status === 201, wsCree.body);
+  check('espace : nom requis -> 400',
+    (await req('POST', '/api/workspaces', { cookie, body: { name: '', merchants: [MERCHANT] } })).status === 400);
+  check('espace : sans session -> 401', (await req('GET', '/api/workspaces')).status === 401);
+  check('espace : non expose a l\'app Nextcloud -> 403', (await svc('/api/workspaces')).status === 403);
+  const parTpe = JSON.parse((await req('GET', '/api/transactions?limit=50&wst=SN1', { cookie })).body);
+  check('espace : filtre par TPE', parTpe.total >= 1 && parTpe.total < visibles.total &&
+    parTpe.transactions.every(t => t.serial_number === 'SN1'), parTpe.total + ' transaction(s)');
+  const parCom = JSON.parse((await req('GET', '/api/stats?wsm=' + MERCHANT, { cookie })).body);
+  check('espace : filtre par commercant', parCom.total === 3, parCom.total + ' transaction(s)');
+  check('espace : parametre invalide -> 400',
+    (await req('GET', '/api/stats?wst=' + encodeURIComponent('a b'), { cookie })).status === 400);
+  const csvTpe = (await req('GET', '/api/transactions/export?wst=SN1', { cookie })).body.trim().split('\n');
+  check('espace : l\'export suit l\'espace', csvTpe.length - 1 === parTpe.total, (csvTpe.length - 1) + ' ligne(s)');
+  const svcEsp = JSON.parse((await svc('/api/stats?wsm=72183167308417347', { scope: MERCHANT })).body);
+  check('espace : ne sort pas du perimetre de service', svcEsp.total === 0, svcEsp.total + ' transaction(s)');
+  check('espace : journal ignore le parametre',
+    (await req('GET', '/api/notifications?wst=SN1', { cookie })).status === 200);
+  const wsId = JSON.parse(wsCree.body).id;
+  check('espace : suppression', (await req('DELETE', '/api/workspaces/' + wsId, { cookie })).status === 200 &&
+    JSON.parse((await req('GET', '/api/workspaces', { cookie })).body).workspaces.length === 0);
+  // --- 3 quinquies. Ventilations ---
+  const bd = await req('GET', '/api/stats/breakdown?by=terminal&from=20000101&to=20991231', { cookie });
+  const bdJson = JSON.parse(bd.body);
+  // Une transaction sans date (uuid-apitoken) n'appartient a aucune periode.
+  const dates = visibles.transactions.filter(t => t.date_time).length;
+  check('ventilation : total egal au perimetre date', bd.status === 200 && bdJson.totals.count === dates,
+    bdJson.totals && bdJson.totals.count + ' / ' + dates);
+  check('ventilation : lignes additionnees = total',
+    bdJson.rows.reduce((a, r) => a + r.count, 0) === bdJson.totals.count);
+  const bdSplit = JSON.parse((await req('GET',
+    '/api/stats/breakdown?by=merchant&split=contract&from=20000101&to=20991231', { cookie })).body);
+  check('ventilation par contrat dans chaque commercant : somme = total',
+    bdSplit.split === 'contract' && bdSplit.rows.every(r => 'contract' in r) &&
+    bdSplit.rows.reduce((a, r) => a + r.net, 0) === bdSplit.totals.net);
+  check('ventilation : split inconnu -> 400',
+    (await req('GET', '/api/stats/breakdown?by=merchant&split=x&from=20260101&to=20260131', { cookie })).status === 400);
+  check('ventilation : dimension inconnue -> 400',
+    (await req('GET', '/api/stats/breakdown?by=x&from=20260101&to=20260131', { cookie })).status === 400);
+  check('ventilation : periode inversee -> 400',
+    (await req('GET', '/api/stats/breakdown?by=merchant&from=20260201&to=20260101', { cookie })).status === 400);
+  check('ventilation : exposee a l\'app Nextcloud, dans le perimetre',
+    JSON.parse((await svc('/api/stats/breakdown?by=merchant&from=20000101&to=20991231', { scope: MERCHANT })).body)
+      .rows.every(r => r.key === MERCHANT));
+  const bdEsp = JSON.parse((await req('GET', '/api/stats/breakdown?by=contract&from=20000101&to=20991231&wst=SN1', { cookie })).body);
+  check('ventilation : suit l\'espace de travail', bdEsp.totals.count === parTpe.total, bdEsp.totals.count + '');
+
+  // Fusions de contrats : reglage du dashboard, hors API de service.
+  const fusions = { merges: [{ name: 'CB', contracts: ['C1', 'C2'] }] };
+  check('fusions : lecture sans session -> 401', (await req('GET', '/api/contract-merges')).status === 401);
+  const putFusion = await req('PUT', '/api/contract-merges', { cookie, body: fusions });
+  check('fusions : enregistrees', putFusion.status === 200 &&
+    JSON.parse((await req('GET', '/api/contract-merges', { cookie })).body).merges[0].name === 'CB');
+  check('fusions : contrat dans deux fusions -> 400', (await req('PUT', '/api/contract-merges', { cookie,
+    body: { merges: [{ name: 'A', contracts: ['C1', 'C2'] }, { name: 'B', contracts: ['C2', 'C3'] }] } })).status === 400);
+  check('fusions : refusees a l\'API de service', (await svc('/api/contract-merges')).status === 403);
+
+  const sansEsp = JSON.parse((await req('GET', '/api/transactions?limit=50', { cookie })).body);
+  check('espace : filtre leve sans parametre', sansEsp.total === visibles.total);
 
   // --- 4. Plafond de pagination ---
   const gros = JSON.parse((await req('GET', '/api/transactions?limit=5000000', { cookie })).body);
