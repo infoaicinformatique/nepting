@@ -1,6 +1,6 @@
 # Backoffice Nepting - etat du projet
 
-Mis a jour le 08/12/2026. Ce fichier remplace le plan d'ameliorations du
+Mis a jour le 09/12/2026. Ce fichier remplace le plan d'ameliorations du
 09/07/2026, dont les 9 items sont livres (recapitulatif en fin de document).
 
 ## Architecture
@@ -148,6 +148,20 @@ car ils s'authentifient par cle API et non par session.
   viennent des statuts reserves (`--good`, `--critical`), jamais des teintes de
   serie, qui sont reservees aux reseaux et aux terminaux.
 
+## Integration Nextcloud
+
+Le dashboard s'affiche dans Nextcloud (`https://nc.pbcannes.org`) via l'app
+*External sites*, avec sa propre page de connexion. Par defaut tout cadre est
+refuse (`frame-ancestors 'none'`, `X-Frame-Options: DENY`) ;
+`FRAME_ANCESTORS=https://nc.pbcannes.org` autorise ce seul portail. Les deux
+sites etant differents, le cookie de session passe alors en
+`SameSite=None; Secure; Partitioned` : sans cela il n'etait jamais renvoye
+dans le cadre. La protection CSRF repose sur `sameOriginOnly`, qui refuse
+toute requete mutante dont `Sec-Fetch-Site` ou `Origin` designe un autre site.
+Limite connue : Safari peut refuser les cookies tiers, meme partitionnes ; le
+dashboard s'y ouvre alors dans un nouvel onglet (option de l'app External
+sites).
+
 ## Sauvegarde de la base
 
 `services/backup.js`, demarre par `backup.start()` :
@@ -245,6 +259,7 @@ modele et doit rester synchronise avec ce tableau.
 | `MIN_PASSWORD_LENGTH` | 8 | longueur exigee au changement de mot de passe |
 | `TRUST_PROXY` | - | proxys de confiance, determine l'IP client reelle |
 | `COOKIE_SECURE` | - | force le drapeau Secure si le proxy ne passe pas `X-Forwarded-Proto` |
+| `FRAME_ANCESTORS` | - | origines autorisees a afficher le dashboard en cadre (Nextcloud) ; vide = refus |
 | `RATE_LIMIT_MAX` | 120 | notifications par minute et par IP |
 | `LOGIN_RATE_LIMIT_MAX` | 10 | tentatives de connexion par 15 min et par IP |
 | `EXPORT_MAX_ROWS` | 50000 | plafond de lignes d'un export CSV |

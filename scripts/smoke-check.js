@@ -10,7 +10,8 @@
 // BACKUP_HOUR n'est pas defini, le repli du WAL a l'arret, un /health qui
 // lit reellement la base, le journal des notifications (filtre, detail,
 // rejeu), le rapprochement des remises, le retrait de /api/servers et le
-// perimetre visible (seuls les commercants declares en Configuration).
+// perimetre visible (seuls les commercants declares en Configuration) et le
+// refus des cadres et requetes inter-sites par defaut.
 const http = require('http');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -130,6 +131,17 @@ const tx = (uuid, extra = {}) => ({
     { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: loginBody });
   const cookie = (login.headers['set-cookie'] || []).map(s => s.split(';')[0]).join('; ');
   check('login dashboard', !!cookie && login.status === 302, 'statut ' + login.status);
+
+  // --- 3 ter. Cadres : refuses par defaut (FRAME_ANCESTORS absent) ---
+  const csp = login.headers['content-security-policy'] || '';
+  check('cadre refuse par defaut (frame-ancestors none + X-Frame-Options)',
+    csp.includes("frame-ancestors 'none'") && login.headers['x-frame-options'] === 'DENY', csp);
+  check('cookie de session en SameSite=Strict par defaut',
+    /SameSite=Strict/.test((login.headers['set-cookie'] || []).join(';')));
+  const interSite = await req('POST', '/api/merchants', { cookie,
+    headers: { 'sec-fetch-site': 'cross-site' }, body: { merchantId: 'CSRF', label: 'x' } });
+  check('requete mutante inter-sites (Sec-Fetch-Site) refusee 403', interSite.status === 403,
+    'recu ' + interSite.status);
 
   // --- 3 bis. Perimetre visible : commercants declares seulement ---
   const autre = await req('POST', '/api/transactions', { headers: { 'x-api-key': KEY },

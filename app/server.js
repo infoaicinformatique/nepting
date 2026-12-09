@@ -55,6 +55,24 @@ app.use(express.urlencoded({ extended: true }));
 
 // --- En-tetes de securite ---
 
+// Integration dans un portail (Nextcloud, app "External sites") : le dashboard
+// refusait tout affichage en cadre (frame-ancestors 'none'), protection contre
+// le clickjacking. FRAME_ANCESTORS liste les seules origines autorisees a
+// l'afficher ; vide, le refus reste la regle. Chaque entree est validee
+// (schema + hote, sans chemin) : une valeur libre finirait telle quelle dans
+// l'en-tete CSP.
+function parseFrameAncestors(value) {
+  if (!value) return [];
+  return String(value).split(/[\s,]+/).filter(Boolean).filter(origin => {
+    const ok = /^https:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(origin);
+    if (!ok) logger.warn('FRAME_ANCESTORS : origine ignoree (https://hote attendu)', { origin });
+    return ok;
+  });
+}
+const FRAME_ANCESTORS = parseFrameAncestors(process.env.FRAME_ANCESTORS);
+const FRAMING_ALLOWED = FRAME_ANCESTORS.length > 0;
+if (FRAMING_ALLOWED) logger.info('Affichage en cadre autorise', { origins: FRAME_ANCESTORS });
+
 app.use((req, res, next) => {
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
@@ -66,10 +84,12 @@ app.use((req, res, next) => {
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    "frame-ancestors 'none'"
+    FRAMING_ALLOWED ? `frame-ancestors 'self' ${FRAME_ANCESTORS.join(' ')}` : "frame-ancestors 'none'"
   ].join('; '));
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
+  // X-Frame-Options ne sait pas autoriser une origine tierce (ALLOW-FROM est
+  // abandonne) : il n'est envoye que lorsque tout cadre est refuse.
+  if (!FRAMING_ALLOWED) res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
   next();
 });
@@ -150,6 +170,15 @@ function parseCookies(header) {
 }
 
 function sessionCookie(req, token, maxAgeSeconds) {
+  // Dans un cadre d'un autre site (Nextcloud), un cookie SameSite=Strict n'est
+  // jamais renvoye : la connexion reussissait puis retombait aussitot sur la
+  // page de login. Quand FRAME_ANCESTORS est renseigne, le cookie passe donc
+  // en SameSite=None, qui exige Secure, et Partitioned (CHIPS) pour que les
+  // navigateurs qui bloquent les cookies tiers l'acceptent, cloisonne au site
+  // qui affiche le cadre. La protection CSRF repose alors sur sameOriginOnly.
+  if (FRAMING_ALLOWED) {
+    return `session=${token}; Path=/; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=${maxAgeSeconds}`;
+  }
   const secure = req.secure || process.env.COOKIE_SECURE === '1';
   return `session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}` +
     (secure ? '; Secure' : '');
@@ -285,6 +314,14 @@ function dashboardAuth(req, res, next) {
 // mutante dont l'Origin annonce un autre site.
 function sameOriginOnly(req, res, next) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  // Sec-Fetch-Site est pose par le navigateur et ne peut pas etre falsifie par
+  // une page : s'il est present, seule une requete de la meme origine passe.
+  // Indispensable des que le cookie est en SameSite=None (FRAME_ANCESTORS).
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') {
+    logger.warn('Requete inter-sites refusee', { site, path: req.path });
+    return res.status(403).json({ error: 'Origine non autorisee' });
+  }
   const origin = req.headers.origin;
   if (!origin) return next();
   const expected = `${req.protocol}://${req.headers.host}`;
