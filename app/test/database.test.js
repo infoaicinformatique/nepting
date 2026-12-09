@@ -173,6 +173,60 @@ test('perimetre Nextcloud : un utilisateur ne voit que ses commercants', () => {
   db.deleteMerchant(ajout.lastInsertRowid);
 });
 
+test('espace de travail : filtre par commercant ou par terminal, sans sortir du perimetre', () => {
+  const autre = '72100000000000002';
+  const ajout = db.addMerchant(autre, 'Autre');
+  db.ingestIPN({ transactionList: [
+    tx('w-a1', { serialNumber: 'SN-WA1', posAlias: 'NLSA-A1' }),
+    tx('w-a2', { serialNumber: 'SN-WA2' }),
+    tx('w-b1', { idMerchant: autre, serialNumber: 'SN-WB1' })
+  ] });
+  db.ingestISN({ sessionNumber: 901, terminalIdentification: 'NLSA-A1', idMerchant: MERCHANT,
+    dateTime: '20260902180000' });
+  const uuids = () => db.getTransactions({ limit: 500 }).transactions
+    .map(t => t.uuid).filter(u => u.startsWith('w-')).sort();
+  const sessionsSeen = () => db.getSessions({ limit: 500 }).sessions.map(s => s.session_number);
+
+  // Commercant seul.
+  assert.deepEqual(db.withScope(null, uuids, { merchants: [autre], terminals: [] }), ['w-b1']);
+  // Terminal seul : sa remise (designee par l'alias NLSA) suit.
+  const parTerminal = db.withScope(null, () => ({ tx: uuids(), sess: sessionsSeen() }),
+    { merchants: [], terminals: ['SN-WA1'] });
+  assert.deepEqual(parTerminal.tx, ['w-a1']);
+  assert.ok(parTerminal.sess.includes(901));
+  // Union commercant + terminal ; identifiant avec suffixe serveur accepte.
+  assert.deepEqual(db.withScope(null, uuids, { merchants: [autre + '--111'], terminals: ['SN-WA2'] }),
+    ['w-a2', 'w-b1']);
+  // L'espace ne donne aucun droit : hors perimetre, rien.
+  assert.deepEqual(db.withScope([MERCHANT], uuids, { merchants: [autre], terminals: [] }), []);
+  // Stats et filtres suivent l'espace.
+  assert.equal(db.withScope(null, () => db.getFilterOptions().terminals.length,
+    { merchants: [], terminals: ['SN-WA1'] }), 1);
+  // Apres coup, plus de filtre.
+  assert.deepEqual(uuids(), ['w-a1', 'w-a2', 'w-b1']);
+  db.deleteMerchant(ajout.lastInsertRowid);
+});
+
+test('espaces de travail : enregistrement et validation', () => {
+  const ws = require('../services/workspaces');
+  assert.throws(() => ws.normalizeWorkspace({ name: '', merchants: ['1'] }), /Nom requis/);
+  assert.throws(() => ws.normalizeWorkspace({ name: 'Vide' }), /au moins un/);
+  assert.throws(() => ws.normalizeWorkspace({ name: 'X', merchants: ["1' OR 1=1"] }), /invalide/);
+  const clean = ws.normalizeWorkspace({ name: '  Bar   GINA ', merchants: [MERCHANT, MERCHANT], terminals: ['000*****279'] });
+  assert.deepEqual(clean, { name: 'Bar GINA', merchants: [MERCHANT], terminals: ['000*****279'] });
+
+  const created = db.createWorkspace(clean);
+  assert.equal(db.listWorkspaces().length, 1);
+  assert.equal(db.updateWorkspace(created.id, { ...clean, name: 'Bar' }).name, 'Bar');
+  assert.equal(db.updateWorkspace(9999, clean), null);
+  assert.ok(db.deleteWorkspace(created.id));
+  assert.equal(db.listWorkspaces().length, 0);
+
+  assert.deepEqual(ws.parseViewQuery({}), { view: null });
+  assert.deepEqual(ws.parseViewQuery({ wsm: 'a1,a1', wst: '' }).view, { merchants: ['a1'], terminals: [] });
+  assert.ok(ws.parseViewQuery({ wsm: 'a b' }).error);
+});
+
 test('journal : rejets, erreurs et IPN vides ressortent comme a regarder', () => {
   db.logNotification('IPN', { uuid: 'a' }, '10.0.0.1', 200, 'inserted=1 updated=0 total=1');
   db.logNotification('IPN', { autre: 1 }, '10.0.0.1', 200, 'inserted=0 updated=0 total=0');

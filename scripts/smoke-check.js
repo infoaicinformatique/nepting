@@ -188,6 +188,33 @@ const tx = (uuid, extra = {}) => ({
   const apres = JSON.parse((await req('GET', '/api/transactions?limit=50', { cookie })).body);
   check('dashboard : perimetre leve apres une requete de service', apres.total === visibles.total);
 
+  // --- 3 quater. Espaces de travail ---
+  const wsCree = await req('POST', '/api/workspaces', { cookie,
+    body: { name: 'Caisse 1', merchants: [], terminals: ['SN1'] } });
+  check('espace : creation -> 201', wsCree.status === 201, wsCree.body);
+  check('espace : nom requis -> 400',
+    (await req('POST', '/api/workspaces', { cookie, body: { name: '', merchants: [MERCHANT] } })).status === 400);
+  check('espace : sans session -> 401', (await req('GET', '/api/workspaces')).status === 401);
+  check('espace : non expose a l\'app Nextcloud -> 403', (await svc('/api/workspaces')).status === 403);
+  const parTpe = JSON.parse((await req('GET', '/api/transactions?limit=50&wst=SN1', { cookie })).body);
+  check('espace : filtre par TPE', parTpe.total >= 1 && parTpe.total < visibles.total &&
+    parTpe.transactions.every(t => t.serial_number === 'SN1'), parTpe.total + ' transaction(s)');
+  const parCom = JSON.parse((await req('GET', '/api/stats?wsm=' + MERCHANT, { cookie })).body);
+  check('espace : filtre par commercant', parCom.total === 3, parCom.total + ' transaction(s)');
+  check('espace : parametre invalide -> 400',
+    (await req('GET', '/api/stats?wst=' + encodeURIComponent('a b'), { cookie })).status === 400);
+  const csvTpe = (await req('GET', '/api/transactions/export?wst=SN1', { cookie })).body.trim().split('\n');
+  check('espace : l\'export suit l\'espace', csvTpe.length - 1 === parTpe.total, (csvTpe.length - 1) + ' ligne(s)');
+  const svcEsp = JSON.parse((await svc('/api/stats?wsm=72183167308417347', { scope: MERCHANT })).body);
+  check('espace : ne sort pas du perimetre de service', svcEsp.total === 0, svcEsp.total + ' transaction(s)');
+  check('espace : journal ignore le parametre',
+    (await req('GET', '/api/notifications?wst=SN1', { cookie })).status === 200);
+  const wsId = JSON.parse(wsCree.body).id;
+  check('espace : suppression', (await req('DELETE', '/api/workspaces/' + wsId, { cookie })).status === 200 &&
+    JSON.parse((await req('GET', '/api/workspaces', { cookie })).body).workspaces.length === 0);
+  const sansEsp = JSON.parse((await req('GET', '/api/transactions?limit=50', { cookie })).body);
+  check('espace : filtre leve sans parametre', sansEsp.total === visibles.total);
+
   // --- 4. Plafond de pagination ---
   const gros = JSON.parse((await req('GET', '/api/transactions?limit=5000000', { cookie })).body);
   check('?limit=5000000 plafonne a 500', gros.limit === 500, 'limit=' + gros.limit);

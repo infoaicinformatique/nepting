@@ -6,6 +6,7 @@ const db = require('./services/database');
 const backup = require('./services/backup');
 const monitoring = require('./services/monitoring');
 const { parsePreciseJson } = require('./services/precise-json');
+const workspaces = require('./services/workspaces');
 const { ingestTransaction, ingestSession, dashboardRouter } = require('./routes/api');
 
 const app = express();
@@ -326,19 +327,40 @@ function serviceAuth(req, res, next) {
   const scope = parseMerchantScope(req.headers['x-nepting-merchants']);
   if (scope.error) return res.status(400).json({ error: scope.error });
 
+  const ws = workspaces.parseViewQuery(req.query);
+  if (ws.error) return res.status(400).json({ error: ws.error });
+
   req.service = { user: String(req.headers['x-nepting-user'] || '').slice(0, 64) || null };
-  // Le routeur et ses gestionnaires sont synchrones : le perimetre est pose
-  // autour de leur execution complete (withScope refuse un traitement
-  // asynchrone).
-  db.withScope(scope.keys, () => {
+  runScopedRead(req, res, next, scope.keys, ws.view);
+}
+
+// Le routeur et ses gestionnaires de lecture sont synchrones : perimetre et
+// espace de travail sont poses autour de leur execution complete (withScope
+// refuse un traitement asynchrone).
+function runScopedRead(req, res, next, keys, view) {
+  db.withScope(keys, () => {
     dashboardRouter(req, res, err => {
       if (err) return next(err);
       res.status(404).json({ error: 'Introuvable' });
     });
-  });
+  }, view);
   if (!res.headersSent) {
-    logger.error('Reponse de service non emise de facon synchrone', { path: req.path });
+    logger.error('Reponse de lecture non emise de facon synchrone', { path: req.path });
   }
+}
+
+// Dashboard autonome : un espace de travail (?wsm= / ?wst=) ne s'applique
+// qu'aux lectures de la liste SERVICE_PATHS, toutes synchrones. Les autres
+// routes (journal, sauvegardes, ecritures) l'ignorent et passent telles
+// quelles, asynchrones comprises.
+function dashboardWithWorkspace(req, res, next) {
+  if (req.method !== 'GET' || !SERVICE_PATHS.some(re => re.test(req.path))) {
+    return dashboardRouter(req, res, next);
+  }
+  const ws = workspaces.parseViewQuery(req.query);
+  if (ws.error) return res.status(400).json({ error: ws.error });
+  if (!ws.view) return dashboardRouter(req, res, next);
+  runScopedRead(req, res, next, null, ws.view);
 }
 
 // Defense en profondeur au-dessus de SameSite=Strict : on refuse une requete
@@ -446,7 +468,7 @@ app.post('/change-password', (req, res) => {
 app.use(express.static(path.join(__dirname, 'public')));
 
 // 8. Protected dashboard API routes
-app.use('/api', dashboardRouter);
+app.use('/api', dashboardWithWorkspace);
 
 // 9. Gestionnaire d'erreurs : toute exception non rattrapee donne une reponse
 // JSON propre plutot qu'une trace Express.

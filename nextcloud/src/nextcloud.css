@@ -49,3 +49,13 @@
 #nepting-root select,
 #nepting-root button { margin: 0; min-height: 0; }
 #nepting-root .btn { min-height: 34px; }
+
+/* Cases a cocher de l'editeur d'espaces : Nextcloud leur donne une taille
+   de zone cliquable qui decale le libelle sur une autre ligne. */
+#nepting-root .ws-check input[type="checkbox"] {
+  width: 16px; height: 16px; min-height: 0; padding: 0; flex: none;
+  accent-color: var(--color-primary-element);
+}
+#nepting-root .ws-check { align-items: center; }
+/* Selecteur d'espace : le remplissage de Nextcloud tronquait le libelle. */
+#nepting-root .ws-row select { padding: 4px 6px; height: 34px; }

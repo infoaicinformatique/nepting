@@ -52,6 +52,7 @@ class PageController extends Controller {
 		Util::addScript(Application::APP_ID, 'app');
 		return new TemplateResponse(Application::APP_ID, 'main', [
 			'apiBase' => $this->url->linkToRoute('nepting.page.index') . 'api',
+			'workspacesUrl' => $this->url->linkToRoute('nepting.workspace.index'),
 		]);
 	}
 }

@@ -25,6 +25,19 @@
       </div>
     </div>
 
+    <!-- Espace de travail : selection nommee de commercants et de TPE.
+         Present dans les deux hotes (dashboard autonome et Nextcloud). -->
+    <div class="rail-group ws-switch">
+      <label class="rail-label" for="wsSelect">Espace de travail</label>
+      <div class="ws-row">
+        <select id="wsSelect" aria-label="Espace de travail">
+          <option value="">Tout le périmètre</option>
+        </select>
+        <button type="button" class="btn btn-small ws-manage" data-action="manageWorkspaces"
+                title="Créer et gérer les espaces de travail" aria-label="Gérer les espaces de travail">&#9881;</button>
+      </div>
+    </div>
+
     <div class="rail-group">
       <div class="rail-label">Suivi</div>
       <nav class="rail-nav">
@@ -83,6 +96,7 @@
         <span class="eyebrow" id="pageEyebrow">Suivi</span>
         <h1 id="pageTitle">Transactions</h1>
       </div>
+      <span class="ws-badge" id="wsBadge" hidden></span>
     </header>
 
     <main class="page">

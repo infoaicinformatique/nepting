@@ -421,10 +421,11 @@ const App = (() => {
 
   // --- Reseau ---
 
-  async function api(url) {
+  async function api(url, opts) {
     let res;
+    const target = (opts && opts.noWorkspace) ? url : withWorkspace(url);
     try {
-      res = await fetch(apiUrl(url), { headers: requestHeaders() });
+      res = await fetch(apiUrl(target), { headers: requestHeaders() });
     } catch (e) {
       throw new Error('Serveur injoignable');
     }
@@ -495,6 +496,242 @@ const App = (() => {
       showError(label + ' : ' + (e && e.message ? e.message : e));
       return undefined;
     }
+  }
+
+  // --- Espaces de travail ---
+  // Un espace est une selection nommee de commercants et de TPE. L'espace
+  // actif filtre toutes les lectures (KPI, transactions, remises, graphes,
+  // export) via ?wsm= / ?wst= ; il ne donne aucun droit, le serveur le croise
+  // avec le perimetre de l'utilisateur. Stockage : base du backoffice en
+  // autonome, preferences de l'utilisateur dans Nextcloud. Le dernier espace
+  // choisi est retenu par navigateur (localStorage, facultatif).
+
+  const WS_URL = IN_NEXTCLOUD ? (HOST.workspacesUrl || '') : '/api/workspaces';
+  const WS_STORE_KEY = 'nepting.workspace';
+  let workspaces = [];
+  let activeWorkspace = null;
+  let wsEditing = null; // null = liste ; {} = creation ; {id,...} = modification
+
+  function withWorkspace(url) {
+    if (!activeWorkspace || !url.startsWith('/api/')) return url;
+    const params = new URLSearchParams();
+    params.set('wsm', activeWorkspace.merchants.join(','));
+    params.set('wst', activeWorkspace.terminals.join(','));
+    return url + (url.includes('?') ? '&' : '?') + params.toString();
+  }
+
+  function storedWorkspaceId() {
+    try { return window.localStorage.getItem(WS_STORE_KEY) || ''; } catch (e) { return ''; }
+  }
+
+  function storeWorkspaceId(id) {
+    try {
+      if (id) window.localStorage.setItem(WS_STORE_KEY, String(id));
+      else window.localStorage.removeItem(WS_STORE_KEY);
+    } catch (e) { /* stockage indisponible : le choix vaut pour la page */ }
+  }
+
+  function wsSummary(ws) {
+    const parts = [];
+    if (ws.merchants.length) parts.push(ws.merchants.length + ' commerçant' + (ws.merchants.length > 1 ? 's' : ''));
+    if (ws.terminals.length) parts.push(ws.terminals.length + ' TPE');
+    return parts.join(' · ');
+  }
+
+  async function loadWorkspaces() {
+    if (!WS_URL) return;
+    const data = await api(WS_URL, { noWorkspace: true });
+    workspaces = (data && data.workspaces) || [];
+    const wanted = activeWorkspace ? String(activeWorkspace.id) : storedWorkspaceId();
+    activeWorkspace = workspaces.find(w => String(w.id) === wanted) || null;
+    if (!activeWorkspace && wanted) storeWorkspaceId('');
+    renderWorkspaceSwitch();
+  }
+
+  function renderWorkspaceSwitch() {
+    const sel = document.getElementById('wsSelect');
+    while (sel.options.length > 1) sel.remove(1);
+    workspaces.forEach(ws => {
+      const opt = document.createElement('option');
+      opt.value = ws.id;
+      opt.textContent = ws.name;
+      sel.appendChild(opt);
+    });
+    sel.value = activeWorkspace ? String(activeWorkspace.id) : '';
+    // Le rail est etroit : nom complet au survol.
+    sel.title = activeWorkspace ? activeWorkspace.name : '';
+    sel.closest('.ws-switch').classList.toggle('ws-on', !!activeWorkspace);
+    const badge = document.getElementById('wsBadge');
+    badge.hidden = !activeWorkspace;
+    badge.textContent = activeWorkspace ? 'Espace : ' + activeWorkspace.name : '';
+    if (activeWorkspace) badge.title = wsSummary(activeWorkspace);
+  }
+
+  // Bascule : toutes les vues repartent de la premiere page, et le compteur
+  // de nouvelles transactions est remis a zero (sinon changer d'espace
+  // ressemblerait a l'arrivee de transactions).
+  async function switchWorkspace(id) {
+    activeWorkspace = workspaces.find(w => String(w.id) === String(id)) || null;
+    storeWorkspaceId(activeWorkspace ? activeWorkspace.id : '');
+    renderWorkspaceSwitch();
+    currentPage = 1;
+    sessPage = 1;
+    lastSeenTotal = null;
+    // Un TPE choisi dans le filtre peut ne pas appartenir au nouvel espace :
+    // la liste serait vide sans raison apparente.
+    document.getElementById('filterTerminal').value = '';
+    const tab = document.querySelector('.tab.active').dataset.tab;
+    const loads = [loadStats(), loadFilters(), loadTransactions()];
+    if (tab === 'sessions') loads.push(loadSessions());
+    if (tab === 'stats') loads.push(loadCharts());
+    await Promise.all(loads);
+    updateTimestamp();
+  }
+
+  function initWorkspaces() {
+    const sel = document.getElementById('wsSelect');
+    if (!WS_URL) {
+      sel.closest('.ws-switch').hidden = true;
+      return;
+    }
+    sel.addEventListener('change', () => switchWorkspace(sel.value));
+  }
+
+  // --- Gestion des espaces (fenetre) ---
+
+  function openWorkspaceManager() {
+    wsEditing = null;
+    document.getElementById('modalTitle').textContent = 'Espaces de travail';
+    renderWorkspaceManager();
+    document.getElementById('modalOverlay').classList.add('active');
+  }
+
+  function renderWorkspaceManager() {
+    const body = document.getElementById('modalBody');
+    let html = '<p class="ws-hint">Un espace regroupe les commerçants et les TPE sur lesquels vous travaillez. ' +
+      'Basculez à tout moment depuis la liste « Espace de travail ».</p>';
+    if (!workspaces.length) {
+      html += '<p class="ws-empty">Aucun espace pour l\'instant.</p>';
+    } else {
+      html += '<div class="ws-list">' + workspaces.map(ws => {
+        const on = activeWorkspace && activeWorkspace.id === ws.id;
+        return `<div class="ws-item${on ? ' active' : ''}">
+          <div class="ws-item-main">
+            <div class="ws-item-name">${esc(ws.name)}${on ? ' <span class="ws-id">(actif)</span>' : ''}</div>
+            <div class="ws-item-sub">${esc(wsSummary(ws))}</div>
+          </div>
+          <div class="ws-item-actions">
+            ${on ? '' : `<button type="button" class="btn btn-small btn-primary" data-action="useWorkspace" data-id="${esc(ws.id)}">Utiliser</button>`}
+            <button type="button" class="btn btn-small" data-action="editWorkspace" data-id="${esc(ws.id)}">Modifier</button>
+            <button type="button" class="btn btn-small btn-danger" data-action="deleteWorkspace" data-id="${esc(ws.id)}">Supprimer</button>
+          </div>
+        </div>`;
+      }).join('') + '</div>';
+    }
+    html += '<button type="button" class="btn btn-primary" data-action="newWorkspace">+ Nouvel espace</button>';
+    body.innerHTML = html;
+  }
+
+  // Le choix se fait dans le perimetre complet de l'utilisateur : listes
+  // chargees SANS l'espace actif.
+  async function renderWorkspaceEditor(ws) {
+    wsEditing = ws || {};
+    const [merchantsRes, filters] = await Promise.all([
+      api('/api/merchants', { noWorkspace: true }),
+      api('/api/filters', { noWorkspace: true })
+    ]);
+    const merchants = Array.isArray(merchantsRes) ? merchantsRes : (merchantsRes.merchants || []);
+    const key = id => String(id || '').split('--')[0].trim();
+    const pickedM = new Set((wsEditing.merchants || []).map(key));
+    const pickedT = new Set(wsEditing.terminals || []);
+
+    const merchantBoxes = merchants.length ? merchants.map(m => `
+      <label class="ws-check"><input type="checkbox" name="wsMerchant" value="${esc(m.merchant_id)}"${pickedM.has(key(m.merchant_id)) ? ' checked' : ''}>
+        <span>${esc(m.label || m.merchant_id)} <span class="ws-id">${esc(m.merchant_id)}</span></span></label>`).join('')
+      : '<p class="ws-empty">Aucun commerçant.</p>';
+
+    // TPE regroupes par commercant, libelle declare en priorite.
+    const labelOf = new Map(merchants.map(m => [key(m.merchant_id), m.label || m.merchant_id]));
+    const groups = new Map();
+    (filters.terminals || []).forEach(t => {
+      const g = labelOf.get(key(t.id_merchant)) || t.merchant || t.id_merchant || 'Autre';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(t);
+    });
+    const terminalBoxes = groups.size ? [...groups.entries()].map(([g, list]) =>
+      `<div class="ws-group-title">${esc(g)}</div>` + list.map(t => `
+        <label class="ws-check"><input type="checkbox" name="wsTerminal" value="${esc(t.serial_number)}"${pickedT.has(t.serial_number) ? ' checked' : ''}>
+          <span>${esc(t.pos_alias || t.model || t.serial_number)} <span class="ws-id">${esc(t.serial_number)}</span></span></label>`).join('')
+    ).join('') : '<p class="ws-empty">Aucun TPE n\'a encore transmis de transaction.</p>';
+
+    document.getElementById('modalTitle').textContent = wsEditing.id ? 'Modifier l\'espace' : 'Nouvel espace de travail';
+    document.getElementById('modalBody').innerHTML = `
+      <div class="ws-form">
+        <label class="ws-name-label" for="wsName">Nom</label>
+        <input type="text" id="wsName" maxlength="60" placeholder="ex. Bar de la plage" value="${esc(wsEditing.name || '')}">
+        <div class="ws-pick">
+          <fieldset>
+            <legend>Commerçants</legend>
+            <p class="ws-hint">Toutes les transactions et remises du commerçant.</p>
+            ${merchantBoxes}
+          </fieldset>
+          <fieldset>
+            <legend>TPE</legend>
+            <p class="ws-hint">Uniquement ces terminaux (s'ajoutent aux commerçants cochés).</p>
+            ${terminalBoxes}
+          </fieldset>
+        </div>
+        <div class="ws-form-actions">
+          <button type="button" class="btn btn-primary" data-action="saveWorkspace">Enregistrer</button>
+          <button type="button" class="btn" data-action="cancelWorkspace">Annuler</button>
+          <span class="ws-msg" id="wsMsg" role="alert"></span>
+        </div>
+      </div>`;
+    document.getElementById('wsName').focus();
+  }
+
+  async function saveWorkspace() {
+    const values = name => [...document.querySelectorAll(`#modalBody input[name="${name}"]:checked`)].map(i => i.value);
+    const payload = {
+      name: document.getElementById('wsName').value.trim(),
+      merchants: values('wsMerchant'),
+      terminals: values('wsTerminal')
+    };
+    const msg = document.getElementById('wsMsg');
+    if (!payload.name) { msg.textContent = 'Donnez un nom à l\'espace.'; return; }
+    if (!payload.merchants.length && !payload.terminals.length) {
+      msg.textContent = 'Cochez au moins un commerçant ou un TPE.';
+      return;
+    }
+    try {
+      const editingId = wsEditing && wsEditing.id;
+      const saved = editingId
+        ? await apiSend(WS_URL + '/' + encodeURIComponent(editingId), 'PUT', payload)
+        : await apiSend(WS_URL, 'POST', payload);
+      await loadWorkspaces();
+      // Un espace cree est aussitot actif ; un espace actif modifie est
+      // recharge avec ses nouveaux criteres.
+      if (!editingId || (activeWorkspace && String(activeWorkspace.id) === String(editingId))) {
+        await switchWorkspace(saved.id);
+      }
+      wsEditing = null;
+      document.getElementById('modalTitle').textContent = 'Espaces de travail';
+      renderWorkspaceManager();
+    } catch (e) {
+      msg.textContent = e.message;
+    }
+  }
+
+  async function deleteWorkspace(id) {
+    const ws = workspaces.find(w => String(w.id) === String(id));
+    if (!ws || !window.confirm('Supprimer l\'espace « ' + ws.name + ' » ?')) return;
+    await guard('Suppression de l\'espace', async () => {
+      await apiSend(WS_URL + '/' + encodeURIComponent(id), 'DELETE');
+      const wasActive = activeWorkspace && String(activeWorkspace.id) === String(id);
+      await loadWorkspaces();
+      if (wasActive) await switchWorkspace('');
+      renderWorkspaceManager();
+    });
   }
 
   // --- Sparklines ---
@@ -763,6 +1000,12 @@ const App = (() => {
 
   async function renderFilters() {
     const data = await api('/api/filters');
+    // Les listes sont rechargees a chaque changement d'espace de travail :
+    // on repart de la seule option "Tous" (sinon les valeurs s'empilent).
+    ['filterType', 'filterScheme', 'filterTerminal'].forEach(id => {
+      const sel = document.getElementById(id);
+      while (sel.options.length > 1) sel.remove(1);
+    });
     const typeSelect = document.getElementById('filterType');
     data.types.forEach(t => {
       const opt = document.createElement('option');
@@ -972,7 +1215,7 @@ const App = (() => {
 
   function exportCSV() {
     const params = getFilterParams();
-    window.location.href = apiUrl('/api/transactions/export?' + params);
+    window.location.href = apiUrl(withWorkspace('/api/transactions/export?' + params));
   }
 
   // --- Transaction detail modal ---
@@ -1870,7 +2113,15 @@ const App = (() => {
     replayNotification: (el) => replayNotification(el.dataset.id),
     deleteMerchant: (el) => deleteMerchant(el.dataset.id),
     merchantInfo: (el) => showMerchantInfo(el.dataset.merchantId, el.dataset.merchantLabel),
-    toggleChartTable: (el) => toggleChartTable(el)
+    toggleChartTable: (el) => toggleChartTable(el),
+    manageWorkspaces: () => openWorkspaceManager(),
+    newWorkspace: () => guard('Chargement des commerçants', () => renderWorkspaceEditor(null)),
+    editWorkspace: (el) => guard('Chargement des commerçants', () =>
+      renderWorkspaceEditor(workspaces.find(w => String(w.id) === el.dataset.id))),
+    cancelWorkspace: () => openWorkspaceManager(),
+    saveWorkspace: () => saveWorkspace(),
+    deleteWorkspace: (el) => deleteWorkspace(el.dataset.id),
+    useWorkspace: (el) => switchWorkspace(el.dataset.id).then(renderWorkspaceManager)
   };
 
   function initActions() {
@@ -2122,6 +2373,11 @@ const App = (() => {
     initActions();
     loadVisibleColumns();
     renderTransactionThead();
+    initWorkspaces();
+    // L'espace actif doit etre connu avant le premier chargement ; une liste
+    // indisponible n'empeche pas le dashboard de s'afficher (tout le
+    // perimetre).
+    await guard('Chargement des espaces de travail', loadWorkspaces);
     // guard() absorbe deja les erreurs : un appel en echec n'empeche plus les
     // deux autres de s'afficher.
     await Promise.all([loadStats(), loadFilters(), loadTransactions()]);

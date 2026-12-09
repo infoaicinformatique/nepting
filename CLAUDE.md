@@ -98,6 +98,10 @@ syntaxique minimale. En local sans Docker, le serveur exige
   `data-standalone-only` ce qui n'a pas de sens dans Nextcloud. Toute route
   ajoutee a l'API de service doit l'etre dans `SERVICE_PATHS` (server.js) ET
   dans la liste blanche d'`ApiController.php`.
+- **Espaces de travail** : filtre de confort (`?wsm=` / `?wst=`) pose
+  par-dessus le perimetre, jamais a sa place. Toute nouvelle lecture passe
+  par les vues `visible_*` et en herite ; cote front, `api()` l'ajoute seul
+  (`noWorkspace` pour lire tout le perimetre, ex. l'editeur d'espaces).
 - **Front** : toute donnee issue d'une notification passe par `esc()`. CSP
   stricte (`script-src 'self'`) : pas de script en ligne ni de CDN. Les boutons
   de navigation gardent `class="tab"` + `data-tab`, les sections `#section-<nom>`.

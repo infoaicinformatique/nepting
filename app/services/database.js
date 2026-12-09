@@ -84,38 +84,73 @@ function merchantKey(merchantId) {
 const SCOPE_FILTER = `(NOT EXISTS (SELECT 1 FROM temp.scope_active)
       OR %COL% IN (SELECT merchant_key FROM temp.scope_merchants))`;
 
+// Espace de travail (profil choisi par l'utilisateur) : un filtre de confort
+// qui se pose PAR-DESSUS le perimetre. Une ligne est retenue si son
+// commercant est dans le profil OU si son terminal l'est ; elle doit en plus
+// appartenir au perimetre (visible_merchant_keys), qui reste seul garant des
+// droits. view_terminals contient les numeros de serie choisis et leurs
+// alias (NLSA) : l'ISN designe le terminal par terminalIdentification.
+const VIEW_FILTER = `(NOT EXISTS (SELECT 1 FROM temp.view_active)
+      OR %MERCHANT% IN (SELECT merchant_key FROM temp.view_merchants)
+      OR %TERMINAL% IN (SELECT term_id FROM temp.view_terminals))`;
+
 db.exec(`
   CREATE TEMP TABLE IF NOT EXISTS scope_active (on_ INTEGER);
   CREATE TEMP TABLE IF NOT EXISTS scope_merchants (merchant_key TEXT PRIMARY KEY);
+  CREATE TEMP TABLE IF NOT EXISTS view_active (on_ INTEGER);
+  CREATE TEMP TABLE IF NOT EXISTS view_merchants (merchant_key TEXT PRIMARY KEY);
+  CREATE TEMP TABLE IF NOT EXISTS view_terminals (term_id TEXT PRIMARY KEY);
   CREATE TEMP VIEW IF NOT EXISTS visible_merchant_keys AS
     SELECT ${MERCHANT_KEY_SQL} AS merchant_key, id AS merchant_row FROM merchants
     WHERE ${SCOPE_FILTER.replace('%COL%', MERCHANT_KEY_SQL)};
   CREATE TEMP VIEW IF NOT EXISTS visible_transactions AS
     SELECT * FROM transactions
-    WHERE id_merchant IN (SELECT merchant_key FROM visible_merchant_keys);
+    WHERE id_merchant IN (SELECT merchant_key FROM visible_merchant_keys)
+      AND ${VIEW_FILTER.replace('%MERCHANT%', 'id_merchant').replace('%TERMINAL%', 'serial_number')};
   CREATE TEMP VIEW IF NOT EXISTS visible_sessions AS
     SELECT * FROM sessions
-    WHERE CAST(id_merchant AS TEXT) IN (SELECT merchant_key FROM visible_merchant_keys);
+    WHERE CAST(id_merchant AS TEXT) IN (SELECT merchant_key FROM visible_merchant_keys)
+      AND ${VIEW_FILTER.replace('%MERCHANT%', 'CAST(id_merchant AS TEXT)').replace('%TERMINAL%', 'terminal_identification')};
 `);
 
 const clearScopeStmts = [
-  db.prepare('DELETE FROM temp.scope_active'),
-  db.prepare('DELETE FROM temp.scope_merchants')
-];
+  'scope_active', 'scope_merchants', 'view_active', 'view_merchants', 'view_terminals'
+].map(t => db.prepare(`DELETE FROM temp.${t}`));
 const activateScopeStmt = db.prepare('INSERT INTO temp.scope_active (on_) VALUES (1)');
 const addScopeStmt = db.prepare('INSERT OR IGNORE INTO temp.scope_merchants (merchant_key) VALUES (?)');
+const activateViewStmt = db.prepare('INSERT INTO temp.view_active (on_) VALUES (1)');
+const addViewMerchantStmt = db.prepare('INSERT OR IGNORE INTO temp.view_merchants (merchant_key) VALUES (?)');
+const addViewTerminalStmt = db.prepare('INSERT OR IGNORE INTO temp.view_terminals (term_id) VALUES (?)');
+const terminalAliasesStmt = db.prepare(
+  'SELECT DISTINCT pos_alias FROM transactions WHERE serial_number = ? AND pos_alias IS NOT NULL');
 
 // Execute fn avec le perimetre restreint aux identifiants `keys` (null =
-// tous les commercants declares). fn DOIT etre synchrone : le perimetre est
-// un etat de la connexion, une attente laisserait une autre requete le lire.
-// better-sqlite3 et tous les gestionnaires de l'API sont synchrones.
-function withScope(keys, fn) {
-  if (keys === null || keys === undefined) return fn();
+// tous les commercants declares) et, si `view` est fourni, filtre par
+// l'espace de travail { merchants: [...], terminals: [...] }. fn DOIT etre
+// synchrone : perimetre et espace sont un etat de la connexion, une attente
+// laisserait une autre requete les lire. better-sqlite3 et tous les
+// gestionnaires de lecture de l'API sont synchrones.
+function withScope(keys, fn, view) {
+  const hasScope = keys !== null && keys !== undefined;
+  if (!hasScope && !view) return fn();
   clearScopeStmts.forEach(st => st.run());
-  activateScopeStmt.run();
-  for (const k of keys) {
-    const key = merchantKey(k);
-    if (key) addScopeStmt.run(key);
+  if (hasScope) {
+    activateScopeStmt.run();
+    for (const k of keys) {
+      const key = merchantKey(k);
+      if (key) addScopeStmt.run(key);
+    }
+  }
+  if (view) {
+    activateViewStmt.run();
+    for (const m of view.merchants || []) {
+      const key = merchantKey(m);
+      if (key) addViewMerchantStmt.run(key);
+    }
+    for (const t of view.terminals || []) {
+      addViewTerminalStmt.run(t);
+      for (const row of terminalAliasesStmt.all(t)) addViewTerminalStmt.run(row.pos_alias);
+    }
   }
   try {
     const result = fn();
@@ -872,7 +907,8 @@ function getFilterOptions() {
   const types = db.prepare('SELECT DISTINCT transaction_type FROM visible_transactions WHERE transaction_type IS NOT NULL ORDER BY transaction_type').all();
   const schemes = db.prepare('SELECT DISTINCT scheme FROM visible_transactions WHERE scheme IS NOT NULL ORDER BY scheme').all();
   const terminals = db.prepare(`
-    SELECT serial_number, MAX(model) as model, MAX(pos_alias) as pos_alias
+    SELECT serial_number, MAX(model) as model, MAX(pos_alias) as pos_alias,
+           MAX(id_merchant) as id_merchant, MAX(merchant) as merchant
     FROM visible_transactions
     WHERE serial_number IS NOT NULL
     GROUP BY serial_number
@@ -881,7 +917,10 @@ function getFilterOptions() {
   return {
     types: types.map(r => r.transaction_type),
     schemes: schemes.map(r => r.scheme),
-    terminals: terminals.map(r => ({ serial_number: r.serial_number, model: r.model, pos_alias: r.pos_alias }))
+    // id_merchant / merchant : regroupement par commercant dans l'editeur
+    // d'espaces de travail.
+    terminals: terminals.map(r => ({ serial_number: r.serial_number, model: r.model, pos_alias: r.pos_alias,
+      id_merchant: r.id_merchant, merchant: r.merchant }))
   };
 }
 
@@ -989,6 +1028,41 @@ function addMerchant(merchantId, label) {
 
 function deleteMerchant(id) {
   return db.prepare('DELETE FROM merchants WHERE id = ?').run(id);
+}
+
+// --- Espaces de travail (dashboard autonome) ---
+// Dans Nextcloud, chaque utilisateur range ses espaces dans ses preferences
+// Nextcloud : cette table ne sert qu'au compte unique du dashboard autonome.
+
+function rowToWorkspace(r) {
+  const parse = v => { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+  return { id: r.id, name: r.name, merchants: parse(r.merchants), terminals: parse(r.terminals) };
+}
+
+function listWorkspaces() {
+  return q('SELECT * FROM workspace_profiles ORDER BY name COLLATE NOCASE').all().map(rowToWorkspace);
+}
+
+function countWorkspaces() {
+  return q('SELECT COUNT(*) AS n FROM workspace_profiles').get().n;
+}
+
+function createWorkspace(ws) {
+  const r = q(`INSERT INTO workspace_profiles (name, merchants, terminals) VALUES (?, ?, ?)`)
+    .run(ws.name, JSON.stringify(ws.merchants), JSON.stringify(ws.terminals));
+  return rowToWorkspace(q('SELECT * FROM workspace_profiles WHERE id = ?').get(r.lastInsertRowid));
+}
+
+function updateWorkspace(id, ws) {
+  const r = q(`UPDATE workspace_profiles SET name = ?, merchants = ?, terminals = ?,
+    updated_at = datetime('now') WHERE id = ?`)
+    .run(ws.name, JSON.stringify(ws.merchants), JSON.stringify(ws.terminals), id);
+  if (!r.changes) return null;
+  return rowToWorkspace(q('SELECT * FROM workspace_profiles WHERE id = ?').get(id));
+}
+
+function deleteWorkspace(id) {
+  return q('DELETE FROM workspace_profiles WHERE id = ?').run(id).changes > 0;
 }
 
 // --- Merchant info (nombre de TPE + application de paiement) ---
@@ -1177,6 +1251,11 @@ module.exports = {
   merchantKey,
   withScope,
   isMerchantVisible,
+  listWorkspaces,
+  countWorkspaces,
+  createWorkspace,
+  updateWorkspace,
+  deleteWorkspace,
   bootstrapPassword,
   verifyPassword,
   setPassword,

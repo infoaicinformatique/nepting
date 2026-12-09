@@ -112,6 +112,7 @@ const ROUTES = {
     { serial_number: 'SN2', model: 'Saturn1000F2', pos_alias: 'Terrasse', count: 18, amount: 50000, last_transaction: '20260902061200' }
   ],
   '/api/merchants': [{ id: 1, merchant_id: '24*****06', label: 'Brasserie du Port' }],
+  '/api/workspaces': { workspaces: [{ id: 1, name: 'Terrasse', merchants: [], terminals: ['SN2'] }] },
   '/api/monitoring': {
     health: { status: 'degraded', checks: { database: 'ok', disk: 'ok', backup: 'failed' } },
     alerts: [{ key: 'backup', level: 'critical', title: 'Sauvegarde en defaut', message: 'disque plein' }],
@@ -141,7 +142,9 @@ const ROUTES = {
   }
 };
 
+const fetched = [];
 function respond(url) {
+  fetched.push(String(url));
   const pathname = String(url).split('?')[0];
   let body = Object.prototype.hasOwnProperty.call(ROUTES, pathname) ? ROUTES[pathname] : null;
 
@@ -422,11 +425,41 @@ setTimeout(() => {
                   check('liste des sauvegardes', /nepting-20261203-020000\.sqlite/.test($('#monitoringBody').textContent));
                   check('plus de panneau serveurs', !$('#serversBody') && !$('[data-action="addServer"]'));
 
-                  check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
+                  // --- 12. Espaces de travail ---
+                  const wsSel = $('#wsSelect');
+                  check('espaces proposes dans le rail', wsSel.options.length === 2 &&
+                    wsSel.options[1].textContent === 'Terrasse', wsSel.options.length + ' option(s)');
+                  check('aucun espace actif au depart', wsSel.value === '' && $('#wsBadge').hidden);
+                  check('sans espace, pas de filtre envoye', !fetched.some(u => /[?&]ws[mt]=/.test(u)));
+                  fetched.length = 0;
+                  wsSel.value = '1';
+                  wsSel.dispatchEvent(new window.Event('change'));
+                  setTimeout(() => {
+                    check('bascule : badge de l\'espace actif', !$('#wsBadge').hidden &&
+                      /Terrasse/.test($('#wsBadge').textContent));
+                    const lus = fetched.filter(u => u.startsWith('/api/stats') || u.startsWith('/api/transactions'));
+                    check('bascule : les lectures portent l\'espace', lus.length >= 2 &&
+                      lus.every(u => /[?&]wst=SN2/.test(u)), lus.join(' '));
+                    $('[data-action="manageWorkspaces"]').click();
+                    setTimeout(() => {
+                      check('gestion : liste des espaces', /Terrasse/.test($('#modalBody').textContent) &&
+                        /\(actif\)/.test($('#modalBody').textContent));
+                      $('[data-action="newWorkspace"]').click();
+                      setTimeout(() => {
+                        check('editeur : commercants et TPE a cocher',
+                          $$('#modalBody input[name="wsMerchant"]').length === 1 &&
+                          $$('#modalBody input[name="wsTerminal"]').length >= 1);
+                        check('editeur : listes lues sans l\'espace actif',
+                          fetched.filter(u => u.startsWith('/api/filters')).some(u => !/ws[mt]=/.test(u)));
 
-                  timers.forEach(t => window.clearInterval(t));
-                  console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
-                  process.exit(fail === 0 ? 0 : 1);
+                        check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
+
+                        timers.forEach(t => window.clearInterval(t));
+                        console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
+                        process.exit(fail === 0 ? 0 : 1);
+                      }, 150);
+                    }, 80);
+                  }, 150);
                 }, 150);
               }, 150);
             }, 150);

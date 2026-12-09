@@ -141,7 +141,7 @@ function buildTemplate() {
 // Genere par nextcloud/build.js depuis app/public/index.html : ne pas modifier.
 /** @var array $_ */
 ?>
-<div id="nepting-root" data-mode="nextcloud" data-api-base="<?php p($_['apiBase']); ?>">
+<div id="nepting-root" data-mode="nextcloud" data-api-base="<?php p($_['apiBase']); ?>" data-workspaces-url="<?php p($_['workspacesUrl']); ?>">
 ${inner.trim()}
 </div>
 `;

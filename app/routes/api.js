@@ -3,6 +3,7 @@ const db = require('../services/database');
 const backup = require('../services/backup');
 const monitoring = require('../services/monitoring');
 const logger = require('../services/logger');
+const workspaces = require('../services/workspaces');
 
 // --- Ingestion handlers (applied with apiKeyAuth + rateLimit in server.js) ---
 
@@ -376,6 +377,40 @@ dashboardRouter.post('/merchants', (req, res) => {
     logger.error('POST merchants failed', { error: err.message });
     res.status(500).json({ error: err.message });
   }
+});
+
+// --- Espaces de travail (dashboard autonome ; Nextcloud a les siens) ---
+
+dashboardRouter.get('/workspaces', (req, res) => {
+  res.json({ workspaces: db.listWorkspaces() });
+});
+
+function workspaceError(res, err) {
+  res.status(400).json({ error: err.message });
+}
+
+dashboardRouter.post('/workspaces', (req, res) => {
+  let ws;
+  try { ws = workspaces.normalizeWorkspace(req.body); } catch (err) { return workspaceError(res, err); }
+  if (db.countWorkspaces() >= workspaces.MAX_WORKSPACES) {
+    return res.status(400).json({ error: `${workspaces.MAX_WORKSPACES} espaces maximum` });
+  }
+  res.status(201).json(db.createWorkspace(ws));
+});
+
+dashboardRouter.put('/workspaces/:id', (req, res) => {
+  let ws;
+  try { ws = workspaces.normalizeWorkspace(req.body); } catch (err) { return workspaceError(res, err); }
+  const updated = db.updateWorkspace(parseInt(req.params.id, 10), ws);
+  if (!updated) return res.status(404).json({ error: 'Espace introuvable' });
+  res.json(updated);
+});
+
+dashboardRouter.delete('/workspaces/:id', (req, res) => {
+  if (!db.deleteWorkspace(parseInt(req.params.id, 10))) {
+    return res.status(404).json({ error: 'Espace introuvable' });
+  }
+  res.json({ success: true });
 });
 
 dashboardRouter.get('/merchants/:merchantId/info', (req, res) => {

@@ -83,6 +83,8 @@ car ils s'authentifient par cle API et non par session.
 | POST | `/api/replay/:id` | **re-ingere localement** une notification du journal |
 | GET/POST/DELETE | `/api/merchants`, `/api/merchants/:id` | commercants |
 | GET | `/api/merchants/:merchantId/info` | fiche commercant |
+| GET/POST | `/api/workspaces` | espaces de travail du dashboard autonome |
+| PUT/DELETE | `/api/workspaces/:id` | modification / suppression d'un espace |
 | GET | `/api/backups` | liste des sauvegardes (verification) |
 | GET | `/api/monitoring` | etat de sante, alertes en cours, reglages, sauvegardes (page Configuration) |
 
@@ -96,6 +98,22 @@ liste : 403. Le perimetre est applique par `db.withScope()` (tables TEMP
 `scope_active` / `scope_merchants` lues par `visible_merchant_keys`), de facon
 synchrone : un handler asynchrone sous `withScope` leve une erreur. `/stats`
 n'expose ni `monitoring` ni `notificationIssues` a ce client.
+
+**Espaces de travail.** Selections nommees de commercants et de TPE entre
+lesquelles l'utilisateur bascule (liste "Espace de travail" du rail, roue
+dentee pour creer / modifier / supprimer). L'espace actif voyage en
+parametres de requete sur toutes les lectures : `wsm` (commercants) et `wst`
+(numeros de serie), separes par des virgules ; la presence de l'un active le
+filtre (`services/workspaces.js`). Une ligne est retenue si son commercant
+OU son terminal est dans l'espace (les remises suivent le terminal par son
+NLSA, alias `pos_alias`), toujours a l'interieur du perimetre : un espace
+ne donne aucun droit. Filtre applique par `db.withScope(keys, fn, view)`
+(tables TEMP `view_*` lues par `visible_transactions` / `visible_sessions`),
+uniquement sur les GET de `SERVICE_PATHS` (synchrones) ; les autres routes
+ignorent `wsm`/`wst`. Stockage : table `workspace_profiles` en autonome
+(compte unique), preferences de l'utilisateur dans Nextcloud
+(`WorkspaceController`, meme contrat JSON). Le dernier espace choisi est
+retenu par navigateur (`localStorage`, cle `nepting.workspace`).
 
 `/api/sessions` et `/api/sessions/:id` renvoient pour chaque remise un
 `reconciliation` : `ok`, `ecart`, `absent` (aucune IPN recue) ou `inconnu`
@@ -357,6 +375,10 @@ tar xzf nepting-<version>.tar.gz -C /var/www/html/custom_apps/
 chown -R www-data:www-data /var/www/html/custom_apps/nepting
 sudo -u www-data php occ app:enable nepting
 ```
+
+Mise a jour d'une version installee : remplacer le dossier
+`custom_apps/nepting` puis `sudo -u www-data php occ upgrade` (le numero de
+version d'`appinfo/info.xml` doit augmenter quand les routes changent).
 
 Teste sur Nextcloud 31 (conteneur `nextcloud:31-apache`) : perimetre par
 groupe et par utilisateur, refus sans attribution, ecriture refusee (405),
