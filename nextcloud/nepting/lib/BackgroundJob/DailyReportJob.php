@@ -12,15 +12,16 @@ use OCP\BackgroundJob\IJob;
 use OCP\BackgroundJob\TimedJob;
 
 /**
- * Rapport quotidien de 04:30 (heure de Paris).
+ * Rapport quotidien de 06:30 (heure de Paris). Avant, 04:30 : le service
+ * 06:30 -> 06:30 n'etait pas termine ; a 06:30 il est complet.
  *
  * Nextcloud n'offre pas d'heure fixe : la tache passe toutes les 5 minutes
  * (cron de Nextcloud, AIO compris) et n'envoie qu'au premier passage a
- * partir de 04:30, une fois par jour. Le jour est note AVANT l'envoi : un
+ * partir de 06:30, une fois par jour. Le jour est note AVANT l'envoi : un
  * envoi interrompu n'est pas rejoue (pas de doublon dans les boites).
  */
 class DailyReportJob extends TimedJob {
-	public const SEND_AT = '04:30';
+	public const SEND_AT = '06:30';
 
 	public function __construct(
 		ITimeFactory $time,
