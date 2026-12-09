@@ -234,6 +234,8 @@ test('ventilations : par TPE, commercant et type de paiement sur une periode', (
   // Lecture du ticket : la ligne NLPA REMISE TRANSACTION, rien d'autre.
   assert.equal(db.ticketNlpa('A\n008 001 000151 C @ \nB'), '008');
   assert.equal(db.ticketNlpa('8054824 90821675700017 18315\n2010'), null);
+  // Ticket Amex : pas de n° de remise, le NLPA reste le premier nombre.
+  assert.equal(db.ticketNlpa('CARTE AMEX\n7593448624 34100004 00000\n0025\n004 000011 C @ \nNUM AUTO : 846729 / 000'), '004');
   assert.equal(db.ticketNlpa(null), null);
   // Une IPN partielle (sans ticket) n'efface pas le NLPA deja lu.
   db.ingestIPN({ transactionList: [tx('n-1', { serialNumber: 'SN-N', amount: 100, dateTime: '20240105100000' })] });

@@ -321,8 +321,10 @@ function synthesizeUuid(raw) {
 // NLPA (numero logique du point d'acceptation) : Nepting ne le transmet dans
 // aucun champ (posAlias est vide sur les TPE reels), mais le ticket CB
 // l'imprime en tete de la ligne "NLPA REMISE TRANSACTION", ex.
-// "008 001 000151 C @" -> "008". Lu a l'ingestion, NULL si absent.
-const NLPA_LINE = /^[ \t]*(\d{3}) \d{3} \d{6}(?=[ \t]|$)/m;
+// "008 001 000151 C @" -> "008". Le ticket Amex omet la remise :
+// "004 000011 C @" -> "004" (meme NLPA que les tickets CB du TPE, verifie
+// en production). Lu a l'ingestion, NULL si absent.
+const NLPA_LINE = /^[ \t]*(\d{3}) (?:\d{3} )?\d{6}(?=[ \t]|$)/m;
 function ticketNlpa(ticket) {
   if (typeof ticket !== 'string') return null;
   const m = NLPA_LINE.exec(ticket);
@@ -1262,8 +1264,10 @@ function setSetting(key, value) {
 
 // Reprise unique du NLPA sur les transactions recues avant la colonne
 // nlpa : le ticket est deja en base. Marquee dans app_settings pour ne pas
-// relire tous les tickets a chaque demarrage.
-if (getSetting('nlpa_backfill') !== '1') {
+// relire tous les tickets a chaque demarrage ; la marque change de nom
+// quand la lecture s'etend (v2 : tickets Amex), seules les lignes encore
+// sans NLPA sont relues.
+if (getSetting('nlpa_backfill_v2') !== '1') {
   const todo = db.prepare('SELECT uuid, merchant_ticket FROM transactions WHERE nlpa IS NULL AND merchant_ticket IS NOT NULL').all();
   const setNlpa = db.prepare('UPDATE transactions SET nlpa = ? WHERE uuid = ?');
   let found = 0;
@@ -1272,7 +1276,7 @@ if (getSetting('nlpa_backfill') !== '1') {
       const n = ticketNlpa(r.merchant_ticket);
       if (n) { setNlpa.run(n, r.uuid); found++; }
     });
-    setSetting('nlpa_backfill', '1');
+    setSetting('nlpa_backfill_v2', '1');
   })();
   logger.info('NLPA repris des tickets', { tickets: todo.length, found });
 }
