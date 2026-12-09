@@ -990,6 +990,11 @@ const App = (() => {
 
     let html = '<div class="detail-grid">';
 
+    // Le ticket commercant passe en tete : c'est ce que l'on vient chercher en
+    // cliquant une transaction (justificatif). Avant, il etait relegue sous
+    // six blocs techniques et ne pouvait pas etre enregistre.
+    html += merchantTicketSection(tx);
+
     html += `<div class="detail-section">
       <h4>Transaction</h4>
       ${detailRow('UUID', tx.uuid)}
@@ -1052,12 +1057,6 @@ const App = (() => {
       ${detailRow('Magasin', tx.store_label)}
     </div>`;
 
-    if (tx.merchant_ticket) {
-      html += `<div class="detail-section ticket-section">
-        <h4>Ticket commercant</h4>
-        <div class="ticket">${esc(tx.merchant_ticket)}</div>
-      </div>`;
-    }
     if (tx.customer_ticket) {
       html += `<div class="detail-section ticket-section">
         <h4>Ticket client</h4>
@@ -1067,8 +1066,103 @@ const App = (() => {
 
     html += '</div>';
 
-    document.getElementById('modalBody').innerHTML = html;
+    const body = document.getElementById('modalBody');
+    body.innerHTML = html;
+    // Pas d'onclick en ligne (CSP script-src 'self') : liaison apres rendu.
+    const save = body.querySelector('[data-ticket-action="save"]');
+    if (save) save.addEventListener('click', () => saveTicket(tx));
+    const print = body.querySelector('[data-ticket-action="print"]');
+    if (print) print.addEventListener('click', () => printTicket(tx, print));
     document.getElementById('modalOverlay').classList.add('active');
+  }
+
+  // --- Ticket commercant : affichage, enregistrement, impression ---
+
+  function merchantTicketSection(tx) {
+    if (!tx.merchant_ticket) {
+      return `<div class="detail-section ticket-section merchant-ticket">
+        <h4>Ticket commercant</h4>
+        <p class="ticket-missing">Ticket non transmis par le terminal pour cette transaction.</p>
+      </div>`;
+    }
+    return `<div class="detail-section ticket-section merchant-ticket">
+      <div class="ticket-head">
+        <h4>Ticket commercant</h4>
+        <div class="ticket-actions">
+          <button type="button" class="btn btn-small" data-ticket-action="save" title="Telecharger le ticket au format texte">Enregistrer (.txt)</button>
+          <button type="button" class="btn btn-small" data-ticket-action="print" title="Imprimer, ou choisir Enregistrer au format PDF">Imprimer / PDF</button>
+        </div>
+      </div>
+      <div class="ticket">${esc(tx.merchant_ticket)}</div>
+    </div>`;
+  }
+
+  // Nom de fichier stable et sans caractere exotique : date locale du TPE +
+  // identifiant de transaction (a defaut le debut de l'UUID).
+  function ticketFileName(tx, ext) {
+    const day = String(tx.date_time || '').replace(/\D/g, '').slice(0, 12);
+    const id = String(tx.transaction_id || tx.uuid || 'transaction').replace(/[^0-9A-Za-z_-]/g, '').slice(0, 40);
+    return `ticket-commercant-${day ? day + '-' : ''}${id}.${ext}`;
+  }
+
+  // En-tete ajoute au fichier : le ticket brut ne nomme pas toujours le
+  // commercant ni la date complete, utiles pour classer le justificatif.
+  function ticketText(tx) {
+    const lines = [
+      'Commercant : ' + (tx.merchant || tx.id_merchant || '-'),
+      'Date : ' + formatDate(tx.date_time),
+      'Montant : ' + formatAmount(tx.amount) + ' (' + (tx.transaction_type || '-') + ', ' + (tx.transaction_status || '-') + ')',
+      'Transaction : ' + (tx.transaction_id || '-') + ' / ' + (tx.uuid || '-'),
+      ''.padEnd(32, '-'),
+      tx.merchant_ticket
+    ];
+    return lines.join('\n') + '\n';
+  }
+
+  function saveTicket(tx) {
+    // BOM UTF-8 : le Bloc-notes Windows affiche alors correctement les accents.
+    const blob = new Blob(['\ufeff' + ticketText(tx).replace(/\n/g, '\r\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = ticketFileName(tx, 'txt');
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Impression dans un iframe cache plutot que window.print() : la page
+  // (dashboard ou Nextcloud) n'est pas imprimee, seul le ticket l'est, et le
+  // dialogue du navigateur propose "Enregistrer au format PDF". Le contenu
+  // est insere par textContent : aucune donnee de notification n'est
+  // interpretee comme du HTML.
+  function printTicket(tx, trigger) {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+    document.body.appendChild(frame);
+    const doc = frame.contentDocument;
+    doc.open();
+    doc.write('<!doctype html><html><head><meta charset="utf-8"><title></title></head><body></body></html>');
+    doc.close();
+    doc.title = ticketFileName(tx, 'pdf').replace(/\.pdf$/, '');
+    const style = doc.createElement('style');
+    style.textContent = '@page{margin:12mm}body{margin:0;font:12px/1.45 "Courier New",monospace;color:#000}' +
+      'pre{white-space:pre-wrap;margin:0;max-width:80mm}';
+    doc.head.appendChild(style);
+    const pre = doc.createElement('pre');
+    pre.textContent = ticketText(tx);
+    doc.body.appendChild(pre);
+    const cleanup = () => setTimeout(() => frame.remove(), 500);
+    frame.contentWindow.addEventListener('afterprint', cleanup);
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
+    // Le focus reste sinon dans l'iframe : Echap ne fermerait plus la fiche.
+    window.focus();
+    if (trigger) trigger.focus();
+    // Navigateurs sans afterprint : retrait differe.
+    setTimeout(cleanup, 60000);
   }
 
   // --- Session detail modal ---

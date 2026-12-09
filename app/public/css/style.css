@@ -1090,6 +1090,11 @@ tbody tr.refused td:first-child { box-shadow: inset 3px 0 0 var(--critical); }
 .detail-row .val { color: var(--text); word-break: break-word; }
 
 .ticket-section { grid-column: 1 / -1; }
+.ticket-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); flex-wrap: wrap; }
+.ticket-head h4 { margin: 0; }
+.ticket-actions { display: flex; gap: var(--s2); flex-wrap: wrap; }
+.merchant-ticket .ticket { margin-top: var(--s2); color: var(--text); max-width: 46ch; }
+.ticket-missing { color: var(--text-muted); font-size: 13px; margin: 0; }
 .ticket {
   font-family: var(--font-data);
   font-size: 12px;

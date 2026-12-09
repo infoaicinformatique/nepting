@@ -96,7 +96,8 @@ const ROUTES = {
     ],
     total: 4
   },
-  '/api/transactions/tx-b': tx('tx-b', 'REFUSED', 1290),
+  '/api/transactions/tx-b': Object.assign(tx('tx-b', 'REFUSED', 1290),
+    { merchant_ticket: 'GINA\nTICKET COMMERCANT\n<img src=x>' }),
   '/api/stats/daily': [
     { day: '20260902', count: 12, accepted: 11, refused: 1, amount: 34210 },
     { day: '20260901', count: 66, accepted: 64, refused: 2, amount: 181000 }
@@ -377,6 +378,12 @@ setTimeout(() => {
               check('la fiche detaillee est complete',
                 $$('#modalBody .detail-section').length >= 4,
                 $$('#modalBody .detail-section').length + ' bloc(s)');
+              const first = $('#modalBody .detail-section');
+              check('le ticket commercant ouvre la fiche',
+                first.classList.contains('merchant-ticket') && /TICKET COMMERCANT/.test(first.textContent));
+              check('le ticket peut etre enregistre et imprime',
+                !!first.querySelector('[data-ticket-action="save"]') && !!first.querySelector('[data-ticket-action="print"]'));
+              check('le ticket est echappe', !first.querySelector('img'));
 
               window.document.querySelector('[data-action="closeModal"]').click();
               setTimeout(runAdmin, 250);
