@@ -207,12 +207,12 @@ test('espace de travail : filtre par commercant ou par terminal, sans sortir du 
   db.deleteMerchant(ajout.lastInsertRowid);
 });
 
-test('ventilations : par TPE, commercant et contrat sur une periode', () => {
+test('ventilations : par TPE, commercant et type de paiement sur une periode', () => {
   db.ingestIPN({ transactionList: [
-    tx('v-1', { serialNumber: 'SN-V1', posAlias: 'Bar', merchantContract: 'C-100', amount: 1000, dateTime: '20261101100000', tipsAmount: 200 }),
-    tx('v-2', { serialNumber: 'SN-V1', posAlias: 'Bar', merchantContract: 'C-100', amount: 300, dateTime: '20261102100000', transactionType: 'REFUND' }),
-    tx('v-3', { serialNumber: 'SN-V2', merchantContract: 'C-200', amount: 500, dateTime: '20261103100000', transactionStatus: 'REFUSED' }),
-    tx('v-4', { serialNumber: 'SN-V2', merchantContract: 'C-200', amount: 700, dateTime: '20261201100000' })
+    tx('v-1', { serialNumber: 'SN-V1', posAlias: 'Bar', scheme: 'CB', inputMode: 'EMV_CONTACTLESS', merchantContract: 'C-100', amount: 1000, dateTime: '20261101100000', tipsAmount: 200 }),
+    tx('v-2', { serialNumber: 'SN-V1', posAlias: 'Bar', scheme: 'CB', inputMode: 'EMV_CONTACTLESS', merchantContract: 'C-100', amount: 300, dateTime: '20261102100000', transactionType: 'REFUND' }),
+    tx('v-3', { serialNumber: 'SN-V2', scheme: 'CB', inputMode: 'ICC', merchantContract: 'C-200', amount: 500, dateTime: '20261103100000', transactionStatus: 'REFUSED' }),
+    tx('v-4', { serialNumber: 'SN-V2', scheme: 'CB', inputMode: 'ICC', merchantContract: 'C-200', amount: 700, dateTime: '20261201100000' })
   ] });
   const parTpe = db.getBreakdown({ by: 'terminal', from: '20261101', to: '20261130' });
   const bar = parTpe.rows.find(r => r.key === 'SN-V1');
@@ -222,8 +222,11 @@ test('ventilations : par TPE, commercant et contrat sur une periode', () => {
   // Hors periode (decembre) exclu ; refusee comptee mais sans montant.
   assert.deepEqual([v2.count, v2.refused, v2.net], [1, 1, 0]);
 
+  // Contrat = type de paiement (marque + mode de lecture), pas le numero de
+  // contrat commercant : contact et sans contact sont separes.
   const parContrat = db.getBreakdown({ by: 'contract', from: '20261101', to: '20261231' });
-  assert.equal(parContrat.rows.find(r => r.key === 'C-200').net, 700);
+  assert.equal(parContrat.rows.find(r => r.key === 'CB/CONTACT').net, 700);
+  assert.equal(parContrat.rows.find(r => r.key === 'CB/SANS_CONTACT').net, 700);
   // Libelle declare en Configuration plutot que le nom transmis.
   const parCom = db.getBreakdown({ by: 'merchant', from: '20261101', to: '20261231' });
   assert.equal(parCom.rows.find(r => r.key === MERCHANT).label, 'Test');
@@ -237,12 +240,12 @@ test('ventilations : par TPE, commercant et contrat sur une periode', () => {
   // Decoupage par contrat a l'interieur de chaque TPE : sous-totaux = lignes
   // du groupe, somme = total.
   db.ingestIPN({ transactionList: [
-    tx('v-5', { serialNumber: 'SN-V1', posAlias: 'Bar', merchantContract: 'AMEX-9', amount: 400, dateTime: '20261105100000' })
+    tx('v-5', { serialNumber: 'SN-V1', posAlias: 'Bar', scheme: 'American Express', inputMode: 'MAGSTRIPE', merchantContract: 'AMEX-9', amount: 400, dateTime: '20261105100000' })
   ] });
   const ventile = db.getBreakdown({ by: 'terminal', from: '20261101', to: '20261130', split: 'contract' });
   assert.equal(ventile.split, 'contract');
   const barLignes = ventile.rows.filter(r => r.key === 'SN-V1');
-  assert.deepEqual(barLignes.map(r => r.contract).sort(), ['AMEX-9', 'C-100']);
+  assert.deepEqual(barLignes.map(r => r.contract).sort(), ['AMERICAN_EXPRESS/PISTE', 'CB/SANS_CONTACT']);
   assert.equal(barLignes.reduce((a, r) => a + r.net, 0), 1100);
   assert.equal(ventile.rows.reduce((a, r) => a + r.net, 0), ventile.totals.net);
 });
@@ -265,6 +268,25 @@ test('espaces de travail : enregistrement et validation', () => {
   assert.deepEqual(ws.parseViewQuery({}), { view: null });
   assert.deepEqual(ws.parseViewQuery({ wsm: 'a1,a1', wst: '' }).view, { merchants: ['a1'], terminals: [] });
   assert.ok(ws.parseViewQuery({ wsm: 'a b' }).error);
+});
+
+test('fusions de contrats : validation et enregistrement', () => {
+  const ws = require('../services/workspaces');
+  assert.throws(() => ws.normalizeMerges({}), /Liste de fusions/);
+  assert.throws(() => ws.normalizeMerges({ merges: [{ name: '', contracts: ['A', 'B'] }] }), /Nom/);
+  assert.throws(() => ws.normalizeMerges({ merges: [{ name: 'CB', contracts: ['A'] }] }), /deux contrats/);
+  assert.throws(() => ws.normalizeMerges({ merges: [{ name: 'CB', contracts: ['A', 'B,C'] }] }), /invalide/);
+  assert.throws(() => ws.normalizeMerges({ merges: [
+    { name: 'CB', contracts: ['A', 'B'] }, { name: 'Autre', contracts: ['B', 'C'] }] }), /deux fusions/);
+  // '' = transactions sans contrat, fusionnable comme les autres.
+  const clean = ws.normalizeMerges({ merges: [{ name: '  CB  ', contracts: ['1234567', ' 7654321 ', '1234567', ''] }] });
+  assert.deepEqual(clean, [{ name: 'CB', contracts: ['1234567', '7654321', ''] }]);
+
+  assert.deepEqual(db.getContractMerges(), []);
+  db.setContractMerges(clean);
+  assert.deepEqual(db.getContractMerges(), clean);
+  db.setContractMerges([]);
+  assert.deepEqual(db.getContractMerges(), []);
 });
 
 test('journal : rejets, erreurs et IPN vides ressortent comme a regarder', () => {

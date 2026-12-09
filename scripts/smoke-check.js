@@ -238,6 +238,16 @@ const tx = (uuid, extra = {}) => ({
   const bdEsp = JSON.parse((await req('GET', '/api/stats/breakdown?by=contract&from=20000101&to=20991231&wst=SN1', { cookie })).body);
   check('ventilation : suit l\'espace de travail', bdEsp.totals.count === parTpe.total, bdEsp.totals.count + '');
 
+  // Fusions de contrats : reglage du dashboard, hors API de service.
+  const fusions = { merges: [{ name: 'CB', contracts: ['C1', 'C2'] }] };
+  check('fusions : lecture sans session -> 401', (await req('GET', '/api/contract-merges')).status === 401);
+  const putFusion = await req('PUT', '/api/contract-merges', { cookie, body: fusions });
+  check('fusions : enregistrees', putFusion.status === 200 &&
+    JSON.parse((await req('GET', '/api/contract-merges', { cookie })).body).merges[0].name === 'CB');
+  check('fusions : contrat dans deux fusions -> 400', (await req('PUT', '/api/contract-merges', { cookie,
+    body: { merges: [{ name: 'A', contracts: ['C1', 'C2'] }, { name: 'B', contracts: ['C2', 'C3'] }] } })).status === 400);
+  check('fusions : refusees a l\'API de service', (await svc('/api/contract-merges')).status === 403);
+
   const sansEsp = JSON.parse((await req('GET', '/api/transactions?limit=50', { cookie })).body);
   check('espace : filtre leve sans parametre', sansEsp.total === visibles.total);
 

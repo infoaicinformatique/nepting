@@ -13,6 +13,9 @@ return [
 		['name' => 'workspace#create', 'url' => '/workspaces', 'verb' => 'POST'],
 		['name' => 'workspace#update', 'url' => '/workspaces/{id}', 'verb' => 'PUT'],
 		['name' => 'workspace#destroy', 'url' => '/workspaces/{id}', 'verb' => 'DELETE'],
+		// Fusions de contrats de la rubrique Ventilations (preferences aussi).
+		['name' => 'workspace#merges', 'url' => '/contract-merges', 'verb' => 'GET'],
+		['name' => 'workspace#saveMerges', 'url' => '/contract-merges', 'verb' => 'PUT'],
 		['name' => 'admin#merchants', 'url' => '/admin/merchants', 'verb' => 'GET'],
 		['name' => 'admin#save', 'url' => '/admin/settings', 'verb' => 'POST'],
 	],

@@ -53,6 +53,7 @@ class PageController extends Controller {
 		return new TemplateResponse(Application::APP_ID, 'main', [
 			'apiBase' => $this->url->linkToRoute('nepting.page.index') . 'api',
 			'workspacesUrl' => $this->url->linkToRoute('nepting.workspace.index'),
+			'mergesUrl' => $this->url->linkToRoute('nepting.workspace.merges'),
 		]);
 	}
 }

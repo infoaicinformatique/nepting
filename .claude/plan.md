@@ -78,6 +78,7 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/stats` | KPI, sparklines 12 j, anomalies, alertes de surveillance (`monitoring`), compteur du journal (`notificationIssues`) |
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
 | GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ&to=AAAAMMJJ[&split=contract]` | ventilation d'une periode (rubrique Ventilations) |
+| GET, PUT | `/api/contract-merges` | fusions de contrats de la rubrique Ventilations (`{merges:[{name, contracts}]}`), session requise, hors API de service |
 | GET | `/api/filters` | valeurs disponibles pour les filtres |
 | GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
 | GET | `/api/notifications/:id` | detail, corps recu compris (sans `apitoken`) |
@@ -116,8 +117,20 @@ ignorent `wsm`/`wst`. Stockage : table `workspace_profiles` en autonome
 (`WorkspaceController`, meme contrat JSON). Le dernier espace choisi est
 retenu par navigateur (`localStorage`, cle `nepting.workspace`).
 
-**Ventilations.** Au sens metier : le decoupage par contrat
-(`merchant_contract`) d'une periode, avec un total. Rubrique du menu Suivi :
+**Ventilations.** Au sens metier : le decoupage par contrat d'une periode,
+avec un total. **Contrat = type de paiement**, pas `merchant_contract` (numero
+de contrat d'acceptation, qui ne separe pas contact et sans contact) : cle
+`MARQUE/MODE` calculee par `PAYMENT_TYPE` dans database.js (`scheme` +
+`input_mode` ramene a SANS_CONTACT, CONTACT, PISTE, SAISIE, CHEQUE ; ex.
+`CB/SANS_CONTACT`), affichee "CB sans contact" par `contractLabel()`.
+**Fusions** : l'utilisateur additionne plusieurs types sous un nom (ex. "CB"
+= CB contact + CB sans contact), bouton "Fusionner des contrats" et case
+"Appliquer les fusions" (memorisee par navigateur). Purement d'affichage :
+`applyMerges()` agrege cote client les lignes deja calculees, dans tous les
+modes et l'export ; un type n'appartient qu'a une fusion
+(`workspaces.normalizeMerges`). Rangement : `app_settings` cle
+`contract_merges` (autonome), preferences Nextcloud (`WorkspaceController`,
+routes `/contract-merges`, `data-merges-url`). Rubrique du menu Suivi :
 vue a plat "Tous les contrats", ou regroupee par TPE, ID commercant ou
 profil (contrats de chaque groupe + sous-total, puis total general).
 Periodes : aujourd'hui, hier, semaine, 7 j, mois, mois dernier, 30 j, annee,

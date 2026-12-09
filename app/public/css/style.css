@@ -1216,6 +1216,13 @@ tbody tr.sess-app-row td {
 .bd-table td.bd-refused { color: var(--critical); }
 /* .field est en display:flex, qui l'emporterait sur l'attribut hidden. */
 .bd-custom[hidden] { display: none; }
+/* Fusions de contrats : rappel des contrats additionnes sous le libelle. */
+.bd-table .bd-merge { display: block; font-size: 11px; font-weight: 400; color: var(--text-muted); }
+.bd-merge-toggle { display: inline-flex; align-items: center; gap: var(--s1); font-size: 13px; color: var(--text-muted); cursor: pointer; }
+.bd-merge-ctl[hidden] { display: none; }
+.merge-pick { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--s3); margin: var(--s3) 0; max-height: 320px; overflow: auto; }
+.merge-pick legend { font-size: 12px; font-weight: 600; color: var(--text-muted); padding: 0 var(--s1); }
+.ws-check.is-disabled { opacity: .55; cursor: not-allowed; }
 .bd-share { display: flex; align-items: center; gap: var(--s2); }
 .bd-bar { flex: none; width: 64px; height: 8px; border-radius: 4px; background: var(--surface-sunken); overflow: hidden; }
 .bd-table thead th, .bd-table tbody td, .bd-table tfoot td { padding-left: var(--s3); padding-right: var(--s3); }

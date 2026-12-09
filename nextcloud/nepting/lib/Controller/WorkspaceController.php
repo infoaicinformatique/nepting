@@ -24,6 +24,7 @@ use OCP\IUserSession;
  */
 class WorkspaceController extends Controller {
 	private const KEY = 'workspaces';
+	private const MERGES_KEY = 'contract_merges';
 	private const MAX_WORKSPACES = 50;
 	private const MAX_ITEMS = 200;
 	private const MAX_NAME = 60;
@@ -112,6 +113,83 @@ class WorkspaceController extends Controller {
 		}
 		$this->save($user, $kept);
 		return new JSONResponse(['success' => true]);
+	}
+
+	// --- Fusions de contrats (rubrique Ventilations) ---
+	// Meme contrat que GET/PUT /api/contract-merges du dashboard autonome :
+	// {merges: [{name, contracts: [...]}]}. Purement d'affichage.
+
+	#[NoAdminRequired]
+	public function merges(): JSONResponse {
+		$user = $this->allowedUser();
+		if ($user === null) {
+			return $this->forbidden();
+		}
+		$raw = $this->config->getUserValue($user->getUID(), Application::APP_ID, self::MERGES_KEY, '[]');
+		$list = json_decode($raw, true);
+		return new JSONResponse(['merges' => is_array($list) ? array_values($list) : []]);
+	}
+
+	/**
+	 * @param mixed $merges
+	 */
+	#[NoAdminRequired]
+	public function saveMerges($merges = null): JSONResponse {
+		$user = $this->allowedUser();
+		if ($user === null) {
+			return $this->forbidden();
+		}
+		$clean = $this->normalizeMerges($merges);
+		if (is_string($clean)) {
+			return $this->error($clean);
+		}
+		$this->config->setUserValue($user->getUID(), Application::APP_ID, self::MERGES_KEY,
+			json_encode($clean, JSON_UNESCAPED_UNICODE));
+		return new JSONResponse(['merges' => $clean]);
+	}
+
+	/**
+	 * @param mixed $merges
+	 * @return array<int, array{name: string, contracts: string[]}>|string message d'erreur
+	 */
+	private function normalizeMerges($merges) {
+		if (!is_array($merges)) {
+			return 'Liste de fusions attendue';
+		}
+		if (count($merges) > self::MAX_WORKSPACES) {
+			return self::MAX_WORKSPACES . ' fusions maximum';
+		}
+		$seen = [];
+		$out = [];
+		foreach ($merges as $m) {
+			$name = is_array($m) && is_string($m['name'] ?? null) ? trim((string)preg_replace('/\s+/u', ' ', $m['name'])) : '';
+			if ($name === '') {
+				return 'Nom de fusion requis';
+			}
+			if (mb_strlen($name) > self::MAX_NAME) {
+				return 'Nom trop long (' . self::MAX_NAME . ' caracteres maximum)';
+			}
+			$items = is_array($m['contracts'] ?? null) ? $m['contracts'] : [];
+			// '' designe les transactions sans contrat : fusionnable aussi.
+			$items = array_values(array_unique(array_map(fn ($x) => is_scalar($x) ? trim((string)$x) : '', $items)));
+			if (count($items) < 2) {
+				return '« ' . $name . ' » : choisir au moins deux contrats';
+			}
+			if (count($items) > self::MAX_WORKSPACES) {
+				return self::MAX_WORKSPACES . ' contrats maximum par fusion';
+			}
+			foreach ($items as $c) {
+				if ($c !== '' && preg_match(self::TERMINAL_RE, $c) !== 1) {
+					return 'Numero de contrat invalide';
+				}
+				if (isset($seen[$c])) {
+					return 'Le contrat ' . ($c === '' ? 'Sans contrat' : $c) . ' est dans deux fusions';
+				}
+				$seen[$c] = true;
+			}
+			$out[] = ['name' => $name, 'contracts' => $items];
+		}
+		return $out;
 	}
 
 	private function allowedUser(): ?IUser {

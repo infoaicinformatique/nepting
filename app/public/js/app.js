@@ -792,7 +792,176 @@ const App = (() => {
     return guard('Chargement des ventilations', renderBreakdown);
   }
 
-  const contractLabel = c => c || 'Sans contrat';
+  // Le "contrat" est le type de paiement : cle serveur "MARQUE/MODE"
+  // (CB/SANS_CONTACT), affichee "CB sans contact".
+  const PAYMENT_MODES = { SANS_CONTACT: 'sans contact', CONTACT: 'contact', PISTE: 'piste',
+    SAISIE: 'saisie manuelle', CHEQUE: 'chèque' };
+  const contractLabel = c => {
+    if (!c) return 'Type inconnu';
+    const [scheme, mode] = String(c).split('/');
+    const name = (scheme || 'Carte').replace(/_/g, ' ');
+    // Sans mode transmis : explicite, pour ne pas se confondre avec une
+    // fusion nommee "CB".
+    return name + ' ' + (mode ? (PAYMENT_MODES[mode] || mode.toLowerCase().replace(/_/g, ' ')) : '(mode inconnu)');
+  };
+
+  // --- Fusions de contrats ---
+  // Une fusion additionne plusieurs contrats sous un seul libelle (ex. "CB"
+  // pour CB contact + CB sans contact). Elle s'applique ici, sur les lignes
+  // deja calculees par le serveur : les montants sont additifs, aucune
+  // requete de plus, et le meme calcul vaut pour tous les modes et l'export.
+  // Rangement : /api/contract-merges (autonome) ou preferences Nextcloud.
+  const MERGES_URL = IN_NEXTCLOUD ? (HOST.mergesUrl || '') : '/api/contract-merges';
+  const MERGES_OFF_PREF = 'nepting.mergesOff';
+  let bdMerges = [];
+  let bdMergesLoaded = false;
+  let mergeEditing = null; // index de la fusion editee, -1 pour une nouvelle
+
+  async function loadMerges() {
+    if (!MERGES_URL) { bdMergesLoaded = true; return; }
+    const data = await api(MERGES_URL, { noWorkspace: true });
+    bdMerges = (data && Array.isArray(data.merges)) ? data.merges : [];
+    bdMergesLoaded = true;
+  }
+
+  function mergesActive() {
+    const box = document.getElementById('bdMergeOn');
+    return !!(box && box.checked && bdMerges.length);
+  }
+
+  // Lignes (groupe, contrat) -> lignes ou les contrats d'une meme fusion sont
+  // additionnes. `grouped` : les lignes portent un groupe (r.key) a garder.
+  const BD_SUM_FIELDS = ['count', 'accepted', 'refused', 'debit', 'refund', 'net', 'tips'];
+  function applyMerges(rows, grouped) {
+    if (!mergesActive()) return rows;
+    const target = new Map();
+    bdMerges.forEach(m => m.contracts.forEach(c => target.set(c, m.name)));
+    const out = new Map();
+    rows.forEach(r => {
+      const c = r.contract == null ? '' : String(r.contract);
+      const name = target.get(c);
+      const g = grouped ? r.key + '\u0000' : '';
+      if (name === undefined) { out.set(g + 'c:' + c, r); return; }
+      const id = g + 'm:' + name;
+      const acc = out.get(id);
+      if (!acc) {
+        // Le detail (nombre de TPE) ne s'additionne pas : un TPE accepte
+        // plusieurs types de paiement. La ligne rappelle les types fusionnes.
+        out.set(id, Object.assign({}, r, { contract: name, merged: [c], detail: '' }));
+        return;
+      }
+      acc.merged.push(c);
+      BD_SUM_FIELDS.forEach(f => { acc[f] = (acc[f] || 0) + (r[f] || 0); });
+      if ((r.last_transaction || '') > (acc.last_transaction || '')) acc.last_transaction = r.last_transaction;
+    });
+    return [...out.values()].sort((x, y) => y.net - x.net);
+  }
+
+  const mergedList = r => r.merged.slice().sort().map(contractLabel).join(' + ');
+
+  function openMergeManager() {
+    mergeEditing = null;
+    document.getElementById('modalTitle').textContent = 'Fusions de contrats';
+    document.getElementById('modalOverlay').classList.add('active');
+    return guard('Chargement des fusions', async () => {
+      await loadMerges();
+      renderMergeManager();
+    });
+  }
+
+  function renderMergeManager() {
+    let html = '<p class="ws-hint">Une fusion additionne plusieurs contrats sous un seul nom dans les ventilations ' +
+      '(ex. « CB » pour CB contact et CB sans contact). Les données ne sont pas modifiées.</p>';
+    if (!bdMerges.length) {
+      html += '<p class="ws-empty">Aucune fusion pour l\'instant.</p>';
+    } else {
+      html += '<div class="ws-list">' + bdMerges.map((m, i) => `<div class="ws-item">
+          <div class="ws-item-main">
+            <div class="ws-item-name">${esc(m.name)}</div>
+            <div class="ws-item-sub">${esc(m.contracts.map(contractLabel).join(' + '))}</div>
+          </div>
+          <div class="ws-item-actions">
+            <button type="button" class="btn btn-small" data-action="editMerge" data-index="${i}">Modifier</button>
+            <button type="button" class="btn btn-small btn-danger" data-action="deleteMerge" data-index="${i}">Supprimer</button>
+          </div>
+        </div>`).join('') + '</div>';
+    }
+    html += '<button type="button" class="btn btn-primary" data-action="newMerge">+ Nouvelle fusion</button>';
+    document.getElementById('modalBody').innerHTML = html;
+  }
+
+  // Contrats proposes : tous ceux du perimetre (sans l'espace actif), sur
+  // toute la periode connue, plus ceux deja cites dans une fusion.
+  async function renderMergeEditor(index) {
+    mergeEditing = index;
+    const current = index >= 0 ? bdMerges[index] : { name: '', contracts: [] };
+    const data = await api('/api/stats/breakdown?by=contract&from=20000101&to=' + ymd(new Date()), { noWorkspace: true });
+    const known = new Map();
+    (data.rows || []).forEach(r => known.set(r.key == null ? '' : String(r.key), r.detail || ''));
+    bdMerges.forEach(m => m.contracts.forEach(c => { if (!known.has(c)) known.set(c, ''); }));
+    const owner = new Map();
+    bdMerges.forEach((m, i) => { if (i !== index) m.contracts.forEach(c => owner.set(c, m.name)); });
+    const picked = new Set(current.contracts);
+    const boxes = known.size ? [...known.entries()]
+      .sort((a, b) => contractLabel(a[0]).localeCompare(contractLabel(b[0]), 'fr'))
+      .map(([c, detail]) => {
+        const taken = owner.get(c);
+        return `<label class="ws-check${taken ? ' is-disabled' : ''}"><input type="checkbox" name="mergeContract" value="${esc(c)}"${picked.has(c) ? ' checked' : ''}${taken ? ' disabled' : ''}>
+          <span>${esc(contractLabel(c))} <span class="ws-id">${esc(taken ? 'déjà dans « ' + taken + ' »' : detail)}</span></span></label>`;
+      }).join('')
+      : '<p class="ws-empty">Aucun type de paiement n\'a encore été transmis par les TPE.</p>';
+    document.getElementById('modalTitle').textContent = index >= 0 ? 'Modifier la fusion' : 'Nouvelle fusion';
+    document.getElementById('modalBody').innerHTML = `
+      <div class="ws-form">
+        <label class="ws-name-label" for="mergeName">Nom affiché</label>
+        <input type="text" id="mergeName" maxlength="60" placeholder="ex. CB" value="${esc(current.name)}">
+        <fieldset class="merge-pick">
+          <legend>Contrats à additionner</legend>
+          <p class="ws-hint">Cochez au moins deux contrats. Un contrat ne peut appartenir qu'à une fusion.</p>
+          ${boxes}
+        </fieldset>
+        <div class="ws-form-actions">
+          <button type="button" class="btn btn-primary" data-action="saveMerge">Enregistrer</button>
+          <button type="button" class="btn" data-action="cancelMerge">Annuler</button>
+          <span class="ws-msg" id="mergeMsg" role="alert"></span>
+        </div>
+      </div>`;
+    document.getElementById('mergeName').focus();
+  }
+
+  async function storeMerges(list) {
+    const saved = await apiSend(MERGES_URL, 'PUT', { merges: list });
+    bdMerges = (saved && saved.merges) || list;
+    if (document.getElementById('section-breakdown').classList.contains('active')) loadBreakdown();
+  }
+
+  async function saveMerge() {
+    const msg = document.getElementById('mergeMsg');
+    const name = document.getElementById('mergeName').value.trim();
+    const contracts = [...document.querySelectorAll('#modalBody input[name="mergeContract"]:checked')].map(i => i.value);
+    if (!name) { msg.textContent = 'Donnez un nom à la fusion.'; return; }
+    if (contracts.length < 2) { msg.textContent = 'Cochez au moins deux contrats.'; return; }
+    const list = bdMerges.slice();
+    if (mergeEditing >= 0) list[mergeEditing] = { name, contracts };
+    else list.push({ name, contracts });
+    try {
+      await storeMerges(list);
+      mergeEditing = null;
+      document.getElementById('modalTitle').textContent = 'Fusions de contrats';
+      renderMergeManager();
+    } catch (e) {
+      msg.textContent = e.message;
+    }
+  }
+
+  async function deleteMerge(index) {
+    const m = bdMerges[index];
+    if (!m || !window.confirm('Supprimer la fusion « ' + m.name + ' » ?')) return;
+    await guard('Suppression de la fusion', async () => {
+      await storeMerges(bdMerges.filter((x, i) => i !== index));
+      renderMergeManager();
+    });
+  }
 
   // Regroupe des lignes (groupe, contrat) en groupes tries par net, avec
   // leurs sous-totaux.
@@ -829,6 +998,10 @@ const App = (() => {
     const [from, to] = period;
     if (from > to) return stop('Période incohérente', 'La date de début est après la date de fin.');
     const qs = `from=${from}&to=${to}`;
+    if (!bdMergesLoaded) {
+      // Sans fusions lisibles, la ventilation reste utilisable telle quelle.
+      try { await loadMerges(); } catch (e) { bdMergesLoaded = true; }
+    }
     let groups = null, flat = null, totals, totalLabel = 'Total';
     note.hidden = true;
 
@@ -844,17 +1017,17 @@ const App = (() => {
           .then(r => r.rows.map(row => Object.assign({}, row,
             { contract: row.key, key: ws.id, label: ws.name, detail: wsSummary(ws) })));
       }));
-      groups = bdGroups(results.flat());
+      groups = bdGroups(applyMerges(results.flat(), true));
       note.textContent = 'Un TPE peut appartenir à plusieurs profils : les sous-totaux ne s\'additionnent pas. ' +
         'La part est calculée sur le net de tout le périmètre.';
       note.hidden = false;
     } else if (bdBy === 'contract') {
       const data = await api('/api/stats/breakdown?by=contract&' + qs);
-      flat = data.rows.map(r => Object.assign({}, r, { contract: r.key }));
+      flat = applyMerges(data.rows.map(r => Object.assign({}, r, { contract: r.key })), false);
       totals = data.totals;
     } else {
       const data = await api(`/api/stats/breakdown?by=${bdBy}&split=contract&${qs}`);
-      groups = bdGroups(data.rows);
+      groups = bdGroups(applyMerges(data.rows, true));
       totals = data.totals;
     }
     if (bdBy !== 'workspace' && activeWorkspace) {
@@ -879,17 +1052,19 @@ const App = (() => {
       <td class="amount">${r.tips ? formatAmount(r.tips) : '-'}</td>`;
 
     const nContracts = flat ? flat.length : new Set(groups.flatMap(g => g.lines.map(l => l.contract))).size;
+    const anyMerged = (flat || groups.flatMap(g => g.lines)).some(r => r.merged);
     info.textContent = `${formatDay(from)} – ${formatDay(to)} · ${nContracts} contrat${nContracts !== 1 ? 's' : ''}` +
-      (groups ? ` · ${groups.length} ${mode.unit[groups.length > 1 ? 1 : 0]}` : '');
+      (groups ? ` · ${groups.length} ${mode.unit[groups.length > 1 ? 1 : 0]}` : '') +
+      (anyMerged ? ' · fusions appliquées' : '');
 
     if ((flat && !flat.length) || (groups && !groups.length)) {
       body.innerHTML = bdBy === 'workspace' && !workspaces.length
         ? bdEmpty('Aucun profil', 'Créez-en un avec la roue dentée « Espace de travail ».')
         : bdEmpty('Aucune transaction', 'Rien sur cette période.');
     } else if (flat) {
-      // Vue a plat : le commercant du contrat sous son numero.
+      // Vue a plat : le nombre de TPE sous le type de paiement.
       body.innerHTML = flat.map(r => `<tr>
-        <td class="bd-label">${esc(contractLabel(r.contract))}<span class="bd-id">${esc(r.detail || '')}</span></td>
+        <td class="bd-label">${esc(contractLabel(r.contract))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}<span class="bd-id">${esc(r.detail || '')}</span></td>
         ${figures(r)}${shareCell(r.net)}</tr>`).join('');
     } else {
       body.innerHTML = groups.map(g => {
@@ -898,7 +1073,7 @@ const App = (() => {
         const sub = [g.detail, ident].filter(Boolean).join(' · ');
         return `<tr class="bd-group"><td colspan="9">${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}</td></tr>` +
           g.lines.map(r => `<tr class="bd-line">
-            <td class="bd-contract">${esc(contractLabel(r.contract))}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
+            <td class="bd-contract">${esc(contractLabel(r.contract))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
           `<tr class="bd-subtotal"><td>Sous-total ${esc(g.label || '')}</td>${figures(g.subtotal)}${shareCell(g.subtotal.net)}</tr>`;
       }).join('');
     }
@@ -917,17 +1092,18 @@ const App = (() => {
     };
     const euros = c => ((c || 0) / 100).toFixed(2).replace('.', ',');
     const nums = r => [r.count, r.accepted || 0, r.refused || 0, euros(r.debit), euros(r.refund), euros(r.net), euros(r.tips)];
+    const label = r => contractLabel(r.contract) + (r.merged ? ' (' + mergedList(r) + ')' : '');
     const numHead = ['Transactions', 'Acceptees', 'Refusees', 'Encaissements', 'Remboursements', 'Net', 'Pourboires'];
     let lines;
     if (bdLast.flat) {
-      lines = [['Contrat', 'Commercant', ...numHead],
-        ...bdLast.flat.map(r => [contractLabel(r.contract), r.detail, ...nums(r)]),
+      lines = [['Contrat', 'TPE', ...numHead],
+        ...bdLast.flat.map(r => [label(r), r.detail, ...nums(r)]),
         [bdLast.totalLabel, '', ...nums(bdLast.totals)]];
     } else {
       lines = [[mode.group, 'Identifiant', 'Contrat', ...numHead]];
       bdLast.groups.forEach(g => {
         const ident = bdLast.by === 'workspace' ? '' : g.key;
-        g.lines.forEach(r => lines.push([g.label, ident, contractLabel(r.contract), ...nums(r)]));
+        g.lines.forEach(r => lines.push([g.label, ident, label(r), ...nums(r)]));
         lines.push([g.label, ident, 'Sous-total', ...nums(g.subtotal)]);
       });
       lines.push([bdLast.totalLabel, '', '', ...nums(bdLast.totals)]);
@@ -948,6 +1124,18 @@ const App = (() => {
     const seg = document.getElementById('bdBy');
     // Sans espaces de travail (hote sans stockage), pas de ventilation par profil.
     if (!WS_URL) seg.querySelector('[data-by="workspace"]').hidden = true;
+    // Fusions : masquees si l'hote n'a pas de stockage ; l'interrupteur est
+    // memorise par navigateur (confort, sans consequence sur les donnees).
+    const mergeOn = document.getElementById('bdMergeOn');
+    if (!MERGES_URL) {
+      document.querySelectorAll('#section-breakdown .bd-merge-ctl').forEach(el => { el.hidden = true; });
+    } else {
+      try { mergeOn.checked = localStorage.getItem(MERGES_OFF_PREF) !== '1'; } catch (e) { /* stockage bloque */ }
+      mergeOn.addEventListener('change', () => {
+        try { localStorage.setItem(MERGES_OFF_PREF, mergeOn.checked ? '0' : '1'); } catch (e) { /* idem */ }
+        loadBreakdown();
+      });
+    }
     seg.addEventListener('click', (e) => {
       const btn = e.target.closest('.seg-btn');
       if (!btn) return;
@@ -2360,6 +2548,12 @@ const App = (() => {
     merchantInfo: (el) => showMerchantInfo(el.dataset.merchantId, el.dataset.merchantLabel),
     toggleChartTable: (el) => toggleChartTable(el),
     exportBreakdown: () => exportBreakdown(),
+    manageMerges: () => openMergeManager(),
+    newMerge: () => guard('Chargement des contrats', () => renderMergeEditor(-1)),
+    editMerge: (el) => guard('Chargement des contrats', () => renderMergeEditor(Number(el.dataset.index))),
+    cancelMerge: () => { mergeEditing = null; document.getElementById('modalTitle').textContent = 'Fusions de contrats'; renderMergeManager(); },
+    saveMerge: () => saveMerge(),
+    deleteMerge: (el) => deleteMerge(Number(el.dataset.index)),
     manageWorkspaces: () => openWorkspaceManager(),
     newWorkspace: () => guard('Chargement des commerçants', () => renderWorkspaceEditor(null)),
     editWorkspace: (el) => guard('Chargement des commerçants', () =>

@@ -910,6 +910,21 @@ function getStatsTerminals() {
 // La ventilation par espace de travail est faite cote client (une requete
 // par espace, avec ses ?wsm= / ?wst=) : un TPE peut appartenir a plusieurs
 // espaces, et ceux de Nextcloud ne sont pas dans cette base.
+// "Contrat" au sens du dashboard = type de paiement : marque de la carte +
+// mode de lecture (CB contact, CB sans contact, VISA piste...). Avant, la
+// ventilation lisait merchant_contract, le numero de contrat d'acceptation
+// du commercant, ce qui ne separait pas le contact du sans contact.
+// Cle sans espace ni virgule ("CB/SANS_CONTACT") : elle sert aussi
+// d'identifiant dans les fusions ; le libelle est compose cote client.
+const PAYMENT_MODE = `CASE
+    WHEN t.input_mode IN ('EMV_CONTACTLESS', 'NFC', 'RFID', 'TAPPED', 'MOBILE') THEN 'SANS_CONTACT'
+    WHEN t.input_mode IN ('ICC', 'SYNC_ICC') THEN 'CONTACT'
+    WHEN t.input_mode IN ('MAGSTRIPE', 'MAGSTRIPE_FALLBACK') THEN 'PISTE'
+    WHEN t.input_mode IN ('KEYED', 'MANUAL') THEN 'SAISIE'
+    WHEN t.input_mode IN ('CMC7', 'CMC7_KEYED', 'SCANNED') THEN 'CHEQUE'
+    ELSE NULL END`;
+const PAYMENT_TYPE = `TRIM(COALESCE(REPLACE(UPPER(TRIM(t.scheme)), ' ', '_'), '') || COALESCE('/' || ${PAYMENT_MODE}, ''), '/')`;
+
 const BREAKDOWN_GROUPS = {
   terminal: {
     key: "COALESCE(t.serial_number, '')",
@@ -924,21 +939,22 @@ const BREAKDOWN_GROUPS = {
     detail: 'MAX(t.id_merchant)'
   },
   contract: {
-    key: "COALESCE(t.merchant_contract, '')",
-    label: "COALESCE(MAX(t.merchant_contract), 'Sans contrat')",
-    detail: 'MAX(t.merchant)'
+    key: PAYMENT_TYPE,
+    label: PAYMENT_TYPE,
+    // Un type de paiement couvre plusieurs commercants : nombre de TPE.
+    detail: "COUNT(DISTINCT t.serial_number) || ' TPE'"
   }
 };
 
 // split = 'contract' : chaque groupe (TPE, commercant) est en plus decoupe
-// par contrat ; une ligne par couple (groupe, contrat), le client en tire
+// par type de paiement ; une ligne par couple (groupe, type), le client en tire
 // les sous-totaux. La ventilation au sens metier est ce decoupage par
 // contrat avec un total.
 function getBreakdown({ by, from, to, split }) {
   const g = BREAKDOWN_GROUPS[by];
   if (!g) throw new Error('Ventilation inconnue');
   const byContract = split === 'contract' && by !== 'contract';
-  const contractKey = "COALESCE(t.merchant_contract, '')";
+  const contractKey = PAYMENT_TYPE;
   const sums = `
       COUNT(*) AS count,
       SUM(CASE WHEN t.transaction_status = 'ACCEPTED' THEN 1 ELSE 0 END) AS accepted,
@@ -1203,6 +1219,21 @@ function setSetting(key, value) {
   setSettingStmt.run(key, value);
 }
 
+// Fusions de contrats du dashboard autonome (Nextcloud : preferences de
+// l'utilisateur). JSON valide par workspaces.normalizeMerges().
+function getContractMerges() {
+  try {
+    const list = JSON.parse(getSetting('contract_merges') || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function setContractMerges(list) {
+  setSetting('contract_merges', JSON.stringify(list));
+}
+
 const SCRYPT_KEYLEN = 64;
 
 function hashPassword(plain) {
@@ -1316,6 +1347,8 @@ module.exports = {
   createWorkspace,
   updateWorkspace,
   deleteWorkspace,
+  getContractMerges,
+  setContractMerges,
   bootstrapPassword,
   verifyPassword,
   setPassword,

@@ -98,6 +98,9 @@ syntaxique minimale. En local sans Docker, le serveur exige
   `data-standalone-only` ce qui n'a pas de sens dans Nextcloud. Toute route
   ajoutee a l'API de service doit l'etre dans `SERVICE_PATHS` (server.js) ET
   dans la liste blanche d'`ApiController.php`.
+- **Ventilations** : "contrat" = type de paiement (marque + mode de
+  lecture, cle `PAYMENT_TYPE`), jamais `merchant_contract`. Les fusions de
+  contrats sont un affichage cote client, les sommes restent celles du serveur.
 - **Espaces de travail** : filtre de confort (`?wsm=` / `?wst=`) pose
   par-dessus le perimetre, jamais a sa place. Toute nouvelle lecture passe
   par les vues `visible_*` et en herite ; cote front, `api()` l'ajoute seul

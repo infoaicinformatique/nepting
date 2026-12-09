@@ -115,13 +115,15 @@ const ROUTES = {
   '/api/stats/breakdown': {
     by: 'terminal', from: '20261201', to: '20261209',
     rows: [
-      { key: 'CB-1', label: 'CB-1', detail: 'Brasserie', count: 3, accepted: 2, refused: 1,
+      { key: 'CB/SANS_CONTACT', label: 'CB/SANS_CONTACT', detail: 'Brasserie', count: 3, accepted: 2, refused: 1,
         debit: 3000, refund: 500, net: 2500, tips: 200 },
-      { key: '<b>AMEX</b>', label: '<b>AMEX</b>', detail: 'Brasserie', count: 1, accepted: 1, refused: 0,
+      { key: '<b>AMEX', label: '<b>AMEX', detail: 'Brasserie', count: 1, accepted: 1, refused: 0,
         debit: 2500, refund: 0, net: 2500, tips: 0 }
     ],
     totals: { count: 4, accepted: 3, refused: 1, debit: 5500, refund: 500, net: 5000, tips: 200 }
   },
+  // Fusion des deux contrats de la ventilation ci-dessus.
+  '/api/contract-merges': { merges: [{ name: 'Cartes', contracts: ['CB/SANS_CONTACT', '<b>AMEX'] }] },
   '/api/workspaces': { workspaces: [{ id: 1, name: 'Terrasse', merchants: [], terminals: ['SN2'] }] },
   '/api/monitoring': {
     health: { status: 'degraded', checks: { database: 'ok', disk: 'ok', backup: 'failed' } },
@@ -469,9 +471,21 @@ setTimeout(() => {
                         setTimeout(() => {
                           check('section Ventilations affichee', $('#section-breakdown').classList.contains('active') &&
                             $('#pageTitle').textContent === 'Ventilations');
+                          // Fusions appliquees par defaut : les deux contrats additionnes.
+                          const merged = $$('#bdBody tr');
+                          check('fusion : une seule ligne', merged.length === 1, merged.length + ' ligne(s)');
+                          check('fusion : libelle, contrats rappeles et echappes',
+                            /^Cartes/.test(merged[0].textContent.trim()) && !$('#bdBody b') &&
+                            /Fusion : <b>AMEX \(mode inconnu\) \+ CB sans contact/.test($('#bdBody .bd-merge').textContent));
+                          check('fusion : montants additionnes', /50,00/.test(merged[0].textContent) && /100,0 %/.test(merged[0].textContent));
+                          check('fusion : signalee', /fusions appliqu/.test($('#bdInfo').textContent));
+                          const mergeBox = $('#bdMergeOn');
+                          mergeBox.checked = false;
+                          mergeBox.dispatchEvent(new window.Event('change'));
+                        setTimeout(() => {
                           const bdRows = $$('#bdBody tr');
-                          check('une ligne par contrat', bdRows.length === 2, bdRows.length + ' ligne(s)');
-                          check('libelle echappe', !$('#bdBody b') && /<b>AMEX<\/b>/.test($('#bdBody').textContent));
+                          check('sans fusion : une ligne par contrat', bdRows.length === 2, bdRows.length + ' ligne(s)');
+                          check('libelle echappe', !$('#bdBody b') && /<b>AMEX/.test($('#bdBody').textContent) && /CB sans contact/.test($('#bdBody').textContent));
                           check('part du net', /50,0 %/.test(bdRows[0].textContent));
                           check('ligne de total', /Total/.test($('#bdFoot').textContent) && /50,00/.test($('#bdFoot').textContent));
                           check('periode envoyee au serveur', fetched.some(u => /\/api\/stats\/breakdown\?by=contract&from=\d{8}&to=\d{8}/.test(u)));
@@ -483,6 +497,7 @@ setTimeout(() => {
                         timers.forEach(t => window.clearInterval(t));
                         console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
                         process.exit(fail === 0 ? 0 : 1);
+                        }, 200);
                         }, 200);
                       }, 150);
                     }, 80);

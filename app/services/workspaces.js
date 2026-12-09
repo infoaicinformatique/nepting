@@ -68,4 +68,34 @@ function normalizeWorkspace(body) {
   return { name, merchants, terminals };
 }
 
-module.exports = { parseViewQuery, normalizeWorkspace, MAX_WORKSPACES };
+// --- Fusions de contrats (rubrique Ventilations) ---
+// Une fusion regroupe plusieurs contrats sous un seul libelle (ex. "CB" pour
+// les contrats CB contact et CB sans contact). Purement d'affichage : les
+// sommes sont additives, le client agrege les lignes deja calculees. Un
+// contrat ne peut appartenir qu'a une fusion.
+const MAX_MERGES = 50;
+const MAX_MERGED = 50;
+
+function normalizeMerges(body) {
+  const list = body && Array.isArray(body.merges) ? body.merges : null;
+  if (!list) throw new Error('Liste de fusions attendue');
+  if (list.length > MAX_MERGES) throw new Error(`${MAX_MERGES} fusions maximum`);
+  const seen = new Set();
+  return list.map(m => {
+    const name = String((m && m.name) || '').replace(/\s+/g, ' ').trim();
+    if (!name) throw new Error('Nom de fusion requis');
+    if (name.length > MAX_NAME) throw new Error(`Nom trop long (${MAX_NAME} caracteres maximum)`);
+    // '' designe les transactions sans contrat : fusionnable aussi.
+    const contracts = uniq((Array.isArray(m.contracts) ? m.contracts : []).map(c => String(c).trim()));
+    if (contracts.length < 2) throw new Error(`« ${name} » : choisir au moins deux contrats`);
+    if (contracts.length > MAX_MERGED) throw new Error(`${MAX_MERGED} contrats maximum par fusion`);
+    contracts.forEach(c => {
+      if (c && !TERMINAL_RE.test(c)) throw new Error('Numero de contrat invalide');
+      if (seen.has(c)) throw new Error(`Le contrat ${c || 'Sans contrat'} est dans deux fusions`);
+      seen.add(c);
+    });
+    return { name, contracts };
+  });
+}
+
+module.exports = { parseViewQuery, normalizeWorkspace, normalizeMerges, MAX_WORKSPACES };

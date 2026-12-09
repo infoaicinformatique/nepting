@@ -434,6 +434,21 @@ dashboardRouter.delete('/workspaces/:id', (req, res) => {
   res.json({ success: true });
 });
 
+// --- Fusions de contrats (dashboard autonome ; Nextcloud a les siennes) ---
+
+dashboardRouter.get('/contract-merges', (req, res) => {
+  res.json({ merges: db.getContractMerges() });
+});
+
+dashboardRouter.put('/contract-merges', (req, res) => {
+  let merges;
+  try { merges = workspaces.normalizeMerges(req.body); } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  db.setContractMerges(merges);
+  res.json({ merges });
+});
+
 dashboardRouter.get('/merchants/:merchantId/info', (req, res) => {
   try {
     // Hors perimetre (commercant non declare, ou non attribue a l'utilisateur
