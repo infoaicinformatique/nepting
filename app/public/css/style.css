@@ -1320,7 +1320,7 @@ tbody tr.sess-app-row td {
     width: calc(100% + var(--s4) * 2);
     margin: var(--s3) calc(var(--s4) * -1) calc(var(--s4) * -1);
   }
-  .toolbar-actions { margin-left: 0; width: 100%; }
+  .toolbar-actions { margin-left: 0; width: 100%; flex-wrap: wrap; }
   .live-indicator { display: none; }
 }
 

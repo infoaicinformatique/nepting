@@ -175,6 +175,19 @@ function respond(url) {
     };
   }
 
+  // Ventilation decoupee par contrat (mode par commercant, favori) : une
+  // ligne par couple commercant / type de paiement.
+  if (pathname === '/api/stats/breakdown' && /split=contract/.test(String(url))) {
+    const line = (contract, net) => ({ key: 'M1', label: '<i>Brasserie', detail: 'M1', contract,
+      count: 1, accepted: 1, refused: 0, debit: net, refund: 0, net, tips: 0 });
+    body = {
+      by: 'merchant', split: 'contract',
+      rows: [line('CB/CONTACT', 1000), line('VISA/SANS_CONTACT', 500), line('AMEX/CONTACT', 300),
+        line('AMEX/SANS_CONTACT', 200), line('CB/PISTE', 100)],
+      totals: { count: 5, accepted: 5, refused: 0, debit: 2100, refund: 0, net: 2100, tips: 0 }
+    };
+  }
+
   return Promise.resolve({
     ok: body !== null,
     status: body !== null ? 200 : 404,
@@ -492,11 +505,38 @@ setTimeout(() => {
                           check('dates personnalisees masquees par defaut',
                             $$('#section-breakdown .bd-custom').every(f => f.hidden));
 
+                          // Favori : par ID commercant, service de 06:30 a 06:30,
+                          // ses propres fusions (meme fusions decochees).
+                          fetched.length = 0;
+                          $('#bdFavorite').click();
+                        setTimeout(() => {
+                          const favUrl = fetched.find(u => u.startsWith('/api/stats/breakdown')) || '';
+                          check('favori : par commercant decoupe par contrat, de 06:30 a 06:29',
+                            /by=merchant&split=contract&from=\d{8}0630&to=\d{8}0629/.test(favUrl), favUrl);
+                          check('favori : bouton enfonce, fusions recochees',
+                            $('#bdFavorite').getAttribute('aria-pressed') === 'true' && $('#bdMergeOn').checked &&
+                            $('#bdPeriod').value === 'service');
+                          const favLines = $$('#bdBody tr.bd-line').map(r => r.textContent.replace(/\s+/g, ' ').trim());
+                          check('favori : CB / Visa / Mastercard fusionnes',
+                            favLines.some(l => /^CB \/ Visa \/ Mastercard/.test(l) && /15,00/.test(l)), favLines.join(' | '));
+                          check('favori : une ligne Amex contact + sans contact',
+                            favLines.some(l => /^Amex\s*Fusion : AMEX contact \+ AMEX sans contact/.test(l) && /5,00/.test(l)));
+                          check('favori : autres modes laisses a part', favLines.some(l => /^CB piste/.test(l)) && favLines.length === 3);
+                          check('favori : libelle du commercant echappe', !$('#bdBody i') && /<i>Brasserie/.test($('#bdBody').textContent));
+                          check('favori : periode affichee en heures',
+                            /\d{2}\/\d{2}\/\d{4} 06:30 – \d{2}\/\d{2}\/\d{4} 06:30/.test($('#bdInfo').textContent), $('#bdInfo').textContent);
+                          check('favori : titre', /favori/.test($('#bdTitle').textContent));
+                          const per = $('#bdPeriod');
+                          per.value = 'month';
+                          per.dispatchEvent(new window.Event('change'));
+                          check('favori : quitte en changeant la periode', $('#bdFavorite').getAttribute('aria-pressed') === 'false');
+
                         check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
 
                         timers.forEach(t => window.clearInterval(t));
                         console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
                         process.exit(fail === 0 ? 0 : 1);
+                        }, 200);
                         }, 200);
                         }, 200);
                       }, 150);

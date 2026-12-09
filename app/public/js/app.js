@@ -757,12 +757,27 @@ const App = (() => {
     return d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
   }
 
+  // Jour civil a Paris (AAAAMMJJ), decale de `offset` jours : le service de
+  // 06:30 a 06:30 se lit en heure de Paris quel que soit le fuseau du
+  // navigateur (poste en deplacement, app mobile reglee ailleurs).
+  function parisYmd(offset) {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris',
+      year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+    const get = t => Number(parts.find(p => p.type === t).value);
+    const d = new Date(Date.UTC(get('year'), get('month') - 1, get('day') + offset));
+    return d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + String(d.getUTCDate()).padStart(2, '0');
+  }
+
   function bdPeriod() {
     const kind = document.getElementById('bdPeriod').value;
     const now = new Date();
     const day = (offset) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
     switch (kind) {
       case 'today': return [ymd(now), ymd(now)];
+      // Service : de 06:30 la veille a 06:30 le jour meme (heure de Paris).
+      // Bornes incluses a la minute, d'ou 06:29 : une transaction de 06:30
+      // ne compte que dans un service.
+      case 'service': return [parisYmd(-1) + '0630', parisYmd(0) + '0629'];
       case 'yesterday': return [ymd(day(-1)), ymd(day(-1))];
       case 'week': return [ymd(day(-((now.getDay() + 6) % 7))), ymd(now)];
       case 'last7': return [ymd(day(-6)), ymd(now)];
@@ -781,6 +796,17 @@ const App = (() => {
 
   function formatDay(d) {
     return d.slice(6, 8) + '/' + d.slice(4, 6) + '/' + d.slice(0, 4);
+  }
+
+  // Borne de periode lisible : jour, ou jour et heure (AAAAMMJJHHMM). La
+  // borne de fin a la minute est incluse : on affiche la minute suivante
+  // (06:29 -> 06:30), comme on le dit.
+  function formatBound(b, end) {
+    if (b.length !== 12) return formatDay(b);
+    const d = new Date(Number(b.slice(0, 4)), Number(b.slice(4, 6)) - 1, Number(b.slice(6, 8)),
+      Number(b.slice(8, 10)), Number(b.slice(10, 12)) + (end ? 1 : 0));
+    const p = n => String(n).padStart(2, '0');
+    return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
   function bdEmpty(title, text) {
@@ -824,9 +850,38 @@ const App = (() => {
     bdMergesLoaded = true;
   }
 
+  // Favori : ventilation par ID commercant sur le service de 06:30 a 06:30,
+  // avec ses propres fusions (celles de l'utilisateur sont mises de cote le
+  // temps du favori). Les fusions du favori sont des regles marque + mode,
+  // pas une liste de types : une marque apparue depuis (ex. MASTERCARD sans
+  // contact sur un nouveau TPE) y entre sans rien reconfigurer.
+  const BD_FAVORITE = {
+    by: 'merchant',
+    period: 'service',
+    merges: [
+      { name: 'CB / Visa / Mastercard', schemes: ['CB', 'VISA', 'MASTERCARD'], modes: ['CONTACT', 'SANS_CONTACT'] },
+      { name: 'Amex', schemes: ['AMEX', 'AMERICAN_EXPRESS'], modes: ['CONTACT', 'SANS_CONTACT'] }
+    ]
+  };
+  let bdFavorite = false;
+
   function mergesActive() {
     const box = document.getElementById('bdMergeOn');
-    return !!(box && box.checked && bdMerges.length);
+    return !!(box && box.checked && (bdFavorite || bdMerges.length));
+  }
+
+  // Type de paiement -> nom de la fusion qui le contient (undefined sinon).
+  function mergeTarget() {
+    if (bdFavorite) {
+      return c => {
+        const [scheme, mode] = c.split('/');
+        const m = BD_FAVORITE.merges.find(x => x.schemes.includes(scheme) && x.modes.includes(mode));
+        return m ? m.name : undefined;
+      };
+    }
+    const target = new Map();
+    bdMerges.forEach(m => m.contracts.forEach(c => target.set(c, m.name)));
+    return c => target.get(c);
   }
 
   // Lignes (groupe, contrat) -> lignes ou les contrats d'une meme fusion sont
@@ -834,12 +889,11 @@ const App = (() => {
   const BD_SUM_FIELDS = ['count', 'accepted', 'refused', 'debit', 'refund', 'net', 'tips'];
   function applyMerges(rows, grouped) {
     if (!mergesActive()) return rows;
-    const target = new Map();
-    bdMerges.forEach(m => m.contracts.forEach(c => target.set(c, m.name)));
+    const target = mergeTarget();
     const out = new Map();
     rows.forEach(r => {
       const c = r.contract == null ? '' : String(r.contract);
-      const name = target.get(c);
+      const name = target(c);
       const g = grouped ? r.key + '\u0000' : '';
       if (name === undefined) { out.set(g + 'c:' + c, r); return; }
       const id = g + 'm:' + name;
@@ -847,7 +901,10 @@ const App = (() => {
       if (!acc) {
         // Le detail (nombre de TPE) ne s'additionne pas : un TPE accepte
         // plusieurs types de paiement. La ligne rappelle les types fusionnes.
-        out.set(id, Object.assign({}, r, { contract: name, merged: [c], detail: '' }));
+        // Regroupe, le detail est celui du groupe (ID commercant...) : il
+        // reste, sinon l'entete du groupe le perdait quand sa premiere ligne
+        // etait une fusion.
+        out.set(id, Object.assign({}, r, { contract: name, merged: [c], detail: grouped ? r.detail : '' }));
         return;
       }
       acc.merged.push(c);
@@ -858,6 +915,9 @@ const App = (() => {
   }
 
   const mergedList = r => r.merged.slice().sort().map(contractLabel).join(' + ');
+  // Une ligne fusionnee porte le nom de la fusion, pas un type : avant, elle
+  // passait par contractLabel() et s'affichait "CB (mode inconnu)".
+  const rowLabel = r => r.merged ? r.contract : contractLabel(r.contract);
 
   function openMergeManager() {
     mergeEditing = null;
@@ -982,7 +1042,7 @@ const App = (() => {
 
   async function renderBreakdown() {
     const mode = BD_MODES[bdBy];
-    document.getElementById('bdTitle').textContent = mode.title;
+    document.getElementById('bdTitle').textContent = mode.title + (bdFavorite ? ' — favori' : '');
     const note = document.getElementById('bdNote');
     const body = document.getElementById('bdBody');
     const foot = document.getElementById('bdFoot');
@@ -996,7 +1056,7 @@ const App = (() => {
     };
     if (!period) return stop('Période incomplète', 'Choisissez les deux dates de la période.');
     const [from, to] = period;
-    if (from > to) return stop('Période incohérente', 'La date de début est après la date de fin.');
+    if (from.padEnd(12, '0') > to.padEnd(12, '9')) return stop('Période incohérente', 'La date de début est après la date de fin.');
     const qs = `from=${from}&to=${to}`;
     if (!bdMergesLoaded) {
       // Sans fusions lisibles, la ventilation reste utilisable telle quelle.
@@ -1053,7 +1113,7 @@ const App = (() => {
 
     const nContracts = flat ? flat.length : new Set(groups.flatMap(g => g.lines.map(l => l.contract))).size;
     const anyMerged = (flat || groups.flatMap(g => g.lines)).some(r => r.merged);
-    info.textContent = `${formatDay(from)} – ${formatDay(to)} · ${nContracts} contrat${nContracts !== 1 ? 's' : ''}` +
+    info.textContent = `${formatBound(from, false)} – ${formatBound(to, true)} · ${nContracts} contrat${nContracts !== 1 ? 's' : ''}` +
       (groups ? ` · ${groups.length} ${mode.unit[groups.length > 1 ? 1 : 0]}` : '') +
       (anyMerged ? ' · fusions appliquées' : '');
 
@@ -1064,7 +1124,7 @@ const App = (() => {
     } else if (flat) {
       // Vue a plat : le nombre de TPE sous le type de paiement.
       body.innerHTML = flat.map(r => `<tr>
-        <td class="bd-label">${esc(contractLabel(r.contract))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}<span class="bd-id">${esc(r.detail || '')}</span></td>
+        <td class="bd-label">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}<span class="bd-id">${esc(r.detail || '')}</span></td>
         ${figures(r)}${shareCell(r.net)}</tr>`).join('');
     } else {
       body.innerHTML = groups.map(g => {
@@ -1073,7 +1133,7 @@ const App = (() => {
         const sub = [g.detail, ident].filter(Boolean).join(' · ');
         return `<tr class="bd-group"><td colspan="9">${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}</td></tr>` +
           g.lines.map(r => `<tr class="bd-line">
-            <td class="bd-contract">${esc(contractLabel(r.contract))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
+            <td class="bd-contract">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
           `<tr class="bd-subtotal"><td>Sous-total ${esc(g.label || '')}</td>${figures(g.subtotal)}${shareCell(g.subtotal.net)}</tr>`;
       }).join('');
     }
@@ -1092,7 +1152,7 @@ const App = (() => {
     };
     const euros = c => ((c || 0) / 100).toFixed(2).replace('.', ',');
     const nums = r => [r.count, r.accepted || 0, r.refused || 0, euros(r.debit), euros(r.refund), euros(r.net), euros(r.tips)];
-    const label = r => contractLabel(r.contract) + (r.merged ? ' (' + mergedList(r) + ')' : '');
+    const label = r => rowLabel(r) + (r.merged ? ' (' + mergedList(r) + ')' : '');
     const numHead = ['Transactions', 'Acceptees', 'Refusees', 'Encaissements', 'Remboursements', 'Net', 'Pourboires'];
     let lines;
     if (bdLast.flat) {
@@ -1136,19 +1196,46 @@ const App = (() => {
         loadBreakdown();
       });
     }
-    seg.addEventListener('click', (e) => {
-      const btn = e.target.closest('.seg-btn');
-      if (!btn) return;
-      bdBy = btn.dataset.by;
+    const selectBy = (by) => {
+      bdBy = by;
       seg.querySelectorAll('.seg-btn').forEach(b => {
-        const on = b === btn;
+        const on = b.dataset.by === by;
         b.classList.toggle('active', on);
         b.setAttribute('aria-checked', on ? 'true' : 'false');
       });
+    };
+    seg.addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      setFavorite(false);
+      selectBy(btn.dataset.by);
       loadBreakdown();
     });
     const period = document.getElementById('bdPeriod');
+    const favBtn = document.getElementById('bdFavorite');
+    // Le favori est un raccourci : toucher au regroupement ou a la periode
+    // en sort (on ne laisse pas croire qu'il est encore applique).
+    function setFavorite(on) {
+      bdFavorite = on;
+      favBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      favBtn.classList.toggle('active', on);
+    }
+    favBtn.addEventListener('click', () => {
+      if (bdFavorite) {
+        setFavorite(false);
+      } else {
+        setFavorite(true);
+        // Les fusions font partie du favori : la case est cochee pour la
+        // session, sans changer la preference memorisee.
+        document.getElementById('bdMergeOn').checked = true;
+        selectBy(BD_FAVORITE.by);
+        period.value = BD_FAVORITE.period;
+        document.querySelectorAll('#section-breakdown .bd-custom').forEach(f => { f.hidden = true; });
+      }
+      loadBreakdown();
+    });
     period.addEventListener('change', () => {
+      setFavorite(false);
       const custom = period.value === 'custom';
       document.querySelectorAll('#section-breakdown .bd-custom').forEach(f => { f.hidden = !custom; });
       if (custom && !document.getElementById('bdFrom').value) {
@@ -1160,7 +1247,10 @@ const App = (() => {
       }
       loadBreakdown();
     });
-    ['bdFrom', 'bdTo'].forEach(id => document.getElementById(id).addEventListener('change', loadBreakdown));
+    ['bdFrom', 'bdTo'].forEach(id => document.getElementById(id).addEventListener('change', () => {
+      setFavorite(false);
+      loadBreakdown();
+    }));
   }
 
   // --- Sparklines ---

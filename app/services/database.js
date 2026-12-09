@@ -946,6 +946,17 @@ const BREAKDOWN_GROUPS = {
   }
 };
 
+// Bornes incluses en AAAAMMJJHHMMSS (format de date_time). Un jour couvre
+// 00:00:00 - 23:59:59 ; une minute (AAAAMMJJHHMM) couvre ses 60 secondes,
+// d'ou "de 06:30 a 06:29" pour un service de 06:30 a 06:30 sans compter
+// deux fois la meme transaction.
+function breakdownBounds(from, to) {
+  return {
+    from: from + (from.length === 8 ? '000000' : '00'),
+    to: to + (to.length === 8 ? '235959' : '59')
+  };
+}
+
 // split = 'contract' : chaque groupe (TPE, commercant) est en plus decoupe
 // par type de paiement ; une ligne par couple (groupe, type), le client en tire
 // les sous-totaux. La ventilation au sens metier est ce decoupage par
@@ -966,7 +977,7 @@ function getBreakdown({ by, from, to, split }) {
                         THEN t.tips_amount ELSE 0 END), 0) AS tips,
       MAX(t.date_time) AS last_transaction`;
   const where = 't.date_time >= @from AND t.date_time <= @to';
-  const params = { from: from + '000000', to: to + '235959' };
+  const params = breakdownBounds(from, to);
   const rows = q(`
     SELECT ${g.key} AS key, ${g.label} AS label, ${g.detail} AS detail,
            ${byContract ? contractKey : "NULL"} AS contract, ${sums}
@@ -1324,6 +1335,7 @@ module.exports = {
   getStatsSchemes,
   getStatsTerminals,
   getBreakdown,
+  breakdownBounds,
   getFilterOptions,
   getNotifications,
   getNotification,

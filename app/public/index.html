@@ -274,6 +274,7 @@
             <label for="bdPeriod">P&eacute;riode</label>
             <select id="bdPeriod">
               <option value="today">Aujourd'hui</option>
+              <option value="service">Service (06:30 &rarr; 06:30)</option>
               <option value="yesterday">Hier</option>
               <option value="week">Cette semaine</option>
               <option value="last7">7 derniers jours</option>
@@ -293,6 +294,8 @@
             <input type="date" id="bdTo">
           </div>
           <div class="toolbar-actions">
+            <button type="button" class="btn btn-small btn-toggle" id="bdFavorite" aria-pressed="false"
+              title="Par ID commer&ccedil;ant, de 06:30 la veille &agrave; 06:30 (heure de Paris), CB / Visa / Mastercard et Amex fusionn&eacute;s">&#9733; Favori</button>
             <label class="bd-merge-ctl bd-merge-toggle"><input type="checkbox" id="bdMergeOn" checked> Appliquer les fusions</label>
             <button type="button" class="btn btn-small bd-merge-ctl" data-action="manageMerges">Fusionner des contrats&hellip;</button>
             <button type="button" class="btn btn-small" data-action="exportBreakdown">&darr; Export CSV</button>

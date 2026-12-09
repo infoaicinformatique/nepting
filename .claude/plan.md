@@ -77,7 +77,7 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/sessions`, `/api/sessions/:id`, `/api/sessions/:id/transactions` | sessions |
 | GET | `/api/stats` | KPI, sparklines 12 j, anomalies, alertes de surveillance (`monitoring`), compteur du journal (`notificationIssues`) |
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
-| GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ&to=AAAAMMJJ[&split=contract]` | ventilation d'une periode (rubrique Ventilations) |
+| GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ[HHMM]&to=AAAAMMJJ[HHMM][&split=contract]` | ventilation d'une periode (rubrique Ventilations), bornes incluses au jour ou a la minute |
 | GET, PUT | `/api/contract-merges` | fusions de contrats de la rubrique Ventilations (`{merges:[{name, contracts}]}`), session requise, hors API de service |
 | GET | `/api/filters` | valeurs disponibles pour les filtres |
 | GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
@@ -133,8 +133,15 @@ modes et l'export ; un type n'appartient qu'a une fusion
 routes `/contract-merges`, `data-merges-url`). Rubrique du menu Suivi :
 vue a plat "Tous les contrats", ou regroupee par TPE, ID commercant ou
 profil (contrats de chaque groupe + sous-total, puis total general).
-Periodes : aujourd'hui, hier, semaine, 7 j, mois, mois dernier, 30 j, annee,
-ou dates libres. `getBreakdown()` calcule encaissements, remboursements,
+Periodes : aujourd'hui, service (06:30 la veille -> 06:30 le jour meme, en
+heure de Paris via `parisYmd()`, envoye a la minute : `from=...0630`,
+`to=...0629`, bornes incluses), hier, semaine, 7 j, mois, mois dernier, 30 j,
+annee, ou dates libres. **Favori** (bouton "Favori", `BD_FAVORITE` dans
+app.js) : par ID commercant, periode service, avec ses propres fusions
+(CB / Visa / Mastercard contact + sans contact, Amex contact + sans
+contact) definies par regles marque + mode et non par liste de types ; les
+fusions de l'utilisateur sont mises de cote tant qu'il est actif, et changer
+le regroupement ou la periode le desactive. `getBreakdown()` calcule encaissements, remboursements,
 net, pourboires acceptes et comptes acceptes / refuses ; `split=contract`
 ajoute le contrat a la cle de regroupement (une ligne par couple groupe /
 contrat, sous-totaux cote client). Le tout suit l'espace actif. Par profil :

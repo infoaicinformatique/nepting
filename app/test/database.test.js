@@ -237,6 +237,18 @@ test('ventilations : par TPE, commercant et type de paiement sur une periode', (
   assert.deepEqual(filtre.rows.map(r => r.key), ['SN-V2']);
   assert.throws(() => db.getBreakdown({ by: 'x', from: '20261101', to: '20261130' }));
 
+  // Periode a la minute (service de 06:30 a 06:30) : 06:29:59 dans le
+  // service de la veille, 06:30:00 dans celui du jour, jamais dans les deux.
+  db.ingestIPN({ transactionList: [
+    tx('s-1', { serialNumber: 'SN-S', scheme: 'CB', inputMode: 'ICC', amount: 100, dateTime: '20261110062959' }),
+    tx('s-2', { serialNumber: 'SN-S', scheme: 'CB', inputMode: 'ICC', amount: 200, dateTime: '20261110063000' }),
+    tx('s-3', { serialNumber: 'SN-S', scheme: 'CB', inputMode: 'ICC', amount: 400, dateTime: '20261110235900' })
+  ] });
+  const service = (from, to) => db.getBreakdown({ by: 'terminal', from, to }).rows.find(r => r.key === 'SN-S');
+  assert.equal(service('202611090630', '202611100629').net, 100);
+  assert.equal(service('202611100630', '202611110629').net, 600);
+  assert.deepEqual(db.breakdownBounds('20261110', '202611110629'), { from: '20261110000000', to: '20261111062959' });
+
   // Decoupage par contrat a l'interieur de chaque TPE : sous-totaux = lignes
   // du groupe, somme = total.
   db.ingestIPN({ transactionList: [
