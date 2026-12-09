@@ -1128,9 +1128,8 @@ const App = (() => {
         ${figures(r)}${shareCell(r.net)}</tr>`).join('');
     } else {
       body.innerHTML = groups.map(g => {
-        // En TPE, l'identifiant brut reste visible a cote de l'alias.
-        const ident = bdBy === 'terminal' && g.key && g.key !== g.label ? g.key : '';
-        const sub = [g.detail, ident].filter(Boolean).join(' · ');
+        // En TPE, le libelle serveur porte deja "numero de serie (NLPA)".
+        const sub = g.detail || '';
         return `<tr class="bd-group"><td colspan="9">${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}</td></tr>` +
           g.lines.map(r => `<tr class="bd-line">
             <td class="bd-contract">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
