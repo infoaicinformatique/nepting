@@ -21,8 +21,10 @@ services:
     networks:
       - npm-network
     labels:
-      # Seul conteneur surveille : Watchtower tourne en --label-enable.
+      # Seul conteneur surveille : Watchtower tourne en --label-enable,
+      # limite a la portee "nepting" (voir le service watchtower).
       com.centurylinklabs.watchtower.enable: "true"
+      com.centurylinklabs.watchtower.scope: nepting
     # Sans rotation, le driver json-file garde tous les logs indefiniment (pas
     # de daemon.json sur le serveur) : 5 x 10 Mo maximum par conteneur.
     logging: &logging
@@ -42,6 +44,13 @@ services:
   # pour ne jamais toucher aux autres services de la machine.
   # containrrr/watchtower n'est plus maintenu et echoue avec les versions
   # recentes du moteur Docker : on utilise son fork maintenu.
+  #
+  # Portee "nepting" : la machine heberge d'autres instances de Watchtower
+  # (pile teamwork). Avant, celle-ci n'avait pas de portee : a son demarrage
+  # elle supprimait toute autre instance, comme "en trop" (incident du
+  # 09/12/2026, teamwork-watchtower supprime). La portee doit figurer a la
+  # fois dans WATCHTOWER_SCOPE et en label sur le conteneur Watchtower
+  # lui-meme : c'est ce label qui le range dans sa portee.
   watchtower:
     image: nickfedor/watchtower:latest
     container_name: nepting-watchtower
@@ -50,15 +59,21 @@ services:
     environment:
       TZ: ${TZ:-Europe/Paris}
       WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_SCOPE: nepting
       WATCHTOWER_POLL_INTERVAL: ${WATCHTOWER_POLL_INTERVAL:-300}
       # Supprime l'ancienne image apres mise a jour : sans cela chaque
       # deploiement laisse ~150 Mo sur le disque.
       WATCHTOWER_CLEANUP: "true"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # Identifiants ghcr.io (le paquet est prive) : ceux enregistres par
-      # `docker login ghcr.io` sur le serveur.
+      # Identifiants ghcr.io enregistres par `docker login ghcr.io` sur le
+      # serveur. Le paquet nepting est public, mais un identifiant perime
+      # dans ce fichier fait refuser meme une image publique (403) : il doit
+      # etre valide (read:packages) ou absent. Fichier partage avec teamwork,
+      # dont les images sont privees : garder un jeton valide.
       - ${DOCKER_CONFIG_FILE:-/root/.docker/config.json}:/config.json:ro
+    labels:
+      com.centurylinklabs.watchtower.scope: nepting
 
 volumes:
   nepting_data:
