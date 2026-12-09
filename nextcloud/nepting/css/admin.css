@@ -20,3 +20,6 @@
 #nepting-admin .nepting-suggest li { padding: 6px 10px; cursor: pointer; }
 #nepting-admin .nepting-suggest li:hover, #nepting-admin .nepting-suggest li:focus { background: var(--color-background-hover); outline: none; }
 #nepting-admin .nepting-suggest .nepting-suggest-empty { color: var(--color-text-maxcontrast); cursor: default; }
+#nepting-admin .nepting-report-users { max-width: 640px; }
+#nepting-admin .nepting-report-warn { margin: 6px 0 0; padding: 0; list-style: none; color: var(--color-warning-text, var(--color-warning)); }
+#nepting-admin .nepting-report-warn .nepting-report-last { color: var(--color-text-maxcontrast); }

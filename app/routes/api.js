@@ -312,6 +312,7 @@ dashboardRouter.get('/stats/breakdown', (req, res) => {
 // rubrique Ventilations). key : TPE ou commercant du groupe ; contracts :
 // tableau JSON des types de paiement (une fusion en regroupe plusieurs),
 // absent pour un sous-total ou le total. Memes bornes que /stats/breakdown.
+const BREAKDOWN_TX_MAX = 10000;
 dashboardRouter.get('/stats/breakdown/transactions', (req, res) => {
   const { by, key, from, to } = req.query;
   if (!['terminal', 'merchant', 'contract'].includes(by)) {
@@ -333,8 +334,14 @@ dashboardRouter.get('/stats/breakdown/transactions', (req, res) => {
   if (key !== undefined && (typeof key !== 'string' || key.length > 64)) {
     return res.status(400).json({ error: 'Parametre key invalide' });
   }
+  // limit : 500 pour l'affichage, jusqu'a 10 000 pour les exports (CSV,
+  // PDF) qui doivent couvrir toute la selection.
+  const limit = req.query.limit === undefined ? 500 : parseInt(req.query.limit, 10);
+  if (!Number.isInteger(limit) || limit < 1 || limit > BREAKDOWN_TX_MAX) {
+    return res.status(400).json({ error: 'Parametre limit : 1 a ' + BREAKDOWN_TX_MAX });
+  }
   try {
-    res.json(db.getBreakdownTransactions({ by, key, contracts, from, to }));
+    res.json(db.getBreakdownTransactions({ by, key, contracts, from, to, limit }));
   } catch (err) {
     logger.error('GET stats/breakdown/transactions failed', { error: err.message });
     res.status(500).json({ error: err.message });

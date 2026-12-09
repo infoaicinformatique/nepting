@@ -238,6 +238,14 @@ const tx = (uuid, extra = {}) => ({
     bdTx.status === 200 && bdTxJson.totals.count === bdJson.totals.count && bdTxJson.totals.net === bdJson.totals.net);
   check('ventilation : transactions, types en JSON invalide -> 400',
     (await req('GET', '/api/stats/breakdown/transactions?by=merchant&contracts=CB&from=20000101&to=20991231', { cookie })).status === 400);
+  check('ventilation : transactions, plafond hors bornes -> 400',
+    (await req('GET', '/api/stats/breakdown/transactions?by=merchant&from=20000101&to=20991231&limit=0', { cookie })).status === 400 &&
+    (await req('GET', '/api/stats/breakdown/transactions?by=merchant&from=20000101&to=20991231&limit=10001', { cookie })).status === 400);
+  const bdTxOne = JSON.parse((await req('GET', '/api/stats/breakdown/transactions?by=merchant&from=20000101&to=20991231&limit=1', { cookie })).body);
+  const bdTxAll = JSON.parse((await req('GET', '/api/stats/breakdown/transactions?by=merchant&from=20000101&to=20991231&limit=10000', { cookie })).body);
+  check('ventilation : transactions, plafond d\'export (toute la selection)',
+    bdTxOne.transactions.length === 1 && bdTxOne.limit === 1 &&
+    bdTxAll.transactions.length === bdTxAll.totals.count && bdTxAll.limit === 10000);
   check('ventilation : transactions, dimension inconnue -> 400',
     (await req('GET', '/api/stats/breakdown/transactions?by=x&from=20000101&to=20991231', { cookie })).status === 400);
   check('ventilation : transactions exposees a l\'app Nextcloud, dans le perimetre',

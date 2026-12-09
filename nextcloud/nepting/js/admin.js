@@ -135,11 +135,50 @@
 			return data;
 		}
 
+		// Rapport quotidien : interrupteur, destinataires (meme selecteur que
+		// les regles), et avertissement pour qui ne recevra rien (pas d'e-mail
+		// dans son profil, aucun commercant attribue).
+		const reportOn = document.getElementById('nepting-report-on');
+		const reportBox = document.getElementById('nepting-report-users');
+		const reportWarn = document.getElementById('nepting-report-warn');
+		function renderReport(report) {
+			report = report || { enabled: false, recipients: [] };
+			reportOn.checked = !!report.enabled;
+			report.recipients.forEach(r => { userNames[r.id] = r.name; });
+			reportBox.textContent = '';
+			reportBox.appendChild(userPicker(report.recipients.map(r => r.id), 'le rapport quotidien'));
+			reportWarn.textContent = '';
+			report.recipients.forEach(r => {
+				const why = !r.email ? 'pas d\'adresse e-mail dans son profil'
+					: (r.merchants === 0 ? 'aucun commerçant attribué' : '');
+				if (why) reportWarn.appendChild(el('li', {}, r.name + ' ne recevra rien : ' + why + '.'));
+			});
+			if (report.lastDate) {
+				reportWarn.appendChild(el('li', { class: 'nepting-report-last' }, 'Dernier envoi : ' +
+					report.lastDate.split('-').reverse().join('/') + '.'));
+			}
+		}
+
+		document.getElementById('nepting-report-test').addEventListener('click', async () => {
+			const out = document.getElementById('nepting-report-msg');
+			out.className = 'nepting-msg';
+			out.textContent = 'Envoi…';
+			try {
+				const data = await call(root.dataset.reportTestUrl, { method: 'POST', body: '{}' });
+				out.textContent = 'Aperçu envoyé à ' + data.sent + '.';
+				out.className = 'nepting-msg nepting-msg--ok';
+			} catch (e) {
+				out.textContent = e.message;
+				out.className = 'nepting-msg nepting-msg--error';
+			}
+		});
+
 		async function load() {
 			try {
 				const data = await call(root.dataset.merchantsUrl);
 				userNames = data.userNames || {};
 				render(data.merchants, data.rules);
+				renderReport(data.report);
 			} catch (e) {
 				body.textContent = '';
 				body.appendChild(el('tr')).appendChild(el('td', { colspan: '4', class: 'nepting-empty' },
@@ -160,11 +199,14 @@
 				const data = await call(root.dataset.saveUrl, { method: 'POST', body: JSON.stringify({
 					backofficeUrl: document.getElementById('nepting-url').value,
 					apiKey: document.getElementById('nepting-key').value,
-					rules
+					rules,
+					reportEnabled: reportOn.checked,
+					reportRecipients: [...reportBox.querySelectorAll('.nepting-chip')].map(c => c.dataset.uid)
 				}) });
 				document.getElementById('nepting-key').value = '';
 				userNames = Object.assign(userNames, data.userNames || {});
 				render(data.merchants, data.rules);
+				renderReport(data.report);
 				const unknown = [...data.unknown.groups.map(g => 'groupe ' + g), ...data.unknown.users.map(u => 'utilisateur ' + u)];
 				if (unknown.length) say('Enregistré, mais introuvable(s) dans Nextcloud : ' + unknown.join(', '), 'error');
 				else say('Enregistré. Connexion au backoffice vérifiée.', 'ok');

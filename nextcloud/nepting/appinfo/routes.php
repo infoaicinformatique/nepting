@@ -19,5 +19,6 @@ return [
 		['name' => 'admin#merchants', 'url' => '/admin/merchants', 'verb' => 'GET'],
 		['name' => 'admin#users', 'url' => '/admin/users', 'verb' => 'GET'],
 		['name' => 'admin#save', 'url' => '/admin/settings', 'verb' => 'POST'],
+		['name' => 'admin#reportTest', 'url' => '/admin/report-test', 'verb' => 'POST'],
 	],
 ];

@@ -78,7 +78,7 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/stats` | KPI, sparklines 12 j, anomalies, alertes de surveillance (`monitoring`), compteur du journal (`notificationIssues`) |
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
 | GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ[HHMM]&to=AAAAMMJJ[HHMM][&split=contract]` | ventilation d'une periode (rubrique Ventilations), bornes incluses au jour ou a la minute |
-| GET | `/api/stats/breakdown/transactions?by=...&from=...&to=...[&key=...][&contracts=["CB/CONTACT",...]]` | transactions d'une ligne de ventilation (500 plus recentes + sommes de toute la selection) ; aussi dans l'API de service |
+| GET | `/api/stats/breakdown/transactions?by=...&from=...&to=...[&key=...][&contracts=["CB/CONTACT",...]]` | transactions d'une ligne de ventilation (500 plus recentes + sommes de toute la selection ; `&limit=` jusqu'a 10 000 pour les exports) ; aussi dans l'API de service |
 | GET, PUT | `/api/contract-merges` | fusions de contrats de la rubrique Ventilations (`{merges:[{name, contracts}]}`), session requise, hors API de service |
 | GET | `/api/filters` | valeurs disponibles pour les filtres |
 | GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
@@ -161,7 +161,12 @@ dans le detail.
 transactions dans la fenetre modale (`openBreakdownDrill`, descripteurs
 `bdDrills` poses au rendu : groupe, types de la ligne ou de la fusion,
 periode ; par profil, wsm/wst du profil), puis le detail d'une
-transaction avec "Retour a la liste". Une transaction sans `date_time` n'entre dans aucune
+transaction avec "Retour a la liste". La liste s'exporte en CSV et en PDF
+(`exportDrill`) : selection relue au clic avec `limit=10000`, entete reprenant
+la ligne cliquee, la periode et la vue du rendu (mode, favori, espace actif,
+fusions, champ `view` du descripteur). Le PDF est construit sans bibliotheque
+(`buildPdf` : A4 paysage, Helvetica WinAnsi, entete de tableau repete, total,
+pagination) faute de CDN possible sous la CSP. Une transaction sans `date_time` n'entre dans aucune
 periode. Export CSV genere dans le navigateur, memes lignes que l'ecran
 (`;`, virgule decimale, BOM).
 
@@ -447,6 +452,33 @@ sudo -u www-data php occ app:enable nepting
 Mise a jour d'une version installee : remplacer le dossier
 `custom_apps/nepting` puis `sudo -u www-data php occ upgrade` (le numero de
 version d'`appinfo/info.xml` doit augmenter quand les routes changent).
+
+### Rapport quotidien par e-mail (app 1.4.0)
+
+Chaque matin a 04:30 (Europe/Paris), chaque collaborateur choisi par
+l'administrateur (Parametres d'administration > Nepting TPE > Rapport
+quotidien) recoit la vue "favori" de la Ventilation, limitee a SES
+commercants (`AccessService::merchantsFor`, relu a chaque envoi ; un admin
+recoit tout) :
+
+- `BackgroundJob/DailyReportJob` (TimedJob 5 min, `TIME_SENSITIVE`, declare
+  dans info.xml) : n'envoie qu'au premier passage a partir de 04:30, une fois
+  par jour ; le jour (`report_last_date`) est note avant l'envoi, un envoi
+  interrompu n'est pas rejoue (pas de doublon). Depend du cron de Nextcloud
+  (AIO : toutes les 5 minutes).
+- `Service/DailyReportService` : lit `/api/stats/breakdown?by=merchant&split=contract`
+  avec le perimetre du destinataire, envoie par `IMailer` (serveur SMTP des
+  Parametres de base de Nextcloud) a l'adresse du profil. Journaux : compteurs
+  et raisons d'omission seulement.
+- `Service/ReportBuilder` (PHP pur) : periode (06:30 la veille -> 06:29 le
+  jour meme, comme le bouton favori ; a 04:30 le service de la veille jusqu'a
+  la fermeture), fusions et libelles (copies de `BD_FAVORITE` et
+  `contractLabel()` d'app.js : les garder alignes), HTML a styles en ligne et
+  version texte. Verifie par `php scripts/report-check.php` (CI).
+- Reglages : `report_enabled`, `report_recipients` (uid), avertissement a
+  l'ecran pour un destinataire sans e-mail ou sans commercant ; bouton
+  "M'envoyer un apercu maintenant" (`admin#reportTest`) qui envoie le
+  rapport de l'administrateur connecte.
 
 Teste sur Nextcloud 31 (conteneur `nextcloud:31-apache`) : perimetre par
 groupe et par utilisateur, refus sans attribution, ecriture refusee (405),

@@ -1119,17 +1119,21 @@ const App = (() => {
     // total sans filtre de type. Par profil, la requete porte les wsm/wst du
     // profil a la place de l'espace actif, comme la ventilation elle-meme.
     bdDrills = [];
+    const anyMerged = (flat || groups.flatMap(g => g.lines)).some(r => r.merged);
     const typesOf = r => r.merged ? r.merged.slice() : [r.contract == null ? '' : String(r.contract)];
     const groupDrill = g => (bdBy === 'workspace'
       ? { by: 'contract', ws: workspaces.find(w => w.id === g.key) || null }
       : { by: bdBy, key: g.key });
+    // Vue au moment du clic, reprise dans l'entete des exports.
+    const view = mode.title + (bdFavorite ? ' (favori)' : '') +
+      (bdBy !== 'workspace' && activeWorkspace ? ' · espace « ' + activeWorkspace.name + ' »' : '') +
+      (anyMerged ? ' · fusions appliquées' : '');
     const drillAttr = d => {
-      bdDrills.push(Object.assign({ from, to }, d));
+      bdDrills.push(Object.assign({ from, to, view }, d));
       return ` data-bd-drill="${bdDrills.length - 1}" tabindex="0" title="Voir les transactions"`;
     };
 
     const nContracts = flat ? flat.length : new Set(groups.flatMap(g => g.lines.map(l => l.contract))).size;
-    const anyMerged = (flat || groups.flatMap(g => g.lines)).some(r => r.merged);
     info.textContent = `${formatBound(from, false)} – ${formatBound(to, true)} · ${nContracts} contrat${nContracts !== 1 ? 's' : ''}` +
       (groups ? ` · ${groups.length} ${mode.unit[groups.length > 1 ? 1 : 0]}` : '') +
       (anyMerged ? ' · fusions appliquées' : '');
@@ -1172,10 +1176,13 @@ const App = (() => {
     return guard('Chargement des transactions', () => renderBreakdownDrill(d));
   }
 
-  async function renderBreakdownDrill(d) {
+  // Meme selection pour la liste et pour les exports ; seul le plafond
+  // change (500 a l'ecran, 10 000 pour un export complet).
+  function fetchDrill(d, limit) {
     const p = new URLSearchParams({ by: d.by, from: d.from, to: d.to });
     if (d.key !== undefined && d.key !== null) p.set('key', d.key);
     if (d.contracts) p.set('contracts', JSON.stringify(d.contracts));
+    if (limit) p.set('limit', String(limit));
     let opts;
     if (d.ws) {
       p.set('wsm', d.ws.merchants.join(','));
@@ -1184,7 +1191,11 @@ const App = (() => {
     } else if (d.all) {
       opts = { noWorkspace: true };
     }
-    const data = await api('/api/stats/breakdown/transactions?' + p, opts);
+    return api('/api/stats/breakdown/transactions?' + p, opts);
+  }
+
+  async function renderBreakdownDrill(d) {
+    const data = await fetchDrill(d);
     bdDrillLast = d;
     const txs = (data && data.transactions) || [];
     const t = (data && data.totals) || { count: 0, net: 0 };
@@ -1193,6 +1204,12 @@ const App = (() => {
     let html = `<p class="bd-drill-info">${esc(formatBound(d.from, false))} – ${esc(formatBound(d.to, true))} · ` +
       `${t.count} transaction${t.count !== 1 ? 's' : ''} · net ${esc(formatAmount(t.net))}` +
       (t.count > txs.length ? ` · ${esc(BD_TX_LIMIT_NOTE(txs.length))}` : '') + '</p>';
+    if (txs.length) {
+      html += `<div class="bd-drill-actions">
+        <button type="button" class="btn btn-small" data-drill-export="csv" title="Toutes les transactions de la liste, au format Excel">&darr; Export CSV</button>
+        <button type="button" class="btn btn-small" data-drill-export="pdf" title="Toutes les transactions de la liste, en PDF">&darr; Export PDF</button>
+      </div>`;
+    }
     if (!txs.length) {
       html += '<p class="bd-drill-empty">Aucune transaction.</p>';
     } else {
@@ -1217,10 +1234,217 @@ const App = (() => {
         </tr>`).join('') +
         '</tbody></table></div>';
     }
-    document.getElementById('modalBody').innerHTML = html;
+    const modalBody = document.getElementById('modalBody');
+    modalBody.innerHTML = html;
+    // Pas d'onclick en ligne (CSP) : liaison apres rendu.
+    modalBody.querySelectorAll('[data-drill-export]').forEach(btn => btn.addEventListener('click', () =>
+      guard('Export des transactions', () => exportDrill(d, btn.dataset.drillExport))));
     // Dix colonnes : fenetre elargie le temps de la liste.
     document.querySelector('#modalOverlay .modal').classList.add('modal-wide');
     document.getElementById('modalOverlay').classList.add('active');
+  }
+
+  // --- Exports de la liste (CSV, PDF) ---
+  // Toute la selection (jusqu'a 10 000 transactions), relue au moment du
+  // clic, avec en tete la vue d'ou elle vient : ligne cliquee, periode,
+  // mode de ventilation, favori, espace de travail, fusions.
+  const BD_EXPORT_MAX = 10000;
+
+  function downloadBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Nom de fichier : lettres, chiffres et tirets.
+  const fileSlug = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 60) || 'liste';
+
+  function drillColumns() {
+    const euros = c => ((c || 0) / 100).toFixed(2).replace('.', ',');
+    return [
+      { label: 'Date', w: 82, get: tx => formatDate(tx.date_time) },
+      { label: 'TPE', w: 62, get: tx => tx.serial_number || '' },
+      { label: 'NLPA', w: 30, get: tx => tx.nlpa || '' },
+      { label: 'Commerçant', w: 84, get: tx => tx.merchant || '' },
+      { label: 'ID commerçant', w: 0, get: tx => tx.id_merchant || '' },
+      { label: 'Contrat', w: 118, get: tx => contractLabel(tx.payment_type) },
+      { label: 'Carte', w: 70, get: tx => tx.mean_of_payment || '' },
+      { label: 'Type', w: 62, get: tx => tx.transaction_type || '' },
+      { label: 'Statut', w: 50, get: tx => tx.transaction_status === 'ACCEPTED' ? 'Acceptée'
+        : tx.transaction_status === 'REFUSED' ? 'Refusée' : (tx.transaction_status || '') },
+      { label: 'Montant', w: 56, num: true, get: tx => euros(tx.amount) },
+      { label: 'Pourboire', w: 48, num: true, get: tx => tx.tips_amount > 0 ? euros(tx.tips_amount) : '' },
+      { label: 'Net', w: 56, num: true, get: tx => euros(tx.net) },
+      { label: 'N° auto', w: 46, get: tx => tx.authorisation_number || '' },
+      { label: 'UUID', w: 0, get: tx => tx.uuid || '' }
+    ];
+  }
+
+  async function exportDrill(d, format) {
+    const data = await fetchDrill(d, BD_EXPORT_MAX);
+    const txs = (data && data.transactions) || [];
+    const t = (data && data.totals) || { count: 0, net: 0 };
+    const cols = drillColumns();
+    const period = formatBound(d.from, false) + ' – ' + formatBound(d.to, true);
+    const summary = `${t.count} transaction${t.count !== 1 ? 's' : ''} · net ${formatAmount(t.net)}` +
+      (t.count > txs.length ? ` · ${txs.length} plus récentes exportées` : '');
+    const base = `transactions-${fileSlug(d.title)}-${d.from}-${d.to}`;
+    if (format === 'csv') {
+      // Excel (France) : ";", virgule decimale, BOM UTF-8. Une cellule de
+      // donnee commencant par = + - @ serait lue comme une formule : on la
+      // neutralise par une apostrophe (montants exclus, ils sont calcules).
+      const cell = (v, num) => {
+        let s = String(v == null ? '' : v);
+        if (!num && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return /[";\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      };
+      const netCol = cols.findIndex(c => c.label === 'Net');
+      const totalRow = cols.map((c, i) => i === 0 ? 'Total (' + t.count + ')'
+        : i === netCol ? ((t.net || 0) / 100).toFixed(2).replace('.', ',') : '');
+      const lines = [
+        [d.title], [d.view], ['Période', period], [summary], [],
+        cols.map(c => c.label),
+        ...txs.map(tx => cols.map(c => c.get(tx))),
+        totalRow
+      ].map((l, li) => l.map(v => cell(v, li > 5 && /^-?\d+,\d{2}$/.test(String(v)))));
+      const csv = '\ufeff' + lines.map(l => l.join(';')).join('\r\n') + '\r\n';
+      downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), base + '.csv');
+      return;
+    }
+    const pdfCols = cols.filter(c => c.w > 0);
+    const pdf = buildPdf({
+      title: d.title || 'Transactions',
+      lines: [d.view, 'Période : ' + period, summary],
+      columns: pdfCols.map(c => ({ label: c.label, width: c.w, right: !!c.num })),
+      rows: txs.map(tx => pdfCols.map(c => c.get(tx))),
+      total: `Total : ${t.count} transaction${t.count !== 1 ? 's' : ''} · net ${formatAmount(t.net)}`,
+      footer: 'Nepting TPE · édité le ' + new Date().toLocaleString('fr-FR')
+    });
+    downloadBlob(new Blob([pdf], { type: 'application/pdf' }), base + '.pdf');
+  }
+
+  // --- PDF sans dependance (CSP stricte, aucune bibliotheque) ---
+  // A4 paysage, polices standard Helvetica (aucune police embarquee),
+  // encodage WinAnsi : accents francais et "€" compris, tout autre
+  // caractere devient "?". Largeurs Helvetica approchees (chiffres et
+  // ponctuation exacts) pour aligner les montants a droite et couper les
+  // textes trop longs.
+  const WIN_ANSI_EXTRA = { '€': 0x80, '‚': 0x82, '„': 0x84, '…': 0x85, '‘': 0x91, '’': 0x92, '“': 0x93,
+    '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97, 'œ': 0x9C, 'Œ': 0x8C, 'Ÿ': 0x9F, '\u202f': 0x20, '\u00a0': 0x20 };
+  function pdfEncode(s) {
+    let out = '';
+    for (const ch of String(s == null ? '' : s)) {
+      const code = ch.codePointAt(0);
+      if (WIN_ANSI_EXTRA[ch] !== undefined) out += String.fromCharCode(WIN_ANSI_EXTRA[ch]);
+      else if ((code >= 0x20 && code < 0x7F) || (code >= 0xA0 && code <= 0xFF)) out += ch;
+      else out += '?';
+    }
+    return out.replace(/[\\()]/g, m => '\\' + m);
+  }
+  const HELV_W = { ' ': 278, ',': 278, '.': 278, '-': 333, '/': 278, ':': 278, '(': 333, ')': 333, '€': 556,
+    '#': 556, '°': 400, 'i': 222, 'l': 222, 'j': 222, 't': 278, 'f': 278, 'r': 333, 'I': 278, 'm': 833,
+    'w': 722, 'M': 833, 'W': 944 };
+  function textWidth(s, size, bold) {
+    let w = 0;
+    for (const ch of String(s)) {
+      w += HELV_W[ch] !== undefined ? HELV_W[ch] : (/[0-9]/.test(ch) ? 556 : (/[A-Z]/.test(ch) ? 667 : 556));
+    }
+    return w * size / 1000 * (bold ? 1.05 : 1);
+  }
+  function fitText(s, width, size, bold) {
+    s = String(s == null ? '' : s);
+    if (textWidth(s, size, bold) <= width) return s;
+    while (s.length > 1 && textWidth(s + '…', size, bold) > width) s = s.slice(0, -1);
+    return s + '…';
+  }
+
+  function buildPdf({ title, lines, columns, rows, total, footer }) {
+    const W = 842, H = 595, M = 36, SIZE = 8, ROW = 13;
+    const gap = 6;
+    const tableWidth = columns.reduce((a, c) => a + c.width, 0) + gap * (columns.length - 1);
+    const scale = Math.min(1, (W - 2 * M) / tableWidth);
+    const xs = [];
+    let x = M;
+    columns.forEach(c => { xs.push(x); x += c.width * scale + gap * scale; });
+    const pages = [];
+    let ops = [];
+    let y = 0;
+    const txt = (font, size, tx, ty, s) =>
+      ops.push(`BT /${font} ${size} Tf ${tx.toFixed(2)} ${ty.toFixed(2)} Td (${pdfEncode(s)}) Tj ET`);
+    const cellText = (c, i, ty, s, bold) => {
+      const cw = c.width * scale;
+      const v = fitText(s, cw, SIZE, bold);
+      const tx = c.right ? xs[i] + cw - textWidth(v, SIZE, bold) : xs[i];
+      txt(bold ? 'F2' : 'F1', SIZE, tx, ty, v);
+    };
+    const header = () => {
+      ops.push('0.95 g', `${M} ${(y - 4).toFixed(2)} ${(W - 2 * M).toFixed(2)} ${ROW} re f`, '0 g');
+      columns.forEach((c, i) => cellText(c, i, y, c.label, true));
+      y -= ROW;
+    };
+    const newPage = (first) => {
+      if (ops.length) pages.push(ops);
+      ops = [];
+      y = H - M;
+      if (first) {
+        txt('F2', 13, M, y - 4, title);
+        y -= 22;
+        lines.filter(Boolean).forEach(l => { txt('F1', 9, M, y, l); y -= 13; });
+        y -= 6;
+      }
+      header();
+    };
+    newPage(true);
+    if (!rows.length) { txt('F1', SIZE, M, y, 'Aucune transaction.'); }
+    rows.forEach(r => {
+      if (y < M + 24) newPage(false);
+      columns.forEach((c, i) => cellText(c, i, y, r[i], false));
+      ops.push('0.85 G 0.4 w', `${M} ${(y - 4).toFixed(2)} m ${W - M} ${(y - 4).toFixed(2)} l S`, '0 G');
+      y -= ROW;
+    });
+    if (total && rows.length) {
+      if (y < M + 24) newPage(false);
+      txt('F2', 9, M, y - 4, total);
+    }
+    pages.push(ops);
+
+    // Objets : 1 catalogue, 2 pages, 3-4 polices, puis page + contenu.
+    const objs = [];
+    const kids = [];
+    pages.forEach((p, i) => {
+      const n = pages.length;
+      const foot = `BT /F1 7 Tf ${M} 20 Td (${pdfEncode(footer + ' · page ' + (i + 1) + '/' + n)}) Tj ET`;
+      const content = p.concat(foot).join('\n');
+      const pageId = 5 + i * 2;
+      kids.push(pageId + ' 0 R');
+      objs[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] ` +
+        `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageId + 1} 0 R >>`;
+      objs[pageId + 1] = `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
+    });
+    objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objs[2] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages.length} >>`;
+    objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+    objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+    let out = '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';
+    const offsets = [];
+    for (let i = 1; i < objs.length; i++) {
+      offsets[i] = out.length;
+      out += `${i} 0 obj\n${objs[i]}\nendobj\n`;
+    }
+    const xref = out.length;
+    out += `xref\n0 ${objs.length}\n0000000000 65535 f \n` +
+      offsets.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') +
+      `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    // Chaque caractere est deja un octet (WinAnsi) : copie directe.
+    const bytes = new Uint8Array(out.length);
+    for (let i = 0; i < out.length; i++) bytes[i] = out.charCodeAt(i) & 0xFF;
+    return bytes;
   }
 
   // CSV pour Excel (France) : separateur ";", virgule decimale, BOM UTF-8.

@@ -33,6 +33,7 @@ class Admin implements ISettings {
 			'merchantsUrl' => $this->url->linkToRoute('nepting.admin.merchants'),
 			'usersUrl' => $this->url->linkToRoute('nepting.admin.users'),
 			'saveUrl' => $this->url->linkToRoute('nepting.admin.save'),
+			'reportTestUrl' => $this->url->linkToRoute('nepting.admin.reportTest'),
 		]);
 	}
 
