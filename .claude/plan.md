@@ -151,9 +151,10 @@ s'additionnent pas et la part est rapportee au net de tout le perimetre.
 Un TPE est nomme "numero de serie (NLPA)" (le modele ne le distingue
 pas). Le NLPA n'est dans aucun champ Nepting (`posAlias` est vide sur les
 TPE reels) : il est lu sur le ticket commercant, en tete de la ligne
-"NLPA REMISE TRANSACTION" (`008 001 000151 C @`), par `ticketNlpa()` a
-l'ingestion, colonne `nlpa` ; reprise unique des transactions anterieures
-au demarrage (`app_settings.nlpa_backfill`). L'alias, s'il existe, passe
+"NLPA REMISE TRANSACTION" (`008 001 000151 C @`, ou `004 000011 C @`
+sur un ticket Amex, sans remise), par `ticketNlpa()` a l'ingestion,
+colonne `nlpa` ; reprise unique des transactions anterieures au demarrage
+(`app_settings.nlpa_backfill_v2`). L'alias, s'il existe, passe
 dans le detail. Une transaction sans `date_time` n'entre dans aucune
 periode. Export CSV genere dans le navigateur, memes lignes que l'ecran
 (`;`, virgule decimale, BOM).
