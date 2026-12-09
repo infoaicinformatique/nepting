@@ -378,7 +378,7 @@ repondre 401 sans session / 200 avec.
 
 ## App Nextcloud (`nextcloud/`)
 
-App native `nepting` (Nextcloud 28 a 32) : le dashboard s'affiche dans
+App native `nepting` (Nextcloud 28 a 35 ; teste sur 31, API verifiees sur stable35) : le dashboard s'affiche dans
 Nextcloud, l'authentification est celle de Nextcloud (LDAP compris) et chaque
 utilisateur ne voit que les commercants qui lui sont attribues, directement ou
 par l'un de ses groupes (groupes LDAP compris). Les administrateurs Nextcloud
