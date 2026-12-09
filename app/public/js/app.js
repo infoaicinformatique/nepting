@@ -1160,7 +1160,7 @@ const App = (() => {
     }
     // Total : tout ce qui est compte ; par profil, tout le perimetre.
     foot.innerHTML = `<tr${drillAttr({ title: totalLabel, by: 'contract', all: bdBy === 'workspace' })}><td>${esc(totalLabel)}</td>${figures(totals)}<td></td></tr>`;
-    bdLast = { by: bdBy, from, to, flat, groups, totals, totalLabel };
+    bdLast = { by: bdBy, from, to, flat, groups, totals, totalLabel, view };
   }
 
   // --- Transactions d'une ligne de ventilation ---
@@ -1364,7 +1364,7 @@ const App = (() => {
     return s + '…';
   }
 
-  function buildPdf({ title, lines, columns, rows, total, footer }) {
+  function buildPdf({ title, lines, columns, rows, total, footer, emptyText }) {
     const W = 842, H = 595, M = 36, SIZE = 8, ROW = 13;
     const gap = 6;
     const tableWidth = columns.reduce((a, c) => a + c.width, 0) + gap * (columns.length - 1);
@@ -1401,10 +1401,21 @@ const App = (() => {
       header();
     };
     newPage(true);
-    if (!rows.length) { txt('F1', SIZE, M, y, 'Aucune transaction.'); }
-    rows.forEach(r => {
+    if (!rows.length) { txt('F1', SIZE, M, y, emptyText || 'Aucune transaction.'); }
+    // Ligne : tableau de cellules, ou { cells, bold, fill } pour les
+    // entetes de groupe, sous-totaux et total de la ventilation.
+    rows.forEach(row => {
       if (y < M + 24) newPage(false);
-      columns.forEach((c, i) => cellText(c, i, y, r[i], false));
+      const r = Array.isArray(row) ? row : row.cells;
+      const bold = !Array.isArray(row) && !!row.bold;
+      if (!Array.isArray(row) && row.fill) {
+        ops.push('0.95 g', `${M} ${(y - 4).toFixed(2)} ${(W - 2 * M).toFixed(2)} ${ROW} re f`, '0 g');
+      }
+      if (!Array.isArray(row) && row.span) {
+        txt(bold ? 'F2' : 'F1', SIZE, M, y, fitText(row.span, W - 2 * M, SIZE, bold));
+      } else {
+        columns.forEach((c, i) => cellText(c, i, y, r[i], bold));
+      }
       ops.push('0.85 G 0.4 w', `${M} ${(y - 4).toFixed(2)} m ${W - M} ${(y - 4).toFixed(2)} l S`, '0 G');
       y -= ROW;
     });
@@ -1484,6 +1495,46 @@ const App = (() => {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // PDF de la ventilation affichee : memes lignes que l'ecran (groupes,
+  // fusions, sous-totaux, total), vue en entete comme pour les transactions.
+  function exportBreakdownPdf() {
+    if (!bdLast) return;
+    const mode = BD_MODES[bdLast.by];
+    const nums = r => [String(r.count), String(r.accepted || 0), String(r.refused || 0), formatAmount(r.debit),
+      r.refund ? formatAmount(r.refund) : '-', formatAmount(r.net), r.tips ? formatAmount(r.tips) : '-'];
+    const label = r => rowLabel(r) + (r.merged ? ' (' + mergedList(r) + ')' : '');
+    const numCols = ['Trans.', 'Acceptées', 'Refusées', 'Encaissements', 'Rembours.', 'Net', 'Pourboires']
+      .map(l => ({ label: l, width: l === 'Trans.' ? 40 : (l.length > 9 ? 66 : 54), right: true }));
+    let columns, rows;
+    if (bdLast.flat) {
+      columns = [{ label: 'Contrat', width: 230 }, { label: 'Détail', width: 110 }, ...numCols];
+      rows = bdLast.flat.map(r => [label(r), r.detail || '', ...nums(r)]);
+    } else {
+      columns = [{ label: 'Contrat', width: 340 }, ...numCols];
+      rows = [];
+      bdLast.groups.forEach(g => {
+        const ident = bdLast.by === 'workspace' || !g.key || g.key === g.label ? '' : '  ·  ' + g.key;
+        rows.push({ span: g.label + ident + (g.detail && g.detail !== g.key ? '  ·  ' + g.detail : ''), bold: true });
+        g.lines.forEach(r => rows.push(['   ' + label(r), ...nums(r)]));
+        rows.push({ cells: ['Sous-total', ...nums(g.subtotal)], bold: true, fill: true });
+      });
+    }
+    const totalRow = bdLast.flat ? [bdLast.totalLabel, '', ...nums(bdLast.totals)] : [bdLast.totalLabel, ...nums(bdLast.totals)];
+    if (rows.length) rows.push({ cells: totalRow, bold: true, fill: true });
+    const t = bdLast.totals;
+    const pdf = buildPdf({
+      title: 'Ventilation',
+      lines: [bdLast.view || mode.title, 'Période : ' + formatBound(bdLast.from, false) + ' – ' + formatBound(bdLast.to, true),
+        `${t.count} transaction${t.count !== 1 ? 's' : ''} · net ${formatAmount(t.net)}`],
+      columns,
+      rows,
+      emptyText: 'Aucune transaction sur la période.',
+      footer: 'Nepting TPE · édité le ' + new Date().toLocaleString('fr-FR')
+    });
+    downloadBlob(new Blob([pdf], { type: 'application/pdf' }),
+      `ventilation-contrats-${bdLast.by === 'contract' ? '' : bdLast.by + '-'}${bdLast.from}-${bdLast.to}.pdf`);
   }
 
   function initBreakdown() {
@@ -2969,6 +3020,7 @@ const App = (() => {
     merchantInfo: (el) => showMerchantInfo(el.dataset.merchantId, el.dataset.merchantLabel),
     toggleChartTable: (el) => toggleChartTable(el),
     exportBreakdown: () => exportBreakdown(),
+    exportBreakdownPdf: () => exportBreakdownPdf(),
     manageMerges: () => openMergeManager(),
     newMerge: () => guard('Chargement des contrats', () => renderMergeEditor(-1)),
     editMerge: (el) => guard('Chargement des contrats', () => renderMergeEditor(Number(el.dataset.index))),
