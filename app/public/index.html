@@ -55,6 +55,10 @@
           <span class="rail-icon">&#9639;</span>
           <span class="rail-text">Statistiques</span>
         </button>
+        <button class="tab" data-tab="breakdown">
+          <span class="rail-icon">&#9783;</span>
+          <span class="rail-text">Ventilations</span>
+        </button>
       </nav>
     </div>
 
@@ -248,6 +252,77 @@
             <div class="chart-table" id="tableTerminals"></div>
           </div>
 
+        </div>
+
+      </section>
+
+      <!-- VENTILATIONS : regroupement d'une periode par TPE, commercant,
+           espace de travail ou contrat. -->
+      <section id="section-breakdown" class="section">
+
+        <div class="toolbar bd-toolbar">
+          <div class="field">
+            <span class="field-label" id="bdByLabel">Ventiler par</span>
+            <div class="seg" role="radiogroup" aria-labelledby="bdByLabel" id="bdBy">
+              <button type="button" role="radio" aria-checked="true" class="seg-btn active" data-by="terminal">TPE</button>
+              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="merchant">ID commer&ccedil;ant</button>
+              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="workspace">Profil</button>
+              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="contract">Contrat</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="bdPeriod">P&eacute;riode</label>
+            <select id="bdPeriod">
+              <option value="today">Aujourd'hui</option>
+              <option value="yesterday">Hier</option>
+              <option value="week">Cette semaine</option>
+              <option value="last7">7 derniers jours</option>
+              <option value="month" selected>Ce mois-ci</option>
+              <option value="lastMonth">Mois dernier</option>
+              <option value="last30">30 derniers jours</option>
+              <option value="year">Cette ann&eacute;e</option>
+              <option value="custom">Personnalis&eacute;e&hellip;</option>
+            </select>
+          </div>
+          <div class="field bd-custom" hidden>
+            <label for="bdFrom">Du</label>
+            <input type="date" id="bdFrom">
+          </div>
+          <div class="field bd-custom" hidden>
+            <label for="bdTo">Au</label>
+            <input type="date" id="bdTo">
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-small" data-action="exportBreakdown">&darr; Export CSV</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 id="bdTitle">Ventilation par TPE</h2>
+            <span class="table-info" id="bdInfo"></span>
+          </div>
+          <p class="bd-note" id="bdNote" hidden></p>
+          <div class="table-scroll">
+            <table class="bd-table">
+              <thead>
+                <tr>
+                  <th id="bdColLabel">TPE</th>
+                  <th id="bdColDetail">Commer&ccedil;ant</th>
+                  <th class="amount">Transactions</th>
+                  <th class="amount">Accept&eacute;es</th>
+                  <th class="amount">Refus&eacute;es</th>
+                  <th class="amount">Encaissements</th>
+                  <th class="amount">Remboursements</th>
+                  <th class="amount">Net</th>
+                  <th class="amount">Pourboires</th>
+                  <th>Part du net</th>
+                </tr>
+              </thead>
+              <tbody id="bdBody"></tbody>
+              <tfoot id="bdFoot"></tfoot>
+            </table>
+          </div>
         </div>
 
       </section>

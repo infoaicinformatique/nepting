@@ -295,7 +295,7 @@ const NEXTCLOUD_API_KEY = process.env.NEXTCLOUD_API_KEY || '';
 const SERVICE_PATHS = [
   /^\/transactions(\/export|\/[^/]+)?$/,
   /^\/sessions(\/\d+(\/transactions)?)?$/,
-  /^\/stats(\/(daily|schemes|terminals))?$/,
+  /^\/stats(\/(daily|schemes|terminals|breakdown))?$/,
   /^\/filters$/,
   /^\/merchants(\/[^/]+\/info)?$/
 ];

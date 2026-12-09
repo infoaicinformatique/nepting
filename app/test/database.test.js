@@ -207,6 +207,34 @@ test('espace de travail : filtre par commercant ou par terminal, sans sortir du 
   db.deleteMerchant(ajout.lastInsertRowid);
 });
 
+test('ventilations : par TPE, commercant et contrat sur une periode', () => {
+  db.ingestIPN({ transactionList: [
+    tx('v-1', { serialNumber: 'SN-V1', posAlias: 'Bar', merchantContract: 'C-100', amount: 1000, dateTime: '20261101100000', tipsAmount: 200 }),
+    tx('v-2', { serialNumber: 'SN-V1', posAlias: 'Bar', merchantContract: 'C-100', amount: 300, dateTime: '20261102100000', transactionType: 'REFUND' }),
+    tx('v-3', { serialNumber: 'SN-V2', merchantContract: 'C-200', amount: 500, dateTime: '20261103100000', transactionStatus: 'REFUSED' }),
+    tx('v-4', { serialNumber: 'SN-V2', merchantContract: 'C-200', amount: 700, dateTime: '20261201100000' })
+  ] });
+  const parTpe = db.getBreakdown({ by: 'terminal', from: '20261101', to: '20261130' });
+  const bar = parTpe.rows.find(r => r.key === 'SN-V1');
+  assert.equal(bar.label, 'Bar');
+  assert.deepEqual([bar.count, bar.debit, bar.refund, bar.net, bar.tips], [2, 1000, 300, 700, 200]);
+  const v2 = parTpe.rows.find(r => r.key === 'SN-V2');
+  // Hors periode (decembre) exclu ; refusee comptee mais sans montant.
+  assert.deepEqual([v2.count, v2.refused, v2.net], [1, 1, 0]);
+
+  const parContrat = db.getBreakdown({ by: 'contract', from: '20261101', to: '20261231' });
+  assert.equal(parContrat.rows.find(r => r.key === 'C-200').net, 700);
+  // Libelle declare en Configuration plutot que le nom transmis.
+  const parCom = db.getBreakdown({ by: 'merchant', from: '20261101', to: '20261231' });
+  assert.equal(parCom.rows.find(r => r.key === MERCHANT).label, 'Test');
+  assert.equal(parCom.totals.net, parContrat.totals.net);
+  // L'espace de travail s'applique aussi.
+  const filtre = db.withScope(null, () => db.getBreakdown({ by: 'terminal', from: '20261101', to: '20261231' }),
+    { merchants: [], terminals: ['SN-V2'] });
+  assert.deepEqual(filtre.rows.map(r => r.key), ['SN-V2']);
+  assert.throws(() => db.getBreakdown({ by: 'x', from: '20261101', to: '20261130' }));
+});
+
 test('espaces de travail : enregistrement et validation', () => {
   const ws = require('../services/workspaces');
   assert.throws(() => ws.normalizeWorkspace({ name: '', merchants: ['1'] }), /Nom requis/);

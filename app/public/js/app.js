@@ -584,6 +584,7 @@ const App = (() => {
     const loads = [loadStats(), loadFilters(), loadTransactions()];
     if (tab === 'sessions') loads.push(loadSessions());
     if (tab === 'stats') loads.push(loadCharts());
+    if (tab === 'breakdown') loads.push(loadBreakdown());
     await Promise.all(loads);
     updateTimestamp();
   }
@@ -732,6 +733,219 @@ const App = (() => {
       if (wasActive) await switchWorkspace('');
       renderWorkspaceManager();
     });
+  }
+
+  // --- Ventilations ---
+  // Regroupe une periode par TPE, commercant, contrat (calcul serveur,
+  // /api/stats/breakdown) ou espace de travail (une requete par espace avec
+  // ses propres ?wsm= / ?wst=, l'espace actif etant alors ignore). Les jours
+  // sont ceux du navigateur, suppose dans le fuseau des TPE comme le serveur.
+
+  const BD_MODES = {
+    terminal: { title: 'Ventilation par TPE', col: 'TPE', detail: 'Commerçant' },
+    merchant: { title: 'Ventilation par ID commerçant', col: 'Commerçant', detail: 'Identifiant' },
+    workspace: { title: 'Ventilation par profil', col: 'Profil', detail: 'Contenu' },
+    contract: { title: 'Ventilation par contrat', col: 'Contrat', detail: 'Commerçant' }
+  };
+  let bdBy = 'terminal';
+  let bdLast = null; // derniere ventilation affichee, pour l'export
+
+  function ymd(d) {
+    return d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+  }
+
+  function bdPeriod() {
+    const kind = document.getElementById('bdPeriod').value;
+    const now = new Date();
+    const day = (offset) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    switch (kind) {
+      case 'today': return [ymd(now), ymd(now)];
+      case 'yesterday': return [ymd(day(-1)), ymd(day(-1))];
+      case 'week': return [ymd(day(-((now.getDay() + 6) % 7))), ymd(now)];
+      case 'last7': return [ymd(day(-6)), ymd(now)];
+      case 'lastMonth': return [ymd(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
+        ymd(new Date(now.getFullYear(), now.getMonth(), 0))];
+      case 'last30': return [ymd(day(-29)), ymd(now)];
+      case 'year': return [ymd(new Date(now.getFullYear(), 0, 1)), ymd(now)];
+      case 'custom': {
+        const from = document.getElementById('bdFrom').value.replace(/-/g, '');
+        const to = document.getElementById('bdTo').value.replace(/-/g, '');
+        return (from && to) ? [from, to] : null;
+      }
+      default: return [ymd(new Date(now.getFullYear(), now.getMonth(), 1)), ymd(now)];
+    }
+  }
+
+  function formatDay(d) {
+    return d.slice(6, 8) + '/' + d.slice(4, 6) + '/' + d.slice(0, 4);
+  }
+
+  function bdEmpty(title, text) {
+    return `<tr><td colspan="10"><div class="empty-state"><div class="icon">&#9783;</div>
+      <h3>${esc(title)}</h3><p>${esc(text)}</p></div></td></tr>`;
+  }
+
+  function loadBreakdown() {
+    return guard('Chargement des ventilations', renderBreakdown);
+  }
+
+  async function renderBreakdown() {
+    const mode = BD_MODES[bdBy];
+    document.getElementById('bdTitle').textContent = mode.title;
+    document.getElementById('bdColLabel').textContent = mode.col;
+    document.getElementById('bdColDetail').textContent = mode.detail;
+    const note = document.getElementById('bdNote');
+    const body = document.getElementById('bdBody');
+    const foot = document.getElementById('bdFoot');
+    const period = bdPeriod();
+    if (!period) {
+      body.innerHTML = bdEmpty('Période incomplète', 'Choisissez les deux dates de la période.');
+      foot.innerHTML = '';
+      document.getElementById('bdInfo').textContent = '';
+      bdLast = null;
+      return;
+    }
+    const [from, to] = period;
+    if (from > to) {
+      body.innerHTML = bdEmpty('Période incohérente', 'La date de début est après la date de fin.');
+      foot.innerHTML = '';
+      bdLast = null;
+      return;
+    }
+    const qs = `from=${from}&to=${to}`;
+    let rows, totals, totalLabel = 'Total';
+    note.hidden = true;
+
+    if (bdBy === 'workspace') {
+      // Total de reference : tout le perimetre, sans l'espace actif. Les
+      // profils peuvent se recouper : on ne les additionne pas.
+      const all = await api('/api/stats/breakdown?by=merchant&' + qs, { noWorkspace: true });
+      totals = all.totals;
+      totalLabel = 'Tout le périmètre';
+      if (!workspaces.length) {
+        rows = [];
+      } else {
+        const results = await Promise.all(workspaces.map(ws => {
+          const p = new URLSearchParams({ wsm: ws.merchants.join(','), wst: ws.terminals.join(',') });
+          return api(`/api/stats/breakdown?by=merchant&${qs}&${p}`, { noWorkspace: true })
+            .then(r => Object.assign({}, r.totals, { key: ws.id, label: ws.name, detail: wsSummary(ws) }));
+        }));
+        rows = results.sort((a, b) => b.net - a.net);
+      }
+      note.textContent = 'Un TPE peut appartenir à plusieurs profils : les lignes ne s\'additionnent pas. ' +
+        'La part est calculée sur le net de tout le périmètre.';
+      note.hidden = false;
+    } else {
+      const data = await api(`/api/stats/breakdown?by=${bdBy}&${qs}`);
+      rows = data.rows;
+      totals = data.totals;
+      if (activeWorkspace) {
+        totalLabel = 'Total de l\'espace';
+        note.textContent = 'Limité à l\'espace de travail « ' + activeWorkspace.name + ' ».';
+        note.hidden = false;
+      }
+    }
+
+    const base = totals.net > 0 ? totals.net : 0;
+    const share = net => (base > 0 ? Math.max(0, net) / base * 100 : 0);
+    document.getElementById('bdInfo').textContent =
+      `${formatDay(from)} – ${formatDay(to)} · ${rows.length} ligne${rows.length !== 1 ? 's' : ''}`;
+
+    if (!rows.length) {
+      body.innerHTML = bdBy === 'workspace' && !workspaces.length
+        ? bdEmpty('Aucun profil', 'Créez-en un avec la roue dentée « Espace de travail ».')
+        : bdEmpty('Aucune transaction', 'Rien sur cette période.');
+    } else {
+      body.innerHTML = rows.map(r => {
+        const pct = share(r.net);
+        // En ventilation par TPE ou commercant, l'identifiant brut reste
+        // visible sous le libelle (le libelle peut etre un alias).
+        const sub = (bdBy === 'terminal' && r.key && r.key !== r.label) ? `<span class="bd-id">${esc(r.key)}</span>` : '';
+        return `<tr>
+          <td class="bd-label">${esc(r.label || '—')}${sub}</td>
+          <td class="bd-detail">${esc(r.detail || '—')}</td>
+          <td class="amount">${r.count}</td>
+          <td class="amount">${r.accepted}</td>
+          <td class="amount${r.refused ? ' bd-refused' : ''}">${r.refused}</td>
+          <td class="amount">${formatAmount(r.debit)}</td>
+          <td class="amount">${r.refund ? formatAmount(r.refund) : '-'}</td>
+          <td class="amount">${formatAmount(r.net)}</td>
+          <td class="amount">${r.tips ? formatAmount(r.tips) : '-'}</td>
+          <td><div class="bd-share"><div class="bd-bar"><span style="width:${pct.toFixed(1)}%"></span></div>
+            <span class="bd-pct">${pct.toFixed(1).replace('.', ',')} %</span></div></td>
+        </tr>`;
+      }).join('');
+    }
+    foot.innerHTML = `<tr>
+      <td>${esc(totalLabel)}</td><td></td>
+      <td class="amount">${totals.count}</td>
+      <td class="amount">${totals.accepted || 0}</td>
+      <td class="amount">${totals.refused || 0}</td>
+      <td class="amount">${formatAmount(totals.debit)}</td>
+      <td class="amount">${totals.refund ? formatAmount(totals.refund) : '-'}</td>
+      <td class="amount">${formatAmount(totals.net)}</td>
+      <td class="amount">${totals.tips ? formatAmount(totals.tips) : '-'}</td>
+      <td></td></tr>`;
+    bdLast = { by: bdBy, from, to, rows, totals, totalLabel };
+  }
+
+  // CSV pour Excel (France) : separateur ";", virgule decimale, BOM UTF-8.
+  function exportBreakdown() {
+    if (!bdLast) return;
+    const mode = BD_MODES[bdLast.by];
+    const cell = v => {
+      const t = String(v == null ? '' : v);
+      return /[";\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+    };
+    const euros = c => ((c || 0) / 100).toFixed(2).replace('.', ',');
+    const head = [mode.col, mode.detail, 'Identifiant', 'Transactions', 'Acceptees', 'Refusees',
+      'Encaissements', 'Remboursements', 'Net', 'Pourboires'];
+    const line = r => [r.label, r.detail, (bdLast.by === 'workspace' || r.key === r.label) ? '' : r.key,
+      r.count, r.accepted || 0,
+      r.refused || 0, euros(r.debit), euros(r.refund), euros(r.net), euros(r.tips)];
+    const lines = [head, ...bdLast.rows.map(line),
+      [bdLast.totalLabel, '', '', ...line(bdLast.totals).slice(3)]];
+    const csv = '﻿' + lines.map(l => l.map(cell).join(';')).join('\r\n') + '\r\n';
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ventilation-${bdLast.by}-${bdLast.from}-${bdLast.to}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function initBreakdown() {
+    const seg = document.getElementById('bdBy');
+    // Sans espaces de travail (hote sans stockage), pas de ventilation par profil.
+    if (!WS_URL) seg.querySelector('[data-by="workspace"]').hidden = true;
+    seg.addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      bdBy = btn.dataset.by;
+      seg.querySelectorAll('.seg-btn').forEach(b => {
+        const on = b === btn;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+      loadBreakdown();
+    });
+    const period = document.getElementById('bdPeriod');
+    period.addEventListener('change', () => {
+      const custom = period.value === 'custom';
+      document.querySelectorAll('#section-breakdown .bd-custom').forEach(f => { f.hidden = !custom; });
+      if (custom && !document.getElementById('bdFrom').value) {
+        const [from, to] = [new Date(), new Date()];
+        from.setDate(1);
+        const iso = d => ymd(d).replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3');
+        document.getElementById('bdFrom').value = iso(from);
+        document.getElementById('bdTo').value = iso(to);
+      }
+      loadBreakdown();
+    });
+    ['bdFrom', 'bdTo'].forEach(id => document.getElementById(id).addEventListener('change', loadBreakdown));
   }
 
   // --- Sparklines ---
@@ -2012,6 +2226,7 @@ const App = (() => {
     transactions: ['Suivi', 'Transactions'],
     sessions: ['Suivi', 'Remises'],
     stats: ['Suivi', 'Statistiques'],
+    breakdown: ['Suivi', 'Ventilations'],
     notifications: ['Administration', 'Journal des notifications'],
     settings: ['Administration', 'Configuration']
   };
@@ -2032,6 +2247,7 @@ const App = (() => {
 
         if (tab.dataset.tab === 'sessions') loadSessions();
         if (tab.dataset.tab === 'stats') loadCharts();
+        if (tab.dataset.tab === 'breakdown') loadBreakdown();
         if (tab.dataset.tab === 'notifications') loadNotifications();
         if (tab.dataset.tab === 'settings') loadSettings();
       });
@@ -2048,6 +2264,8 @@ const App = (() => {
         loadTransactions();
       } else if (activeTab === 'sessions') {
         loadSessions();
+      } else if (activeTab === 'breakdown') {
+        loadBreakdown();
       } else if (activeTab === 'notifications') {
         loadNotifications();
       }
@@ -2114,6 +2332,7 @@ const App = (() => {
     deleteMerchant: (el) => deleteMerchant(el.dataset.id),
     merchantInfo: (el) => showMerchantInfo(el.dataset.merchantId, el.dataset.merchantLabel),
     toggleChartTable: (el) => toggleChartTable(el),
+    exportBreakdown: () => exportBreakdown(),
     manageWorkspaces: () => openWorkspaceManager(),
     newWorkspace: () => guard('Chargement des commerçants', () => renderWorkspaceEditor(null)),
     editWorkspace: (el) => guard('Chargement des commerçants', () =>
@@ -2374,6 +2593,7 @@ const App = (() => {
     loadVisibleColumns();
     renderTransactionThead();
     initWorkspaces();
+    initBreakdown();
     // L'espace actif doit etre connu avant le premier chargement ; une liste
     // indisponible n'empeche pas le dashboard de s'afficher (tout le
     // perimetre).

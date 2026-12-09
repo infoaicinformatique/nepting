@@ -26,7 +26,7 @@ class ApiController extends Controller {
 	private const ALLOWED_PATHS = [
 		'#^transactions(/export|/[^/]+)?$#',
 		'#^sessions(/\d+(/transactions)?)?$#',
-		'#^stats(/(daily|schemes|terminals))?$#',
+		'#^stats(/(daily|schemes|terminals|breakdown))?$#',
 		'#^filters$#',
 		'#^merchants(/[^/]+/info)?$#',
 	];

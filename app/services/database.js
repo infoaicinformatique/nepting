@@ -903,6 +903,56 @@ function getStatsTerminals() {
   `).all();
 }
 
+// --- Ventilations ---
+// Regroupement des transactions de la periode [from, to] (jours locaux
+// AAAAMMJJ, bornes incluses) par TPE, commercant ou contrat. Montants en
+// centimes via DEBIT_AMOUNT / REFUND_AMOUNT / NET_AMOUNT, jamais SUM(amount).
+// La ventilation par espace de travail est faite cote client (une requete
+// par espace, avec ses ?wsm= / ?wst=) : un TPE peut appartenir a plusieurs
+// espaces, et ceux de Nextcloud ne sont pas dans cette base.
+const BREAKDOWN_GROUPS = {
+  terminal: {
+    key: "COALESCE(t.serial_number, '')",
+    label: "COALESCE(MAX(t.pos_alias), MAX(t.model), MAX(t.serial_number), 'Inconnu')",
+    detail: 'MAX(t.merchant)'
+  },
+  merchant: {
+    key: "COALESCE(t.id_merchant, '')",
+    label: "COALESCE((SELECT m.label FROM merchants m WHERE m.id = (SELECT merchant_row FROM visible_merchant_keys v WHERE v.merchant_key = t.id_merchant LIMIT 1)), MAX(t.merchant), MAX(t.id_merchant), 'Inconnu')",
+    detail: 'MAX(t.id_merchant)'
+  },
+  contract: {
+    key: "COALESCE(t.merchant_contract, '')",
+    label: "COALESCE(MAX(t.merchant_contract), 'Sans contrat')",
+    detail: 'MAX(t.merchant)'
+  }
+};
+
+function getBreakdown({ by, from, to }) {
+  const g = BREAKDOWN_GROUPS[by];
+  if (!g) throw new Error('Ventilation inconnue');
+  const sums = `
+      COUNT(*) AS count,
+      SUM(CASE WHEN t.transaction_status = 'ACCEPTED' THEN 1 ELSE 0 END) AS accepted,
+      SUM(CASE WHEN t.transaction_status = 'REFUSED' THEN 1 ELSE 0 END) AS refused,
+      COALESCE(SUM(${DEBIT_AMOUNT}), 0) AS debit,
+      COALESCE(SUM(${REFUND_AMOUNT}), 0) AS refund,
+      COALESCE(SUM(${NET_AMOUNT}), 0) AS net,
+      COALESCE(SUM(CASE WHEN t.transaction_status = 'ACCEPTED' AND t.tips_amount > 0
+                        THEN t.tips_amount ELSE 0 END), 0) AS tips,
+      MAX(t.date_time) AS last_transaction`;
+  const where = 't.date_time >= @from AND t.date_time <= @to';
+  const params = { from: from + '000000', to: to + '235959' };
+  const rows = q(`
+    SELECT ${g.key} AS key, ${g.label} AS label, ${g.detail} AS detail, ${sums}
+    FROM visible_transactions t
+    WHERE ${where}
+    GROUP BY ${g.key}
+    ORDER BY net DESC, count DESC`).all(params);
+  const totals = q(`SELECT ${sums} FROM visible_transactions t WHERE ${where}`).get(params);
+  return { by, from, to, rows, totals };
+}
+
 function getFilterOptions() {
   const types = db.prepare('SELECT DISTINCT transaction_type FROM visible_transactions WHERE transaction_type IS NOT NULL ORDER BY transaction_type').all();
   const schemes = db.prepare('SELECT DISTINCT scheme FROM visible_transactions WHERE scheme IS NOT NULL ORDER BY scheme').all();
@@ -1233,6 +1283,7 @@ module.exports = {
   getStatsDaily,
   getStatsSchemes,
   getStatsTerminals,
+  getBreakdown,
   getFilterOptions,
   getNotifications,
   getNotification,

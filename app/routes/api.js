@@ -282,6 +282,24 @@ dashboardRouter.get('/stats/terminals', (req, res) => {
   }
 });
 
+// Ventilation de la periode par TPE, commercant ou contrat. Periode en jours
+// locaux du terminal (AAAAMMJJ), 400 si absente ou incoherente.
+dashboardRouter.get('/stats/breakdown', (req, res) => {
+  const { by, from, to } = req.query;
+  if (!['terminal', 'merchant', 'contract'].includes(by)) {
+    return res.status(400).json({ error: 'Parametre by : terminal, merchant ou contract' });
+  }
+  if (!/^\d{8}$/.test(from || '') || !/^\d{8}$/.test(to || '') || from > to) {
+    return res.status(400).json({ error: 'Periode invalide (from et to au format AAAAMMJJ)' });
+  }
+  try {
+    res.json(db.getBreakdown({ by, from, to }));
+  } catch (err) {
+    logger.error('GET stats/breakdown failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
 dashboardRouter.get('/filters', (req, res) => {
   try {
     res.json(db.getFilterOptions());

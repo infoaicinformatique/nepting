@@ -212,6 +212,25 @@ const tx = (uuid, extra = {}) => ({
   const wsId = JSON.parse(wsCree.body).id;
   check('espace : suppression', (await req('DELETE', '/api/workspaces/' + wsId, { cookie })).status === 200 &&
     JSON.parse((await req('GET', '/api/workspaces', { cookie })).body).workspaces.length === 0);
+  // --- 3 quinquies. Ventilations ---
+  const bd = await req('GET', '/api/stats/breakdown?by=terminal&from=20000101&to=20991231', { cookie });
+  const bdJson = JSON.parse(bd.body);
+  // Une transaction sans date (uuid-apitoken) n'appartient a aucune periode.
+  const dates = visibles.transactions.filter(t => t.date_time).length;
+  check('ventilation : total egal au perimetre date', bd.status === 200 && bdJson.totals.count === dates,
+    bdJson.totals && bdJson.totals.count + ' / ' + dates);
+  check('ventilation : lignes additionnees = total',
+    bdJson.rows.reduce((a, r) => a + r.count, 0) === bdJson.totals.count);
+  check('ventilation : dimension inconnue -> 400',
+    (await req('GET', '/api/stats/breakdown?by=x&from=20260101&to=20260131', { cookie })).status === 400);
+  check('ventilation : periode inversee -> 400',
+    (await req('GET', '/api/stats/breakdown?by=merchant&from=20260201&to=20260101', { cookie })).status === 400);
+  check('ventilation : exposee a l\'app Nextcloud, dans le perimetre',
+    JSON.parse((await svc('/api/stats/breakdown?by=merchant&from=20000101&to=20991231', { scope: MERCHANT })).body)
+      .rows.every(r => r.key === MERCHANT));
+  const bdEsp = JSON.parse((await req('GET', '/api/stats/breakdown?by=contract&from=20000101&to=20991231&wst=SN1', { cookie })).body);
+  check('ventilation : suit l\'espace de travail', bdEsp.totals.count === parTpe.total, bdEsp.totals.count + '');
+
   const sansEsp = JSON.parse((await req('GET', '/api/transactions?limit=50', { cookie })).body);
   check('espace : filtre leve sans parametre', sansEsp.total === visibles.total);
 
