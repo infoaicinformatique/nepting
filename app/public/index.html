@@ -262,12 +262,12 @@
 
         <div class="toolbar bd-toolbar">
           <div class="field">
-            <span class="field-label" id="bdByLabel">Ventiler par</span>
+            <span class="field-label" id="bdByLabel">Ventilation par contrat</span>
             <div class="seg" role="radiogroup" aria-labelledby="bdByLabel" id="bdBy">
-              <button type="button" role="radio" aria-checked="true" class="seg-btn active" data-by="terminal">TPE</button>
-              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="merchant">ID commer&ccedil;ant</button>
-              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="workspace">Profil</button>
-              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="contract">Contrat</button>
+              <button type="button" role="radio" aria-checked="true" class="seg-btn active" data-by="contract">Tous les contrats</button>
+              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="terminal">Par TPE</button>
+              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="merchant">Par ID commer&ccedil;ant</button>
+              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="workspace">Par profil</button>
             </div>
           </div>
           <div class="field">
@@ -299,7 +299,7 @@
 
         <div class="panel">
           <div class="panel-head">
-            <h2 id="bdTitle">Ventilation par TPE</h2>
+            <h2 id="bdTitle">Ventilation par contrat</h2>
             <span class="table-info" id="bdInfo"></span>
           </div>
           <p class="bd-note" id="bdNote" hidden></p>
@@ -307,8 +307,7 @@
             <table class="bd-table">
               <thead>
                 <tr>
-                  <th id="bdColLabel">TPE</th>
-                  <th id="bdColDetail">Commer&ccedil;ant</th>
+                  <th>Contrat</th>
                   <th class="amount">Transactions</th>
                   <th class="amount">Accept&eacute;es</th>
                   <th class="amount">Refus&eacute;es</th>

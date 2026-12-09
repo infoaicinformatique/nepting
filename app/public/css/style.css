@@ -1204,7 +1204,14 @@ tbody tr.sess-app-row td {
 .seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .bd-note { font-size: 12px; color: var(--text-dim); margin: 0; padding: var(--s3) var(--s5) 0; }
 .bd-table td.bd-label { color: var(--text); font-weight: 600; }
-.bd-table td.bd-detail { font-size: 12px; }
+.bd-table tr.bd-group td {
+  background: var(--surface-sunken); color: var(--text); font-weight: 650;
+  padding-top: var(--s3); padding-bottom: var(--s2); border-bottom: 1px solid var(--border);
+}
+.bd-group-sub { font-weight: 400; font-size: 12px; color: var(--text-dim); margin-left: var(--s2); }
+.bd-table td.bd-contract { padding-left: var(--s6); color: var(--text); }
+.bd-table tr.bd-subtotal td { font-weight: 650; color: var(--text); border-bottom: 1px solid var(--border-strong); }
+.bd-table tr.bd-subtotal td:first-child { padding-left: var(--s6); }
 .bd-table .bd-id { display: block; font-family: var(--font-data); font-size: 11px; color: var(--text-dim); font-weight: 400; }
 .bd-table td.bd-refused { color: var(--critical); }
 /* .field est en display:flex, qui l'emporterait sur l'attribut hidden. */

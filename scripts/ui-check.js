@@ -115,9 +115,9 @@ const ROUTES = {
   '/api/stats/breakdown': {
     by: 'terminal', from: '20261201', to: '20261209',
     rows: [
-      { key: 'SN1', label: 'Comptoir', detail: 'Brasserie', count: 3, accepted: 2, refused: 1,
+      { key: 'CB-1', label: 'CB-1', detail: 'Brasserie', count: 3, accepted: 2, refused: 1,
         debit: 3000, refund: 500, net: 2500, tips: 200 },
-      { key: 'SN2', label: '<b>Terrasse</b>', detail: 'Brasserie', count: 1, accepted: 1, refused: 0,
+      { key: '<b>AMEX</b>', label: '<b>AMEX</b>', detail: 'Brasserie', count: 1, accepted: 1, refused: 0,
         debit: 2500, refund: 0, net: 2500, tips: 0 }
     ],
     totals: { count: 4, accepted: 3, refused: 1, debit: 5500, refund: 500, net: 5000, tips: 200 }
@@ -470,11 +470,11 @@ setTimeout(() => {
                           check('section Ventilations affichee', $('#section-breakdown').classList.contains('active') &&
                             $('#pageTitle').textContent === 'Ventilations');
                           const bdRows = $$('#bdBody tr');
-                          check('une ligne par TPE', bdRows.length === 2, bdRows.length + ' ligne(s)');
-                          check('libelle echappe', !$('#bdBody b') && /<b>Terrasse<\/b>/.test($('#bdBody').textContent));
+                          check('une ligne par contrat', bdRows.length === 2, bdRows.length + ' ligne(s)');
+                          check('libelle echappe', !$('#bdBody b') && /<b>AMEX<\/b>/.test($('#bdBody').textContent));
                           check('part du net', /50,0 %/.test(bdRows[0].textContent));
                           check('ligne de total', /Total/.test($('#bdFoot').textContent) && /50,00/.test($('#bdFoot').textContent));
-                          check('periode envoyee au serveur', fetched.some(u => /\/api\/stats\/breakdown\?by=terminal&from=\d{8}&to=\d{8}/.test(u)));
+                          check('periode envoyee au serveur', fetched.some(u => /\/api\/stats\/breakdown\?by=contract&from=\d{8}&to=\d{8}/.test(u)));
                           check('dates personnalisees masquees par defaut',
                             $$('#section-breakdown .bd-custom').every(f => f.hidden));
 

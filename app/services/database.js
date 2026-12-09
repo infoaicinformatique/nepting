@@ -913,8 +913,10 @@ function getStatsTerminals() {
 const BREAKDOWN_GROUPS = {
   terminal: {
     key: "COALESCE(t.serial_number, '')",
-    label: "COALESCE(MAX(t.pos_alias), MAX(t.model), MAX(t.serial_number), 'Inconnu')",
-    detail: 'MAX(t.merchant)'
+    // Le modele (A77...) ne distingue pas deux TPE : alias, sinon numero de
+    // serie ; le modele passe dans le detail.
+    label: "COALESCE(MAX(t.pos_alias), MAX(t.serial_number), 'Inconnu')",
+    detail: "TRIM(COALESCE(MAX(t.merchant), '') || COALESCE(' · ' || MAX(t.model), ''), ' ·')"
   },
   merchant: {
     key: "COALESCE(t.id_merchant, '')",
@@ -928,9 +930,15 @@ const BREAKDOWN_GROUPS = {
   }
 };
 
-function getBreakdown({ by, from, to }) {
+// split = 'contract' : chaque groupe (TPE, commercant) est en plus decoupe
+// par contrat ; une ligne par couple (groupe, contrat), le client en tire
+// les sous-totaux. La ventilation au sens metier est ce decoupage par
+// contrat avec un total.
+function getBreakdown({ by, from, to, split }) {
   const g = BREAKDOWN_GROUPS[by];
   if (!g) throw new Error('Ventilation inconnue');
+  const byContract = split === 'contract' && by !== 'contract';
+  const contractKey = "COALESCE(t.merchant_contract, '')";
   const sums = `
       COUNT(*) AS count,
       SUM(CASE WHEN t.transaction_status = 'ACCEPTED' THEN 1 ELSE 0 END) AS accepted,
@@ -944,13 +952,14 @@ function getBreakdown({ by, from, to }) {
   const where = 't.date_time >= @from AND t.date_time <= @to';
   const params = { from: from + '000000', to: to + '235959' };
   const rows = q(`
-    SELECT ${g.key} AS key, ${g.label} AS label, ${g.detail} AS detail, ${sums}
+    SELECT ${g.key} AS key, ${g.label} AS label, ${g.detail} AS detail,
+           ${byContract ? contractKey : "NULL"} AS contract, ${sums}
     FROM visible_transactions t
     WHERE ${where}
-    GROUP BY ${g.key}
+    GROUP BY ${g.key}${byContract ? ', ' + contractKey : ''}
     ORDER BY net DESC, count DESC`).all(params);
   const totals = q(`SELECT ${sums} FROM visible_transactions t WHERE ${where}`).get(params);
-  return { by, from, to, rows, totals };
+  return { by, split: byContract ? 'contract' : null, from, to, rows, totals };
 }
 
 function getFilterOptions() {

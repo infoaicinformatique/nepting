@@ -221,6 +221,13 @@ const tx = (uuid, extra = {}) => ({
     bdJson.totals && bdJson.totals.count + ' / ' + dates);
   check('ventilation : lignes additionnees = total',
     bdJson.rows.reduce((a, r) => a + r.count, 0) === bdJson.totals.count);
+  const bdSplit = JSON.parse((await req('GET',
+    '/api/stats/breakdown?by=merchant&split=contract&from=20000101&to=20991231', { cookie })).body);
+  check('ventilation par contrat dans chaque commercant : somme = total',
+    bdSplit.split === 'contract' && bdSplit.rows.every(r => 'contract' in r) &&
+    bdSplit.rows.reduce((a, r) => a + r.net, 0) === bdSplit.totals.net);
+  check('ventilation : split inconnu -> 400',
+    (await req('GET', '/api/stats/breakdown?by=merchant&split=x&from=20260101&to=20260131', { cookie })).status === 400);
   check('ventilation : dimension inconnue -> 400',
     (await req('GET', '/api/stats/breakdown?by=x&from=20260101&to=20260131', { cookie })).status === 400);
   check('ventilation : periode inversee -> 400',

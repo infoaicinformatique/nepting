@@ -741,13 +741,16 @@ const App = (() => {
   // ses propres ?wsm= / ?wst=, l'espace actif etant alors ignore). Les jours
   // sont ceux du navigateur, suppose dans le fuseau des TPE comme le serveur.
 
+  // La ventilation au sens metier est le decoupage par contrat avec un
+  // total. Les autres modes regroupent ce decoupage par TPE, commercant ou
+  // profil, avec un sous-total par groupe.
   const BD_MODES = {
-    terminal: { title: 'Ventilation par TPE', col: 'TPE', detail: 'Commerçant' },
-    merchant: { title: 'Ventilation par ID commerçant', col: 'Commerçant', detail: 'Identifiant' },
-    workspace: { title: 'Ventilation par profil', col: 'Profil', detail: 'Contenu' },
-    contract: { title: 'Ventilation par contrat', col: 'Contrat', detail: 'Commerçant' }
+    contract: { title: 'Ventilation par contrat' },
+    terminal: { title: 'Ventilation par contrat, par TPE', group: 'TPE', unit: ['TPE', 'TPE'] },
+    merchant: { title: 'Ventilation par contrat, par ID commerçant', group: 'Commerçant', unit: ['commerçant', 'commerçants'] },
+    workspace: { title: 'Ventilation par contrat, par profil', group: 'Profil', unit: ['profil', 'profils'] }
   };
-  let bdBy = 'terminal';
+  let bdBy = 'contract';
   let bdLast = null; // derniere ventilation affichee, pour l'export
 
   function ymd(d) {
@@ -789,107 +792,122 @@ const App = (() => {
     return guard('Chargement des ventilations', renderBreakdown);
   }
 
+  const contractLabel = c => c || 'Sans contrat';
+
+  // Regroupe des lignes (groupe, contrat) en groupes tries par net, avec
+  // leurs sous-totaux.
+  function bdGroups(rows) {
+    const map = new Map();
+    rows.forEach(r => {
+      if (!map.has(r.key)) map.set(r.key, { key: r.key, label: r.label, detail: r.detail, lines: [] });
+      map.get(r.key).lines.push(r);
+    });
+    const sum = (lines, f) => lines.reduce((a, r) => a + (r[f] || 0), 0);
+    return [...map.values()].map(g => {
+      g.lines.sort((x, y) => y.net - x.net);
+      g.subtotal = {};
+      ['count', 'accepted', 'refused', 'debit', 'refund', 'net', 'tips'].forEach(f => { g.subtotal[f] = sum(g.lines, f); });
+      return g;
+    }).sort((x, y) => y.subtotal.net - x.subtotal.net);
+  }
+
   async function renderBreakdown() {
     const mode = BD_MODES[bdBy];
     document.getElementById('bdTitle').textContent = mode.title;
-    document.getElementById('bdColLabel').textContent = mode.col;
-    document.getElementById('bdColDetail').textContent = mode.detail;
     const note = document.getElementById('bdNote');
     const body = document.getElementById('bdBody');
     const foot = document.getElementById('bdFoot');
+    const info = document.getElementById('bdInfo');
     const period = bdPeriod();
-    if (!period) {
-      body.innerHTML = bdEmpty('Période incomplète', 'Choisissez les deux dates de la période.');
+    const stop = (title, text) => {
+      body.innerHTML = bdEmpty(title, text);
       foot.innerHTML = '';
-      document.getElementById('bdInfo').textContent = '';
+      info.textContent = '';
       bdLast = null;
-      return;
-    }
+    };
+    if (!period) return stop('Période incomplète', 'Choisissez les deux dates de la période.');
     const [from, to] = period;
-    if (from > to) {
-      body.innerHTML = bdEmpty('Période incohérente', 'La date de début est après la date de fin.');
-      foot.innerHTML = '';
-      bdLast = null;
-      return;
-    }
+    if (from > to) return stop('Période incohérente', 'La date de début est après la date de fin.');
     const qs = `from=${from}&to=${to}`;
-    let rows, totals, totalLabel = 'Total';
+    let groups = null, flat = null, totals, totalLabel = 'Total';
     note.hidden = true;
 
     if (bdBy === 'workspace') {
       // Total de reference : tout le perimetre, sans l'espace actif. Les
       // profils peuvent se recouper : on ne les additionne pas.
-      const all = await api('/api/stats/breakdown?by=merchant&' + qs, { noWorkspace: true });
+      const all = await api('/api/stats/breakdown?by=contract&' + qs, { noWorkspace: true });
       totals = all.totals;
       totalLabel = 'Tout le périmètre';
-      if (!workspaces.length) {
-        rows = [];
-      } else {
-        const results = await Promise.all(workspaces.map(ws => {
-          const p = new URLSearchParams({ wsm: ws.merchants.join(','), wst: ws.terminals.join(',') });
-          return api(`/api/stats/breakdown?by=merchant&${qs}&${p}`, { noWorkspace: true })
-            .then(r => Object.assign({}, r.totals, { key: ws.id, label: ws.name, detail: wsSummary(ws) }));
-        }));
-        rows = results.sort((a, b) => b.net - a.net);
-      }
-      note.textContent = 'Un TPE peut appartenir à plusieurs profils : les lignes ne s\'additionnent pas. ' +
+      const results = await Promise.all(workspaces.map(ws => {
+        const p = new URLSearchParams({ wsm: ws.merchants.join(','), wst: ws.terminals.join(',') });
+        return api(`/api/stats/breakdown?by=contract&${qs}&${p}`, { noWorkspace: true })
+          .then(r => r.rows.map(row => Object.assign({}, row,
+            { contract: row.key, key: ws.id, label: ws.name, detail: wsSummary(ws) })));
+      }));
+      groups = bdGroups(results.flat());
+      note.textContent = 'Un TPE peut appartenir à plusieurs profils : les sous-totaux ne s\'additionnent pas. ' +
         'La part est calculée sur le net de tout le périmètre.';
       note.hidden = false;
-    } else {
-      const data = await api(`/api/stats/breakdown?by=${bdBy}&${qs}`);
-      rows = data.rows;
+    } else if (bdBy === 'contract') {
+      const data = await api('/api/stats/breakdown?by=contract&' + qs);
+      flat = data.rows.map(r => Object.assign({}, r, { contract: r.key }));
       totals = data.totals;
-      if (activeWorkspace) {
-        totalLabel = 'Total de l\'espace';
-        note.textContent = 'Limité à l\'espace de travail « ' + activeWorkspace.name + ' ».';
-        note.hidden = false;
-      }
+    } else {
+      const data = await api(`/api/stats/breakdown?by=${bdBy}&split=contract&${qs}`);
+      groups = bdGroups(data.rows);
+      totals = data.totals;
+    }
+    if (bdBy !== 'workspace' && activeWorkspace) {
+      totalLabel = 'Total de l\'espace';
+      note.textContent = 'Limité à l\'espace de travail « ' + activeWorkspace.name + ' ».';
+      note.hidden = false;
     }
 
     const base = totals.net > 0 ? totals.net : 0;
-    const share = net => (base > 0 ? Math.max(0, net) / base * 100 : 0);
-    document.getElementById('bdInfo').textContent =
-      `${formatDay(from)} – ${formatDay(to)} · ${rows.length} ligne${rows.length !== 1 ? 's' : ''}`;
+    const shareCell = net => {
+      const pct = base > 0 ? Math.max(0, net) / base * 100 : 0;
+      return `<td><div class="bd-share"><div class="bd-bar"><span style="width:${pct.toFixed(1)}%"></span></div>
+        <span class="bd-pct">${pct.toFixed(1).replace('.', ',')} %</span></div></td>`;
+    };
+    const figures = r => `
+      <td class="amount">${r.count}</td>
+      <td class="amount">${r.accepted || 0}</td>
+      <td class="amount${r.refused ? ' bd-refused' : ''}">${r.refused || 0}</td>
+      <td class="amount">${formatAmount(r.debit)}</td>
+      <td class="amount">${r.refund ? formatAmount(r.refund) : '-'}</td>
+      <td class="amount">${formatAmount(r.net)}</td>
+      <td class="amount">${r.tips ? formatAmount(r.tips) : '-'}</td>`;
 
-    if (!rows.length) {
+    const nContracts = flat ? flat.length : new Set(groups.flatMap(g => g.lines.map(l => l.contract))).size;
+    info.textContent = `${formatDay(from)} – ${formatDay(to)} · ${nContracts} contrat${nContracts !== 1 ? 's' : ''}` +
+      (groups ? ` · ${groups.length} ${mode.unit[groups.length > 1 ? 1 : 0]}` : '');
+
+    if ((flat && !flat.length) || (groups && !groups.length)) {
       body.innerHTML = bdBy === 'workspace' && !workspaces.length
         ? bdEmpty('Aucun profil', 'Créez-en un avec la roue dentée « Espace de travail ».')
         : bdEmpty('Aucune transaction', 'Rien sur cette période.');
+    } else if (flat) {
+      // Vue a plat : le commercant du contrat sous son numero.
+      body.innerHTML = flat.map(r => `<tr>
+        <td class="bd-label">${esc(contractLabel(r.contract))}<span class="bd-id">${esc(r.detail || '')}</span></td>
+        ${figures(r)}${shareCell(r.net)}</tr>`).join('');
     } else {
-      body.innerHTML = rows.map(r => {
-        const pct = share(r.net);
-        // En ventilation par TPE ou commercant, l'identifiant brut reste
-        // visible sous le libelle (le libelle peut etre un alias).
-        const sub = (bdBy === 'terminal' && r.key && r.key !== r.label) ? `<span class="bd-id">${esc(r.key)}</span>` : '';
-        return `<tr>
-          <td class="bd-label">${esc(r.label || '—')}${sub}</td>
-          <td class="bd-detail">${esc(r.detail || '—')}</td>
-          <td class="amount">${r.count}</td>
-          <td class="amount">${r.accepted}</td>
-          <td class="amount${r.refused ? ' bd-refused' : ''}">${r.refused}</td>
-          <td class="amount">${formatAmount(r.debit)}</td>
-          <td class="amount">${r.refund ? formatAmount(r.refund) : '-'}</td>
-          <td class="amount">${formatAmount(r.net)}</td>
-          <td class="amount">${r.tips ? formatAmount(r.tips) : '-'}</td>
-          <td><div class="bd-share"><div class="bd-bar"><span style="width:${pct.toFixed(1)}%"></span></div>
-            <span class="bd-pct">${pct.toFixed(1).replace('.', ',')} %</span></div></td>
-        </tr>`;
+      body.innerHTML = groups.map(g => {
+        // En TPE, l'identifiant brut reste visible a cote de l'alias.
+        const ident = bdBy === 'terminal' && g.key && g.key !== g.label ? g.key : '';
+        const sub = [g.detail, ident].filter(Boolean).join(' · ');
+        return `<tr class="bd-group"><td colspan="9">${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}</td></tr>` +
+          g.lines.map(r => `<tr class="bd-line">
+            <td class="bd-contract">${esc(contractLabel(r.contract))}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
+          `<tr class="bd-subtotal"><td>Sous-total ${esc(g.label || '')}</td>${figures(g.subtotal)}${shareCell(g.subtotal.net)}</tr>`;
       }).join('');
     }
-    foot.innerHTML = `<tr>
-      <td>${esc(totalLabel)}</td><td></td>
-      <td class="amount">${totals.count}</td>
-      <td class="amount">${totals.accepted || 0}</td>
-      <td class="amount">${totals.refused || 0}</td>
-      <td class="amount">${formatAmount(totals.debit)}</td>
-      <td class="amount">${totals.refund ? formatAmount(totals.refund) : '-'}</td>
-      <td class="amount">${formatAmount(totals.net)}</td>
-      <td class="amount">${totals.tips ? formatAmount(totals.tips) : '-'}</td>
-      <td></td></tr>`;
-    bdLast = { by: bdBy, from, to, rows, totals, totalLabel };
+    foot.innerHTML = `<tr><td>${esc(totalLabel)}</td>${figures(totals)}<td></td></tr>`;
+    bdLast = { by: bdBy, from, to, flat, groups, totals, totalLabel };
   }
 
   // CSV pour Excel (France) : separateur ";", virgule decimale, BOM UTF-8.
+  // Memes lignes que l'ecran : contrats, sous-totaux, total.
   function exportBreakdown() {
     if (!bdLast) return;
     const mode = BD_MODES[bdLast.by];
@@ -898,19 +916,28 @@ const App = (() => {
       return /[";\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
     };
     const euros = c => ((c || 0) / 100).toFixed(2).replace('.', ',');
-    const head = [mode.col, mode.detail, 'Identifiant', 'Transactions', 'Acceptees', 'Refusees',
-      'Encaissements', 'Remboursements', 'Net', 'Pourboires'];
-    const line = r => [r.label, r.detail, (bdLast.by === 'workspace' || r.key === r.label) ? '' : r.key,
-      r.count, r.accepted || 0,
-      r.refused || 0, euros(r.debit), euros(r.refund), euros(r.net), euros(r.tips)];
-    const lines = [head, ...bdLast.rows.map(line),
-      [bdLast.totalLabel, '', '', ...line(bdLast.totals).slice(3)]];
-    const csv = '﻿' + lines.map(l => l.map(cell).join(';')).join('\r\n') + '\r\n';
+    const nums = r => [r.count, r.accepted || 0, r.refused || 0, euros(r.debit), euros(r.refund), euros(r.net), euros(r.tips)];
+    const numHead = ['Transactions', 'Acceptees', 'Refusees', 'Encaissements', 'Remboursements', 'Net', 'Pourboires'];
+    let lines;
+    if (bdLast.flat) {
+      lines = [['Contrat', 'Commercant', ...numHead],
+        ...bdLast.flat.map(r => [contractLabel(r.contract), r.detail, ...nums(r)]),
+        [bdLast.totalLabel, '', ...nums(bdLast.totals)]];
+    } else {
+      lines = [[mode.group, 'Identifiant', 'Contrat', ...numHead]];
+      bdLast.groups.forEach(g => {
+        const ident = bdLast.by === 'workspace' ? '' : g.key;
+        g.lines.forEach(r => lines.push([g.label, ident, contractLabel(r.contract), ...nums(r)]));
+        lines.push([g.label, ident, 'Sous-total', ...nums(g.subtotal)]);
+      });
+      lines.push([bdLast.totalLabel, '', '', ...nums(bdLast.totals)]);
+    }
+    const csv = '\ufeff' + lines.map(l => l.map(cell).join(';')).join('\r\n') + '\r\n';
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ventilation-${bdLast.by}-${bdLast.from}-${bdLast.to}.csv`;
+    a.download = `ventilation-contrats-${bdLast.by === 'contract' ? '' : bdLast.by + '-'}${bdLast.from}-${bdLast.to}.csv`;
     document.body.appendChild(a);
     a.click();
     a.remove();

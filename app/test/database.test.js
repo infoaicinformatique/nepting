@@ -233,6 +233,18 @@ test('ventilations : par TPE, commercant et contrat sur une periode', () => {
     { merchants: [], terminals: ['SN-V2'] });
   assert.deepEqual(filtre.rows.map(r => r.key), ['SN-V2']);
   assert.throws(() => db.getBreakdown({ by: 'x', from: '20261101', to: '20261130' }));
+
+  // Decoupage par contrat a l'interieur de chaque TPE : sous-totaux = lignes
+  // du groupe, somme = total.
+  db.ingestIPN({ transactionList: [
+    tx('v-5', { serialNumber: 'SN-V1', posAlias: 'Bar', merchantContract: 'AMEX-9', amount: 400, dateTime: '20261105100000' })
+  ] });
+  const ventile = db.getBreakdown({ by: 'terminal', from: '20261101', to: '20261130', split: 'contract' });
+  assert.equal(ventile.split, 'contract');
+  const barLignes = ventile.rows.filter(r => r.key === 'SN-V1');
+  assert.deepEqual(barLignes.map(r => r.contract).sort(), ['AMEX-9', 'C-100']);
+  assert.equal(barLignes.reduce((a, r) => a + r.net, 0), 1100);
+  assert.equal(ventile.rows.reduce((a, r) => a + r.net, 0), ventile.totals.net);
 });
 
 test('espaces de travail : enregistrement et validation', () => {

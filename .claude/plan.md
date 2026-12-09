@@ -77,7 +77,7 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/sessions`, `/api/sessions/:id`, `/api/sessions/:id/transactions` | sessions |
 | GET | `/api/stats` | KPI, sparklines 12 j, anomalies, alertes de surveillance (`monitoring`), compteur du journal (`notificationIssues`) |
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
-| GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ&to=AAAAMMJJ` | ventilation d'une periode (rubrique Ventilations) |
+| GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ&to=AAAAMMJJ[&split=contract]` | ventilation d'une periode (rubrique Ventilations) |
 | GET | `/api/filters` | valeurs disponibles pour les filtres |
 | GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
 | GET | `/api/notifications/:id` | detail, corps recu compris (sans `apitoken`) |
@@ -116,16 +116,22 @@ ignorent `wsm`/`wst`. Stockage : table `workspace_profiles` en autonome
 (`WorkspaceController`, meme contrat JSON). Le dernier espace choisi est
 retenu par navigateur (`localStorage`, cle `nepting.workspace`).
 
-**Ventilations.** Rubrique du menu Suivi : regroupe une periode (aujourd'hui,
-hier, semaine, 7 j, mois, mois dernier, 30 j, annee, ou dates libres) par TPE,
-ID commercant, contrat (`merchant_contract`) ou profil. Les trois premiers
-sont calcules par `getBreakdown()` (encaissements, remboursements, net,
-pourboires acceptes, comptes acceptes / refuses) et suivent l'espace actif.
-La ventilation par profil est faite cote client : une requete par espace de
-travail avec ses `wsm`/`wst`, l'espace actif ignore ; les profils pouvant se
-recouper, les lignes ne s'additionnent pas et la part est rapportee au net
-de tout le perimetre. Une transaction sans `date_time` n'entre dans aucune
-periode. Export CSV genere dans le navigateur (`;`, virgule decimale, BOM).
+**Ventilations.** Au sens metier : le decoupage par contrat
+(`merchant_contract`) d'une periode, avec un total. Rubrique du menu Suivi :
+vue a plat "Tous les contrats", ou regroupee par TPE, ID commercant ou
+profil (contrats de chaque groupe + sous-total, puis total general).
+Periodes : aujourd'hui, hier, semaine, 7 j, mois, mois dernier, 30 j, annee,
+ou dates libres. `getBreakdown()` calcule encaissements, remboursements,
+net, pourboires acceptes et comptes acceptes / refuses ; `split=contract`
+ajoute le contrat a la cle de regroupement (une ligne par couple groupe /
+contrat, sous-totaux cote client). Le tout suit l'espace actif. Par profil :
+une requete `by=contract` par espace de travail avec ses `wsm`/`wst`,
+l'espace actif ignore ; les profils pouvant se recouper, les sous-totaux ne
+s'additionnent pas et la part est rapportee au net de tout le perimetre.
+Un TPE est nomme par son alias, sinon son numero de serie (le modele ne le
+distingue pas). Une transaction sans `date_time` n'entre dans aucune
+periode. Export CSV genere dans le navigateur, memes lignes que l'ecran
+(`;`, virgule decimale, BOM).
 
 `/api/sessions` et `/api/sessions/:id` renvoient pour chaque remise un
 `reconciliation` : `ok`, `ecart`, `absent` (aucune IPN recue) ou `inconnu`
