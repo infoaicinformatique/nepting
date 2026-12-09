@@ -232,6 +232,17 @@ const tx = (uuid, extra = {}) => ({
     (await req('GET', '/api/stats/breakdown?by=x&from=20260101&to=20260131', { cookie })).status === 400);
   check('ventilation : periode inversee -> 400',
     (await req('GET', '/api/stats/breakdown?by=merchant&from=20260201&to=20260101', { cookie })).status === 400);
+  const bdTx = await req('GET', '/api/stats/breakdown/transactions?by=merchant&from=20000101&to=20991231', { cookie });
+  const bdTxJson = JSON.parse(bdTx.body);
+  check('ventilation : transactions du total = total de la ventilation',
+    bdTx.status === 200 && bdTxJson.totals.count === bdJson.totals.count && bdTxJson.totals.net === bdJson.totals.net);
+  check('ventilation : transactions, types en JSON invalide -> 400',
+    (await req('GET', '/api/stats/breakdown/transactions?by=merchant&contracts=CB&from=20000101&to=20991231', { cookie })).status === 400);
+  check('ventilation : transactions, dimension inconnue -> 400',
+    (await req('GET', '/api/stats/breakdown/transactions?by=x&from=20000101&to=20991231', { cookie })).status === 400);
+  check('ventilation : transactions exposees a l\'app Nextcloud, dans le perimetre',
+    JSON.parse((await svc('/api/stats/breakdown/transactions?by=contract&from=20000101&to=20991231', { scope: MERCHANT })).body)
+      .transactions.every(t => t.id_merchant === MERCHANT));
   check('ventilation : periode a la minute (service 06:30 - 06:30)',
     (await req('GET', '/api/stats/breakdown?by=merchant&split=contract&from=202601010630&to=202601020629', { cookie })).status === 200);
   check('ventilation : heure invalide -> 400',

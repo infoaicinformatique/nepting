@@ -78,6 +78,7 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/stats` | KPI, sparklines 12 j, anomalies, alertes de surveillance (`monitoring`), compteur du journal (`notificationIssues`) |
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
 | GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ[HHMM]&to=AAAAMMJJ[HHMM][&split=contract]` | ventilation d'une periode (rubrique Ventilations), bornes incluses au jour ou a la minute |
+| GET | `/api/stats/breakdown/transactions?by=...&from=...&to=...[&key=...][&contracts=["CB/CONTACT",...]]` | transactions d'une ligne de ventilation (500 plus recentes + sommes de toute la selection) ; aussi dans l'API de service |
 | GET, PUT | `/api/contract-merges` | fusions de contrats de la rubrique Ventilations (`{merges:[{name, contracts}]}`), session requise, hors API de service |
 | GET | `/api/filters` | valeurs disponibles pour les filtres |
 | GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
@@ -155,7 +156,12 @@ TPE reels) : il est lu sur le ticket commercant, en tete de la ligne
 sur un ticket Amex, sans remise), par `ticketNlpa()` a l'ingestion,
 colonne `nlpa` ; reprise unique des transactions anterieures au demarrage
 (`app_settings.nlpa_backfill_v2`). L'alias, s'il existe, passe
-dans le detail. Une transaction sans `date_time` n'entre dans aucune
+dans le detail.
+**Clic sur une ligne** (contrat, fusion, sous-total, total) : ses
+transactions dans la fenetre modale (`openBreakdownDrill`, descripteurs
+`bdDrills` poses au rendu : groupe, types de la ligne ou de la fusion,
+periode ; par profil, wsm/wst du profil), puis le detail d'une
+transaction avec "Retour a la liste". Une transaction sans `date_time` n'entre dans aucune
 periode. Export CSV genere dans le navigateur, memes lignes que l'ecran
 (`;`, virgule decimale, BOM).
 

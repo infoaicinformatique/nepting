@@ -1116,6 +1116,15 @@ tbody tr.sess-app-row td {
 }
 
 .session-tx-table { margin-top: var(--s2); }
+/* Ventilations : une ligne ouvre ses transactions. */
+.bd-table tr[data-bd-drill] { cursor: pointer; }
+.bd-table tr[data-bd-drill]:hover td { background: var(--surface-raised); }
+.bd-table tr[data-bd-drill]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.bd-drill-info { color: var(--text-dim); font-size: 13px; margin-bottom: var(--s2); }
+.bd-drill-empty { color: var(--text-dim); font-size: 13px; padding: var(--s3) 0; }
+.bd-drill-table td, .bd-drill-table th { white-space: nowrap; }
+.detail-back { margin-bottom: var(--s3); }
+.modal.modal-wide { max-width: 1280px; }
 .session-tx-row { cursor: pointer; }
 .session-tx-row:hover { background: var(--surface-raised); }
 

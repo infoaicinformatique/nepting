@@ -273,6 +273,22 @@ test('ventilations : par TPE, commercant et type de paiement sur une periode', (
   assert.equal(service('202611100630', '202611110629').net, 600);
   assert.deepEqual(db.breakdownBounds('20261110', '202611110629'), { from: '20261110000000', to: '20261111062959' });
 
+  // Transactions d'une ligne de ventilation : groupe + types, sommes = ligne.
+  const ligne = db.getBreakdownTransactions({ by: 'terminal', key: 'SN-V1', contracts: ['CB/SANS_CONTACT'], from: '20261101', to: '20261130' });
+  assert.deepEqual(ligne.transactions.map(x => x.uuid), ['v-2', 'v-1']);
+  assert.deepEqual([ligne.totals.count, ligne.totals.net], [2, 700]);
+  assert.equal(ligne.transactions[0].payment_type, 'CB/SANS_CONTACT');
+  // Fusion : plusieurs types ; aucun type = sous-total du groupe.
+  const fusion = db.getBreakdownTransactions({ by: 'contract', contracts: ['CB/SANS_CONTACT', 'CB/CONTACT'], from: '20261101', to: '20261130' });
+  const sansType = db.getBreakdownTransactions({ by: 'terminal', key: 'SN-V2', from: '20261101', to: '20261130' });
+  assert.ok(fusion.transactions.some(x => x.uuid === 'v-3') && fusion.transactions.some(x => x.uuid === 'v-1'));
+  assert.deepEqual(sansType.transactions.map(x => x.uuid), ['v-3']);
+  // Type inconnu ('') et liste vide : rien de plus que ce qui est demande.
+  assert.equal(db.getBreakdownTransactions({ by: 'terminal', key: 'SN-V1', contracts: [], from: '20261101', to: '20261130' }).totals.count, 0);
+  // Plafond : les plus recentes, le total compte tout.
+  const plafond = db.getBreakdownTransactions({ by: 'terminal', key: 'SN-V1', from: '20261101', to: '20261130', limit: 1 });
+  assert.deepEqual([plafond.transactions.length, plafond.totals.count, plafond.transactions[0].uuid], [1, 2, 'v-2']);
+
   // Decoupage par contrat a l'interieur de chaque TPE : sous-totaux = lignes
   // du groupe, somme = total.
   db.ingestIPN({ transactionList: [

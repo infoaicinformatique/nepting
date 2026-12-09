@@ -1021,6 +1021,42 @@ function getBreakdown({ by, from, to, split }) {
   return { by, split: byContract ? 'contract' : null, from, to, rows, totals };
 }
 
+// Transactions d'une ligne de ventilation : meme periode et meme cle de
+// groupe que getBreakdown, restreintes a une liste de types de paiement
+// (une fusion en couvre plusieurs ; absente = tous, pour un sous-total ou
+// le total). Les sommes portent sur toute la selection, la liste est
+// plafonnee a `limit` lignes (les plus recentes).
+const BREAKDOWN_TX_COLUMNS = `t.uuid, ${TX_EXACT_IDS}, t.date_time, t.serial_number, t.nlpa, t.pos_alias, t.model,
+    t.merchant, t.id_merchant, t.transaction_type, t.transaction_status, t.scheme, t.input_mode,
+    t.mean_of_payment, t.amount, t.tips_amount, t.authorisation_number`;
+function getBreakdownTransactions({ by, key, contracts, from, to, limit = 500 }) {
+  const g = BREAKDOWN_GROUPS[by];
+  if (!g) throw new Error('Ventilation inconnue');
+  const where = ['t.date_time >= @from AND t.date_time <= @to'];
+  const params = breakdownBounds(from, to);
+  if (by !== 'contract' && key !== undefined && key !== null) {
+    where.push(`${g.key} = @key`);
+    params.key = String(key);
+  }
+  if (Array.isArray(contracts)) {
+    where.push(`${PAYMENT_TYPE} IN (SELECT value FROM json_each(@contracts))`);
+    params.contracts = JSON.stringify(contracts.map(String));
+  }
+  const clause = 'WHERE ' + where.join(' AND ');
+  const totals = q(`
+    SELECT COUNT(*) AS count,
+      SUM(CASE WHEN t.transaction_status = 'ACCEPTED' THEN 1 ELSE 0 END) AS accepted,
+      SUM(CASE WHEN t.transaction_status = 'REFUSED' THEN 1 ELSE 0 END) AS refused,
+      COALESCE(SUM(${NET_AMOUNT}), 0) AS net
+    FROM visible_transactions t ${clause}`).get(params);
+  const transactions = q(`
+    SELECT ${BREAKDOWN_TX_COLUMNS}, ${PAYMENT_TYPE} AS payment_type, ${NET_AMOUNT} AS net
+    FROM visible_transactions t ${clause}
+    ORDER BY t.date_time DESC, t.id DESC
+    LIMIT @limit`).all({ ...params, limit });
+  return { transactions, totals, limit };
+}
+
 function getFilterOptions() {
   const types = db.prepare('SELECT DISTINCT transaction_type FROM visible_transactions WHERE transaction_type IS NOT NULL ORDER BY transaction_type').all();
   const schemes = db.prepare('SELECT DISTINCT scheme FROM visible_transactions WHERE scheme IS NOT NULL ORDER BY scheme').all();
@@ -1386,6 +1422,7 @@ module.exports = {
   getStatsSchemes,
   getStatsTerminals,
   getBreakdown,
+  getBreakdownTransactions,
   breakdownBounds,
   ticketNlpa,
   getFilterOptions,
