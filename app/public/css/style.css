@@ -1124,6 +1124,7 @@ tbody tr.sess-app-row td {
 .bd-drill-empty { color: var(--text-dim); font-size: 13px; padding: var(--s3) 0; }
 .bd-drill-table td, .bd-drill-table th { white-space: nowrap; }
 .detail-back { margin-bottom: var(--s3); }
+.bd-drill-actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s2); }
 .modal.modal-wide { max-width: 1280px; }
 .session-tx-row { cursor: pointer; }
 .session-tx-row:hover { background: var(--surface-raised); }

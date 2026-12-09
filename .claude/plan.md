@@ -78,7 +78,7 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/stats` | KPI, sparklines 12 j, anomalies, alertes de surveillance (`monitoring`), compteur du journal (`notificationIssues`) |
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
 | GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ[HHMM]&to=AAAAMMJJ[HHMM][&split=contract]` | ventilation d'une periode (rubrique Ventilations), bornes incluses au jour ou a la minute |
-| GET | `/api/stats/breakdown/transactions?by=...&from=...&to=...[&key=...][&contracts=["CB/CONTACT",...]]` | transactions d'une ligne de ventilation (500 plus recentes + sommes de toute la selection) ; aussi dans l'API de service |
+| GET | `/api/stats/breakdown/transactions?by=...&from=...&to=...[&key=...][&contracts=["CB/CONTACT",...]]` | transactions d'une ligne de ventilation (500 plus recentes + sommes de toute la selection ; `&limit=` jusqu'a 10 000 pour les exports) ; aussi dans l'API de service |
 | GET, PUT | `/api/contract-merges` | fusions de contrats de la rubrique Ventilations (`{merges:[{name, contracts}]}`), session requise, hors API de service |
 | GET | `/api/filters` | valeurs disponibles pour les filtres |
 | GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
@@ -161,7 +161,12 @@ dans le detail.
 transactions dans la fenetre modale (`openBreakdownDrill`, descripteurs
 `bdDrills` poses au rendu : groupe, types de la ligne ou de la fusion,
 periode ; par profil, wsm/wst du profil), puis le detail d'une
-transaction avec "Retour a la liste". Une transaction sans `date_time` n'entre dans aucune
+transaction avec "Retour a la liste". La liste s'exporte en CSV et en PDF
+(`exportDrill`) : selection relue au clic avec `limit=10000`, entete reprenant
+la ligne cliquee, la periode et la vue du rendu (mode, favori, espace actif,
+fusions, champ `view` du descripteur). Le PDF est construit sans bibliotheque
+(`buildPdf` : A4 paysage, Helvetica WinAnsi, entete de tableau repete, total,
+pagination) faute de CDN possible sous la CSP. Une transaction sans `date_time` n'entre dans aucune
 periode. Export CSV genere dans le navigateur, memes lignes que l'ecran
 (`;`, virgule decimale, BOM).
 

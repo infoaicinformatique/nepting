@@ -221,6 +221,22 @@ window.Chart = function (canvas, config) {
 
 window.fetch = (url) => respond(url);
 
+// Telechargements (exports CSV/PDF) : on retient les fichiers produits.
+const downloads = [];
+window.URL.createObjectURL = blob => { downloads.push(blob); return 'blob:test'; };
+window.URL.revokeObjectURL = () => {};
+// jsdom n'implemente pas la navigation declenchee par <a download> : le
+// clic sur un lien blob: est neutralise (le fichier est deja retenu).
+const realAnchorClick = window.HTMLAnchorElement.prototype.click;
+window.HTMLAnchorElement.prototype.click = function () {
+  if (!/^blob:/.test(this.href)) realAnchorClick.call(this);
+};
+const blobBytes = blob => new Promise(res => {
+  const r = new window.FileReader();
+  r.onload = () => res(Buffer.from(r.result));
+  r.readAsArrayBuffer(blob);
+});
+
 const timers = [];
 const realSetInterval = window.setInterval;
 window.setInterval = (fn, ms) => { const t = realSetInterval(fn, ms); timers.push(t); return t; };
@@ -560,6 +576,25 @@ setTimeout(() => {
                           $('#modalBody .detail-back').click();
                         setTimeout(() => {
                           check('retour a la liste des transactions', !!$('#modalBody tr.bd-tx-row'));
+                          // Exports : toute la selection relue (limit=10000), vue en entete.
+                          fetched.length = 0;
+                          $('#modalBody [data-drill-export="csv"]').click();
+                        setTimeout(async () => {
+                          const expUrl = decodeURIComponent(fetched.find(u => u.startsWith('/api/stats/breakdown/transactions')) || '');
+                          check('export CSV : meme selection, sans plafond d\'affichage',
+                            /limit=10000/.test(expUrl) && /key=M1/.test(expUrl) && /contracts=\[".+"\]/.test(expUrl), expUrl);
+                          const csv = downloads.length ? (await blobBytes(downloads[downloads.length - 1])).toString('utf8') : '';
+                          check('export CSV : BOM, vue (espace actif), entete et ligne',
+                            csv.charCodeAt(0) === 0xFEFF && /par ID commer.ant · espace « Terrasse »/.test(csv) &&
+                            /Date;TPE;NLPA;/.test(csv) && /SN1;008;<i>Brasserie;M1;CB contact;/.test(csv) && /;10,00;1,50;/.test(csv), JSON.stringify(csv.slice(0, 300)));
+                          check('export CSV : ligne de total', /\r\nTotal \(3\);/.test(csv));
+                          $('#modalBody [data-drill-export="pdf"]').click();
+                        setTimeout(async () => {
+                          const pdf = downloads.length > 1 ? (await blobBytes(downloads[downloads.length - 1])).toString('latin1') : '';
+                          check('export PDF : fichier PDF complet', pdf.startsWith('%PDF-1.4') && /%%EOF\n$/.test(pdf) && /startxref/.test(pdf));
+                          check('export PDF : titre, ligne et accents WinAnsi',
+                            /\(<i>Brasserie/.test(pdf) && /\(SN1\)/.test(pdf) && pdf.includes('Commer\xe7ant'), pdf.length);
+                          check('export : aucune erreur', errors.length === 0, errors.join(' | '));
                           // Le total ouvre aussi ses transactions, sans filtre de type.
                           fetched.length = 0;
                           window.document.querySelector('[data-action="closeModal"]').click();
@@ -573,6 +608,8 @@ setTimeout(() => {
                         timers.forEach(t => window.clearInterval(t));
                         console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
                         process.exit(fail === 0 ? 0 : 1);
+                        }, 300);
+                        }, 300);
                         }, 300);
                         }, 300);
                         }, 450);
