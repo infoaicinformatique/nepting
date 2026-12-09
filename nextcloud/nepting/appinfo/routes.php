@@ -17,6 +17,7 @@ return [
 		['name' => 'workspace#merges', 'url' => '/contract-merges', 'verb' => 'GET'],
 		['name' => 'workspace#saveMerges', 'url' => '/contract-merges', 'verb' => 'PUT'],
 		['name' => 'admin#merchants', 'url' => '/admin/merchants', 'verb' => 'GET'],
+		['name' => 'admin#users', 'url' => '/admin/users', 'verb' => 'GET'],
 		['name' => 'admin#save', 'url' => '/admin/settings', 'verb' => 'POST'],
 	],
 ];

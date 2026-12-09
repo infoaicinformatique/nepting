@@ -31,6 +31,7 @@ class Admin implements ISettings {
 			'hasKey' => $this->settings->getApiKey() !== '',
 			'groups' => $groups,
 			'merchantsUrl' => $this->url->linkToRoute('nepting.admin.merchants'),
+			'usersUrl' => $this->url->linkToRoute('nepting.admin.users'),
 			'saveUrl' => $this->url->linkToRoute('nepting.admin.save'),
 		]);
 	}

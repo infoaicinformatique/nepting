@@ -396,6 +396,13 @@ par l'un de ses groupes (groupes LDAP compris). Les administrateurs Nextcloud
 voient tous les commercants declares. Sans commercant attribue, l'entree de
 menu n'apparait pas et la page repond 403.
 
+Attribution (Parametres d'administration > Nepting TPE) : groupes par
+identifiant (liste proposee), utilisateurs par recherche de nom
+(`admin#users`, `IUserManager::searchDisplayName`). Avec LDAP, l'identifiant
+Nextcloud d'un utilisateur est un UUID interne (`B853B562-...`) : c'est lui
+qui est enregistre, l'ecran affiche le nom (`userNames` renvoye par
+`admin#merchants` et `admin#save`).
+
 Le navigateur ne parle jamais au backoffice : `ApiController` relaie les GET
 de la liste blanche avec la cle de service et le perimetre calcule par
 `AccessService`. Le backoffice n'a donc pas besoin d'etre expose a Internet,
