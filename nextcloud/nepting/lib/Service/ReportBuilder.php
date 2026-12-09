@@ -176,6 +176,11 @@ class ReportBuilder {
 				. '<th style="' . $th . '">Net</th><th style="' . $th . '">Pourboires</th></tr>';
 			$first = true;
 			foreach ($report['groups'] as $g) {
+				// Ligne vide puis trait epais entre deux commercants (lisible
+				// aussi imprime).
+				if (!$first) {
+					$h .= '<tr><td colspan="7" style="height:18px;padding:0;border:0;line-height:18px">&nbsp;</td></tr>';
+				}
 				// Trait epais entre deux commercants (lisible aussi imprime).
 				$h .= '<tr><td colspan="7" style="padding:14px 8px 6px;font-weight:700;font-size:14px;border-bottom:1px solid #ccc'
 					. ($first ? '' : ';border-top:3px solid #444') . '">'

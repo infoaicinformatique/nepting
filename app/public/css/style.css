@@ -1223,7 +1223,9 @@ tbody tr.sess-app-row td {
    l'impression. */
 .bd-table tr.bd-group td { border-top: 3px solid var(--text-muted); }
 .bd-table tbody tr.bd-group:first-child td { border-top: 0; }
+.bd-table tr.bd-spacer td { height: var(--s5); padding: 0; border: 0; background: transparent; }
 @media print {
+  .bd-table tr.bd-spacer td { height: 14pt; }
   .bd-table tr.bd-group td { border-top: 2.5pt solid #000; background: none; color: #000; }
   .bd-table tbody tr.bd-group:first-child td { border-top: 0; }
   .bd-table tr.bd-subtotal td { border-bottom-color: #000; }

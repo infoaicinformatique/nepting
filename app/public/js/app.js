@@ -1148,10 +1148,13 @@ const App = (() => {
         <td class="bd-label">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}<span class="bd-id">${esc(r.detail || '')}</span></td>
         ${figures(r)}${shareCell(r.net)}</tr>`).join('');
     } else {
-      body.innerHTML = groups.map(g => {
+      body.innerHTML = groups.map((g, gi) => {
         // En TPE, le libelle serveur porte deja "numero de serie (NLPA)".
         const sub = g.detail || '';
-        return `<tr class="bd-group"><td colspan="9">${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}</td></tr>` +
+        // Ligne vide entre deux groupes : les sections (commercant, TPE,
+        // profil) se lisent d'un coup d'oeil, a l'ecran comme imprimees.
+        return (gi ? '<tr class="bd-spacer" aria-hidden="true"><td colspan="9"></td></tr>' : '') +
+          `<tr class="bd-group"><td colspan="9">${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}</td></tr>` +
           g.lines.map(r => `<tr class="bd-line"${drillAttr(Object.assign(groupDrill(g),
             { title: (g.label || '—') + ' · ' + rowLabel(r), contracts: typesOf(r) }))}>
             <td class="bd-contract">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
@@ -1413,6 +1416,10 @@ const App = (() => {
       }
       // Trait epais au-dessus d'un groupe (commercant, TPE, profil) et du
       // total : les sections se distinguent aussi sur papier.
+      if (!Array.isArray(row) && row.spacer) {
+        y -= ROW;
+        return;
+      }
       if (!Array.isArray(row) && row.rule) {
         ops.push('0.2 G 1.6 w', `${M} ${(y + ROW - 4).toFixed(2)} m ${W - M} ${(y + ROW - 4).toFixed(2)} l S`, '0 G');
       }
@@ -1519,7 +1526,8 @@ const App = (() => {
     } else {
       columns = [{ label: 'Contrat', width: 340 }, ...numCols];
       rows = [];
-      bdLast.groups.forEach(g => {
+      bdLast.groups.forEach((g, gi) => {
+        if (gi) rows.push({ spacer: true });
         const ident = bdLast.by === 'workspace' || !g.key || g.key === g.label ? '' : '  ·  ' + g.key;
         rows.push({ span: g.label + ident + (g.detail && g.detail !== g.key ? '  ·  ' + g.detail : ''), bold: true,
           rule: rows.length > 0 });
