@@ -595,6 +595,14 @@ setTimeout(() => {
                           check('export PDF : titre, ligne et accents WinAnsi',
                             /\(<i>Brasserie/.test(pdf) && /\(SN1\)/.test(pdf) && pdf.includes('Commer\xe7ant'), pdf.length);
                           check('export : aucune erreur', errors.length === 0, errors.join(' | '));
+                          // PDF de la ventilation elle-meme (barre d'outils), vue en entete.
+                          const avant = downloads.length;
+                          $('#section-breakdown [data-action="exportBreakdownPdf"]').click();
+                          const bdPdf = downloads.length > avant ? await blobBytes(downloads[downloads.length - 1]) : Buffer.from('');
+                          const bdTxt = bdPdf.toString('latin1');
+                          check('export PDF de la ventilation : fichier, vue, groupe et total',
+                            bdTxt.startsWith('%PDF-1.4') && /par ID commer.ant/.test(bdTxt) && /\(Sous-total\)/.test(bdTxt) &&
+                            /\(Total/.test(bdTxt), bdPdf.length);
                           // Le total ouvre aussi ses transactions, sans filtre de type.
                           fetched.length = 0;
                           window.document.querySelector('[data-action="closeModal"]').click();

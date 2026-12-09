@@ -161,7 +161,9 @@ dans le detail.
 transactions dans la fenetre modale (`openBreakdownDrill`, descripteurs
 `bdDrills` poses au rendu : groupe, types de la ligne ou de la fusion,
 periode ; par profil, wsm/wst du profil), puis le detail d'une
-transaction avec "Retour a la liste". La liste s'exporte en CSV et en PDF
+transaction avec "Retour a la liste". La ventilation elle-meme s'exporte en CSV (`exportBreakdown`) et en PDF
+(`exportBreakdownPdf` : groupes, fusions, sous-totaux, total, vue en entete).
+La liste s'exporte en CSV et en PDF
 (`exportDrill`) : selection relue au clic avec `limit=10000`, entete reprenant
 la ligne cliquee, la periode et la vue du rendu (mode, favori, espace actif,
 fusions, champ `view` du descripteur). Le PDF est construit sans bibliotheque
