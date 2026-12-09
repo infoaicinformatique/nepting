@@ -928,9 +928,14 @@ const PAYMENT_TYPE = `TRIM(COALESCE(REPLACE(UPPER(TRIM(t.scheme)), ' ', '_'), ''
 const BREAKDOWN_GROUPS = {
   terminal: {
     key: "COALESCE(t.serial_number, '')",
-    // Le modele (A77...) ne distingue pas deux TPE : alias, sinon numero de
-    // serie ; le modele passe dans le detail.
-    label: "COALESCE(MAX(t.pos_alias), MAX(t.serial_number), 'Inconnu')",
+    // Le modele (A77...) ne distingue pas deux TPE : numero de serie, suivi
+    // de l'alias (NLPA) entre parentheses quand il existe ; le modele passe
+    // dans le detail. Avant, l'alias remplacait le numero de serie, renvoye
+    // dans le detail.
+    label: `CASE WHEN NULLIF(MAX(t.pos_alias), '') IS NOT NULL AND MAX(t.serial_number) IS NOT NULL
+                  AND MAX(t.pos_alias) <> MAX(t.serial_number)
+             THEN MAX(t.serial_number) || ' (' || MAX(t.pos_alias) || ')'
+             ELSE COALESCE(MAX(t.serial_number), NULLIF(MAX(t.pos_alias), ''), 'Inconnu') END`,
     detail: "TRIM(COALESCE(MAX(t.merchant), '') || COALESCE(' · ' || MAX(t.model), ''), ' ·')"
   },
   merchant: {
@@ -985,6 +990,18 @@ function getBreakdown({ by, from, to, split }) {
     WHERE ${where}
     GROUP BY ${g.key}${byContract ? ', ' + contractKey : ''}
     ORDER BY net DESC, count DESC`).all(params);
+  if (byContract) {
+    // Libelle et detail d'un groupe calcules sur tout le groupe, pas par
+    // contrat : avant, un TPE dont seules certaines transactions portaient
+    // l'alias (NLPA) changeait de libelle selon la ligne retenue.
+    const info = new Map(q(`
+      SELECT ${g.key} AS key, ${g.label} AS label, ${g.detail} AS detail
+      FROM visible_transactions t WHERE ${where} GROUP BY ${g.key}`).all(params).map(r => [r.key, r]));
+    rows.forEach(r => {
+      const i = info.get(r.key);
+      if (i) { r.label = i.label; r.detail = i.detail; }
+    });
+  }
   const totals = q(`SELECT ${sums} FROM visible_transactions t WHERE ${where}`).get(params);
   return { by, split: byContract ? 'contract' : null, from, to, rows, totals };
 }

@@ -148,7 +148,8 @@ contrat, sous-totaux cote client). Le tout suit l'espace actif. Par profil :
 une requete `by=contract` par espace de travail avec ses `wsm`/`wst`,
 l'espace actif ignore ; les profils pouvant se recouper, les sous-totaux ne
 s'additionnent pas et la part est rapportee au net de tout le perimetre.
-Un TPE est nomme par son alias, sinon son numero de serie (le modele ne le
+Un TPE est nomme "numero de serie (NLPA)", le NLPA etant son alias
+`pos_alias`, ou son seul numero de serie sans alias (le modele ne le
 distingue pas). Une transaction sans `date_time` n'entre dans aucune
 periode. Export CSV genere dans le navigateur, memes lignes que l'ecran
 (`;`, virgule decimale, BOM).
