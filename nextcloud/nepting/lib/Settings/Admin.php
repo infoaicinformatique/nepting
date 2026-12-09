@@ -1,0 +1,45 @@
+<?php
+
+declare(strict_types=1);
+
+namespace OCA\Nepting\Settings;
+
+use OCA\Nepting\AppInfo\Application;
+use OCA\Nepting\Service\SettingsService;
+use OCP\AppFramework\Http\TemplateResponse;
+use OCP\IGroupManager;
+use OCP\IURLGenerator;
+use OCP\Settings\ISettings;
+use OCP\Util;
+
+class Admin implements ISettings {
+	public function __construct(
+		private SettingsService $settings,
+		private IGroupManager $groupManager,
+		private IURLGenerator $url,
+	) {
+	}
+
+	public function getForm(): TemplateResponse {
+		Util::addScript(Application::APP_ID, 'admin');
+		Util::addStyle(Application::APP_ID, 'admin');
+		// Suggestions de saisie : les groupes connus de Nextcloud, LDAP compris.
+		$groups = array_map(fn ($g) => $g->getGID(), $this->groupManager->search('', 500));
+		sort($groups);
+		return new TemplateResponse(Application::APP_ID, 'admin', [
+			'backofficeUrl' => $this->settings->getBackofficeUrl(),
+			'hasKey' => $this->settings->getApiKey() !== '',
+			'groups' => $groups,
+			'merchantsUrl' => $this->url->linkToRoute('nepting.admin.merchants'),
+			'saveUrl' => $this->url->linkToRoute('nepting.admin.save'),
+		]);
+	}
+
+	public function getSection(): string {
+		return Application::APP_ID;
+	}
+
+	public function getPriority(): int {
+		return 10;
+	}
+}

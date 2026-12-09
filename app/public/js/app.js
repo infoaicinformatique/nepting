@@ -10,6 +10,37 @@ const App = (() => {
   let notifIssuesOnly = false;
   const REFRESH_INTERVAL = 30000;
 
+  // --- Hote : dashboard autonome ou app Nextcloud ---
+  // Le meme fichier sert les deux. Dans Nextcloud, le gabarit de l'app
+  // enveloppe la page dans #nepting-root et y indique la base de l'API (le
+  // serveur Nextcloud relaie vers le backoffice) ; la session est celle de
+  // Nextcloud, pas le cookie du backoffice.
+  const ROOT = document.getElementById('nepting-root');
+  const HOST = (ROOT && ROOT.dataset) || {};
+  const IN_NEXTCLOUD = HOST.mode === 'nextcloud';
+  const API_BASE = HOST.apiBase || '/api';
+  // Les jetons de couleur vivent sur body.light en autonome, sur
+  // #nepting-root dans Nextcloud (styles cantonnes a l'app).
+  const THEME_HOST = IN_NEXTCLOUD ? ROOT : document.body;
+
+  function apiUrl(url) {
+    return url.startsWith('/api/') ? API_BASE + url.slice(4) : url;
+  }
+
+  function requestHeaders(extra) {
+    const headers = Object.assign({ Accept: 'application/json' }, extra || {});
+    // Jeton CSRF de Nextcloud, expose sur <head data-requesttoken>.
+    const token = IN_NEXTCLOUD && document.head.dataset.requesttoken;
+    if (token) headers.requesttoken = token;
+    return headers;
+  }
+
+  function onUnauthenticated() {
+    // Dans Nextcloud, la session a expire : recharger renvoie a sa connexion.
+    if (IN_NEXTCLOUD) window.location.reload();
+    else window.location.href = '/login.html';
+  }
+
   // --- Column definitions ---
 
   function paymentModeLabel(tx) {
@@ -393,12 +424,12 @@ const App = (() => {
   async function api(url) {
     let res;
     try {
-      res = await fetch(url, { headers: { Accept: 'application/json' } });
+      res = await fetch(apiUrl(url), { headers: requestHeaders() });
     } catch (e) {
       throw new Error('Serveur injoignable');
     }
     if (res.status === 401) {
-      window.location.href = '/login.html';
+      onUnauthenticated();
       throw new Error('Non authentifie');
     }
     if (!res.ok) {
@@ -416,19 +447,19 @@ const App = (() => {
   }
 
   async function apiSend(url, method, payload) {
-    const options = { method, headers: { Accept: 'application/json' } };
+    const options = { method, headers: requestHeaders() };
     if (payload !== undefined) {
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(payload);
     }
     let res;
     try {
-      res = await fetch(url, options);
+      res = await fetch(apiUrl(url), options);
     } catch (e) {
       throw new Error('Serveur injoignable');
     }
     if (res.status === 401) {
-      window.location.href = '/login.html';
+      onUnauthenticated();
       throw new Error('Non authentifie');
     }
     let body = null;
@@ -528,6 +559,15 @@ const App = (() => {
   // --- Theme ---
 
   function initTheme() {
+    // Dans Nextcloud, le theme suit celui de l'utilisateur (body[data-themes]
+    // : light, dark, ou default = celui du systeme) ; pas de bouton propre.
+    if (IN_NEXTCLOUD) {
+      const themes = document.body.dataset.themes || '';
+      const dark = themes.includes('dark') ||
+        (!themes.includes('light') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      THEME_HOST.classList.toggle('light', !dark);
+      return;
+    }
     const saved = localStorage.getItem('nepting-theme');
     if (saved === 'light') {
       document.body.classList.add('light');
@@ -549,7 +589,7 @@ const App = (() => {
   // l'interface : un seul endroit a modifier, et le basculement clair/sombre
   // reste coherent.
   function cssVar(name) {
-    return getComputedStyle(document.body).getPropertyValue(name).trim();
+    return getComputedStyle(THEME_HOST).getPropertyValue(name).trim();
   }
 
   function getChartColors() {
@@ -932,7 +972,7 @@ const App = (() => {
 
   function exportCSV() {
     const params = getFilterParams();
-    window.location.href = '/api/transactions/export?' + params;
+    window.location.href = apiUrl('/api/transactions/export?' + params);
   }
 
   // --- Transaction detail modal ---

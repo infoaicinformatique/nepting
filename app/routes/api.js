@@ -239,9 +239,13 @@ dashboardRouter.get('/stats', (req, res) => {
     };
     // Alertes de surveillance en cours (sauvegarde, erreurs d'ingestion...) :
     // le bandeau du dashboard les montre aussi, webhook configure ou non.
-    stats.monitoring = monitoring.activeAlerts();
-    // Compteur du rail "Journal" : notifications a regarder.
-    stats.notificationIssues = db.countNotificationIssues();
+    // L'app Nextcloud (req.service) sert les equipes du client : l'etat du
+    // serveur et le journal technique ne les concernent pas.
+    if (!req.service) {
+      stats.monitoring = monitoring.activeAlerts();
+      // Compteur du rail "Journal" : notifications a regarder.
+      stats.notificationIssues = db.countNotificationIssues();
+    }
 
     res.json(stats);
   } catch (err) {
@@ -376,6 +380,11 @@ dashboardRouter.post('/merchants', (req, res) => {
 
 dashboardRouter.get('/merchants/:merchantId/info', (req, res) => {
   try {
+    // Hors perimetre (commercant non declare, ou non attribue a l'utilisateur
+    // Nextcloud) : meme reponse qu'un commercant inconnu.
+    if (!db.isMerchantVisible(req.params.merchantId)) {
+      return res.status(404).json({ error: 'Commercant introuvable' });
+    }
     const info = db.getMerchantInfo(req.params.merchantId);
     res.json(info);
   } catch (err) {

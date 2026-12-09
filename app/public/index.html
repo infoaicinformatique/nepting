@@ -45,7 +45,9 @@
       </nav>
     </div>
 
-    <div class="rail-group">
+    <!-- data-standalone-only : retire du gabarit de l'app Nextcloud
+         (nextcloud/build.js), ou l'exploitation n'est pas exposee. -->
+    <div class="rail-group" data-standalone-only>
       <div class="rail-label">Administration</div>
       <nav class="rail-nav">
         <button class="tab" data-tab="notifications">
@@ -65,10 +67,10 @@
         <div class="live-dot"></div>
         <span id="lastUpdate">--</span>
       </div>
-      <button class="btn btn-small theme-toggle" id="themeToggle" data-action="toggleTheme">
+      <button class="btn btn-small theme-toggle" id="themeToggle" data-action="toggleTheme" data-standalone-only>
         <span aria-hidden="true">&#9790;</span> Th&egrave;me
       </button>
-      <button class="btn btn-small" data-action="logout">D&eacute;connexion</button>
+      <button class="btn btn-small" data-action="logout" data-standalone-only>D&eacute;connexion</button>
     </div>
 
   </aside>
@@ -237,7 +239,7 @@
       </section>
 
       <!-- JOURNAL DES NOTIFICATIONS -->
-      <section id="section-notifications" class="section">
+      <section id="section-notifications" class="section" data-standalone-only>
 
         <div class="panel">
           <div class="panel-head">
@@ -276,7 +278,7 @@
       </section>
 
       <!-- CONFIGURATION -->
-      <section id="section-settings" class="section">
+      <section id="section-settings" class="section" data-standalone-only>
 
         <div class="settings-grid">
 

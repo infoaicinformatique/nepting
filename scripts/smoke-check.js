@@ -10,7 +10,8 @@
 // BACKUP_HOUR n'est pas defini, le repli du WAL a l'arret, un /health qui
 // lit reellement la base, le journal des notifications (filtre, detail,
 // rejeu), le rapprochement des remises, le retrait de /api/servers et le
-// perimetre visible (seuls les commercants declares en Configuration).
+// perimetre visible (seuls les commercants declares en Configuration) et
+// l'API de service de l'app Nextcloud.
 const http = require('http');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -66,6 +67,7 @@ const tx = (uuid, extra = {}) => ({
     BACKUP_DIR: BACKUPS,
     PORT: String(PORT),
     API_KEY: KEY,
+    NEXTCLOUD_API_KEY: 'cle-nextcloud-456',
     SESSION_SECRET: 'secret-de-test-suffisamment-long',
     AUTH_USER: 'admin',
     AUTH_PASS: 'motdepasse-test',
@@ -153,6 +155,38 @@ const tx = (uuid, extra = {}) => ({
   const filtres = JSON.parse((await req('GET', '/api/filters', { cookie })).body);
   check('commercant non declare : absent des filtres',
     !filtres.terminals.some(t => t.serial_number === 'SN-AUTRE'));
+
+  // --- 3 ter. API de service de l'app Nextcloud ---
+  const svc = (path, { scope = '*', key = 'cle-nextcloud-456', method = 'GET' } = {}) => {
+    const headers = { authorization: 'Bearer ' + key };
+    if (scope !== null) headers['x-nepting-merchants'] = scope;
+    return req(method, path, { headers });
+  };
+  check('service : cle invalide -> 401', (await svc('/api/stats', { key: 'mauvaise' })).status === 401);
+  check('service : cle d\'ingestion refusee -> 401', (await svc('/api/stats', { key: KEY })).status === 401);
+  check('service : perimetre absent -> 400', (await svc('/api/stats', { scope: null })).status === 400);
+  check('service : perimetre invalide -> 400',
+    (await svc('/api/stats', { scope: "1' OR 1=1" })).status === 400);
+  check('service : ecriture refusee -> 403', (await svc('/api/merchants', { method: 'POST' })).status === 403);
+  check('service : journal non expose -> 403', (await svc('/api/notifications')).status === 403);
+  check('service : surveillance non exposee -> 403', (await svc('/api/monitoring')).status === 403);
+  const svcTout = JSON.parse((await svc('/api/transactions?limit=50')).body);
+  check('service "*" : tous les commercants declares', svcTout.total === visibles.total,
+    svcTout.total + ' / ' + visibles.total);
+  const svcMoi = JSON.parse((await svc('/api/transactions?limit=50', { scope: MERCHANT })).body);
+  check('service : perimetre d\'un commercant', svcMoi.total === 3, svcMoi.total + ' transaction(s)');
+  const svcAutre = JSON.parse((await svc('/api/stats', { scope: '72164558369718463' })).body);
+  check('service : commercant sans transaction -> 0, sans etat serveur',
+    svcAutre.total === 0 && svcAutre.monitoring === undefined && svcAutre.notificationIssues === undefined,
+    JSON.stringify({ total: svcAutre.total, monitoring: svcAutre.monitoring }));
+  check('service : commercant non declare invisible meme attribue',
+    JSON.parse((await svc('/api/stats', { scope: '72183167308417347' })).body).total === 0);
+  check('service : fiche commercant hors perimetre -> 404',
+    (await svc('/api/merchants/' + MERCHANT + '/info', { scope: '72164558369718463' })).status === 404);
+  const svcMerch = JSON.parse((await svc('/api/merchants', { scope: MERCHANT })).body);
+  check('service : liste des commercants restreinte', svcMerch.length === 1, svcMerch.length + ' commercant(s)');
+  const apres = JSON.parse((await req('GET', '/api/transactions?limit=50', { cookie })).body);
+  check('dashboard : perimetre leve apres une requete de service', apres.total === visibles.total);
 
   // --- 4. Plafond de pagination ---
   const gros = JSON.parse((await req('GET', '/api/transactions?limit=5000000', { cookie })).body);

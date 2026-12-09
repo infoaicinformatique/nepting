@@ -137,6 +137,42 @@ test('seuls les commercants declares sont visibles, l\'ingestion garde tout', ()
   assert.equal(db.getStats().merchantCount, 1);
 });
 
+test('perimetre Nextcloud : un utilisateur ne voit que ses commercants', () => {
+  const autre = '72100000000000001';
+  const ajout = db.addMerchant(autre, 'Autre');
+  db.ingestIPN({ transactionList: [
+    tx('s-moi', { serialNumber: 'SN-S1', scheme: 'SCOPE-MOI' }),
+    tx('s-autre', { idMerchant: autre, serialNumber: 'SN-S2', scheme: 'SCOPE-AUTRE' })
+  ] });
+
+  const seul = db.withScope([autre], () => ({
+    moi: db.getTransaction('s-moi'),
+    autre: db.getTransaction('s-autre'),
+    schemes: db.getStatsSchemes().map(s => s.scheme),
+    merchants: db.getMerchants().map(m => m.merchant_id),
+    count: db.getStats().merchantCount,
+    visibleMoi: db.isMerchantVisible(MERCHANT)
+  }));
+  assert.equal(seul.moi, undefined);
+  assert.ok(seul.autre);
+  assert.ok(seul.schemes.includes('SCOPE-AUTRE') && !seul.schemes.includes('SCOPE-MOI'));
+  assert.deepEqual(seul.merchants, [autre]);
+  assert.equal(seul.count, 1);
+  assert.equal(seul.visibleMoi, false);
+
+  // Liste vide : rien. Le suffixe serveur est accepte dans le perimetre aussi.
+  assert.equal(db.withScope([], () => db.getStats().total), 0);
+  assert.ok(db.withScope([MERCHANT + '--135'], () => db.getTransaction('s-moi')));
+  // Un identifiant attribue mais non declare en Configuration reste masque.
+  assert.equal(db.withScope(['79999999999999999'], () => db.getStats().total), 0);
+
+  // Hors withScope (ou apres une exception), le perimetre est leve.
+  assert.throws(() => db.withScope([autre], () => { throw new Error('x'); }));
+  assert.ok(db.getTransaction('s-moi') && db.getTransaction('s-autre'));
+  assert.throws(() => db.withScope([autre], async () => 1), /asynchrone/);
+  db.deleteMerchant(ajout.lastInsertRowid);
+});
+
 test('journal : rejets, erreurs et IPN vides ressortent comme a regarder', () => {
   db.logNotification('IPN', { uuid: 'a' }, '10.0.0.1', 200, 'inserted=1 updated=0 total=1');
   db.logNotification('IPN', { autre: 1 }, '10.0.0.1', 200, 'inserted=0 updated=0 total=0');

@@ -1,0 +1,11 @@
+#nepting-admin .nepting-field { display: flex; flex-direction: column; max-width: 480px; margin-bottom: 12px; }
+#nepting-admin .nepting-field input { width: 100%; }
+#nepting-admin table.nepting-rules { width: 100%; max-width: 1100px; margin: 8px 0 16px; border-collapse: collapse; }
+#nepting-admin table.nepting-rules th { text-align: left; color: var(--color-text-maxcontrast); font-weight: normal; padding: 6px 8px; }
+#nepting-admin table.nepting-rules td { padding: 6px 8px; border-top: 1px solid var(--color-border); vertical-align: middle; }
+#nepting-admin table.nepting-rules input { width: 100%; }
+#nepting-admin .nepting-id { font-family: var(--font-face-monospace, monospace); font-size: 0.9em; color: var(--color-text-maxcontrast); }
+#nepting-admin .nepting-empty { color: var(--color-text-maxcontrast); }
+#nepting-admin .nepting-msg { margin-left: 12px; }
+#nepting-admin .nepting-msg--error { color: var(--color-error); }
+#nepting-admin .nepting-msg--ok { color: var(--color-success); }

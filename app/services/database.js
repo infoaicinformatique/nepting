@@ -76,14 +76,57 @@ function merchantKey(merchantId) {
   return String(merchantId).split('--')[0].trim();
 }
 
+// Perimetre de la requete en cours (app Nextcloud) : un utilisateur Nextcloud
+// ne voit que les commercants que l'administrateur lui a attribues. Quand
+// scope_active contient une ligne, les vues ne gardent en plus que les
+// identifiants de scope_merchants. Tables TEMP : propres a la connexion,
+// remplies et videes par withScope() autour d'un traitement synchrone.
+const SCOPE_FILTER = `(NOT EXISTS (SELECT 1 FROM temp.scope_active)
+      OR %COL% IN (SELECT merchant_key FROM temp.scope_merchants))`;
+
 db.exec(`
+  CREATE TEMP TABLE IF NOT EXISTS scope_active (on_ INTEGER);
+  CREATE TEMP TABLE IF NOT EXISTS scope_merchants (merchant_key TEXT PRIMARY KEY);
+  CREATE TEMP VIEW IF NOT EXISTS visible_merchant_keys AS
+    SELECT ${MERCHANT_KEY_SQL} AS merchant_key, id AS merchant_row FROM merchants
+    WHERE ${SCOPE_FILTER.replace('%COL%', MERCHANT_KEY_SQL)};
   CREATE TEMP VIEW IF NOT EXISTS visible_transactions AS
     SELECT * FROM transactions
-    WHERE id_merchant IN (SELECT ${MERCHANT_KEY_SQL} FROM merchants);
+    WHERE id_merchant IN (SELECT merchant_key FROM visible_merchant_keys);
   CREATE TEMP VIEW IF NOT EXISTS visible_sessions AS
     SELECT * FROM sessions
-    WHERE CAST(id_merchant AS TEXT) IN (SELECT ${MERCHANT_KEY_SQL} FROM merchants);
+    WHERE CAST(id_merchant AS TEXT) IN (SELECT merchant_key FROM visible_merchant_keys);
 `);
+
+const clearScopeStmts = [
+  db.prepare('DELETE FROM temp.scope_active'),
+  db.prepare('DELETE FROM temp.scope_merchants')
+];
+const activateScopeStmt = db.prepare('INSERT INTO temp.scope_active (on_) VALUES (1)');
+const addScopeStmt = db.prepare('INSERT OR IGNORE INTO temp.scope_merchants (merchant_key) VALUES (?)');
+
+// Execute fn avec le perimetre restreint aux identifiants `keys` (null =
+// tous les commercants declares). fn DOIT etre synchrone : le perimetre est
+// un etat de la connexion, une attente laisserait une autre requete le lire.
+// better-sqlite3 et tous les gestionnaires de l'API sont synchrones.
+function withScope(keys, fn) {
+  if (keys === null || keys === undefined) return fn();
+  clearScopeStmts.forEach(st => st.run());
+  activateScopeStmt.run();
+  for (const k of keys) {
+    const key = merchantKey(k);
+    if (key) addScopeStmt.run(key);
+  }
+  try {
+    const result = fn();
+    if (result && typeof result.then === 'function') {
+      throw new Error('withScope : traitement asynchrone interdit');
+    }
+    return result;
+  } finally {
+    clearScopeStmts.forEach(st => st.run());
+  }
+}
 
 logger.info('Database initialized', { path: DB_PATH });
 
@@ -751,7 +794,7 @@ function getStats() {
     todayAmount: todayAmount.sum,
     // Sans commercant declare, le perimetre visible est vide : le dashboard
     // doit le dire plutot que d'afficher des zeros muets.
-    merchantCount: q('SELECT COUNT(*) AS n FROM merchants').get().n
+    merchantCount: q('SELECT COUNT(*) AS n FROM visible_merchant_keys').get().n
   };
 }
 
@@ -922,7 +965,14 @@ function cleanupOldNotifications() {
 // --- Merchants CRUD ---
 
 function getMerchants() {
-  return db.prepare('SELECT * FROM merchants ORDER BY created_at DESC').all();
+  // Restreint au perimetre de la requete (app Nextcloud) ; sans perimetre,
+  // visible_merchant_keys contient tous les commercants declares.
+  return q(`SELECT * FROM merchants WHERE id IN (SELECT merchant_row FROM visible_merchant_keys)
+    ORDER BY created_at DESC`).all();
+}
+
+function isMerchantVisible(merchantId) {
+  return !!q('SELECT 1 FROM visible_merchant_keys WHERE merchant_key = ?').get(merchantKey(merchantId));
 }
 
 function addMerchant(merchantId, label) {
@@ -1125,6 +1175,8 @@ module.exports = {
   localDayPrefix,
   neptingToMillis,
   merchantKey,
+  withScope,
+  isMerchantVisible,
   bootstrapPassword,
   verifyPassword,
   setPassword,

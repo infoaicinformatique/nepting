@@ -1,6 +1,6 @@
 # Backoffice Nepting - etat du projet
 
-Mis a jour le 08/12/2026. Ce fichier remplace le plan d'ameliorations du
+Mis a jour le 09/12/2026. Ce fichier remplace le plan d'ameliorations du
 09/07/2026, dont les 9 items sont livres (recapitulatif en fin de document).
 
 ## Architecture
@@ -32,6 +32,12 @@ scripts/
   smoke-test.sh          verifie le comportement de l'appli sur une base neuve
   smoke-check.js         verifications executees dans le conteneur jetable
   ui-check.js            execute app.js contre index.html dans un DOM simule
+nextcloud/
+  nepting/               sources de l'app Nextcloud (PHP, reglages admin)
+  src/nextcloud.css      correspondance des jetons de couleur avec Nextcloud
+  build.js               assemble l'app : copie app.js, isole style.css sous
+                         #nepting-root, genere templates/main.php depuis index.html
+  build/                 sortie (non versionnee) + archive nepting-<version>.tar.gz
 ```
 
 ## Ordre des middlewares (server.js)
@@ -46,9 +52,11 @@ car ils s'authentifient par cle API et non par session.
 4. routes publiques : `/health` (lit reellement la base : 503 si elle ne
    repond pas, `degraded` en 200 si disque bas ou sauvegarde en defaut ; aucun
    chemin ni detail, la route n'exige pas de session), `/login.html`, `POST /login` (rate limite), `/logout`
-5. `dashboardAuth` puis `sameOriginOnly`
-6. statiques proteges + `dashboardRouter` monte sur `/api`
-7. gestionnaire d'erreurs : reponse JSON, jamais une trace Express
+5. `app.use('/api', serviceAuth)` : API de service de l'app Nextcloud, n'agit
+   que si un `Authorization: Bearer` est present (sinon passe la main)
+6. `dashboardAuth` puis `sameOriginOnly`
+7. statiques proteges + `dashboardRouter` monte sur `/api`
+8. gestionnaire d'erreurs : reponse JSON, jamais une trace Express
 
 ## Endpoints
 
@@ -77,6 +85,17 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/merchants/:merchantId/info` | fiche commercant |
 | GET | `/api/backups` | liste des sauvegardes (verification) |
 | GET | `/api/monitoring` | etat de sante, alertes en cours, reglages, sauvegardes (page Configuration) |
+
+**Service Nextcloud** (`Authorization: Bearer <NEXTCLOUD_API_KEY>`, GET
+uniquement, liste blanche `SERVICE_PATHS` de server.js : transactions, export,
+sessions, stats, filters, merchants et fiche commercant). L'en-tete
+`X-Nepting-Merchants` fixe le perimetre de la requete : `*` = tous les
+commercants declares, liste separee par des virgules, vide = aucun.
+`X-Nepting-User` sert aux logs. Cle invalide : 401 ; methode ou route hors
+liste : 403. Le perimetre est applique par `db.withScope()` (tables TEMP
+`scope_active` / `scope_merchants` lues par `visible_merchant_keys`), de facon
+synchrone : un handler asynchrone sous `withScope` leve une erreur. `/stats`
+n'expose ni `monitoring` ni `notificationIssues` a ce client.
 
 `/api/sessions` et `/api/sessions/:id` renvoient pour chaque remise un
 `reconciliation` : `ok`, `ecart`, `absent` (aucune IPN recue) ou `inconnu`
@@ -260,6 +279,7 @@ modele et doit rester synchronise avec ce tableau.
 | `ALERT_SILENCE_HOURS` | 0 | alerte apres N h sans notification acceptee ; 0 = desactivee |
 | `ALERT_ACTIVE_HOURS`, `ALERT_ACTIVE_DAYS` | 8-20, 1-6 | plage ou le silence est mesure (0 = dimanche) |
 | `ALERT_DISK_MIN_FREE_MB` | 500 | seuil d'espace libre du volume de donnees |
+| `NEXTCLOUD_API_KEY` | - | cle de l'API de service lue par l'app Nextcloud ; vide = API desactivee |
 
 ## Deploiement
 
@@ -306,6 +326,41 @@ recreation du conteneur (`docker compose up -d`), pas via Watchtower.
 Verifications apres deploiement : `docker compose ps` doit afficher `healthy`,
 les logs doivent contenir `Next backup scheduled`, et `GET /api/backups` doit
 repondre 401 sans session / 200 avec.
+
+## App Nextcloud (`nextcloud/`)
+
+App native `nepting` (Nextcloud 28 a 32) : le dashboard s'affiche dans
+Nextcloud, l'authentification est celle de Nextcloud (LDAP compris) et chaque
+utilisateur ne voit que les commercants qui lui sont attribues, directement ou
+par l'un de ses groupes (groupes LDAP compris). Les administrateurs Nextcloud
+voient tous les commercants declares. Sans commercant attribue, l'entree de
+menu n'apparait pas et la page repond 403.
+
+Le navigateur ne parle jamais au backoffice : `ApiController` relaie les GET
+de la liste blanche avec la cle de service et le perimetre calcule par
+`AccessService`. Le backoffice n'a donc pas besoin d'etre expose a Internet,
+seulement joignable depuis le serveur Nextcloud.
+
+Le front est le meme `app.js` : il detecte `#nepting-root[data-mode=nextcloud]`,
+prefixe ses appels par `data-api-base`, envoie le `requesttoken` et suit le
+theme de Nextcloud. Les elements marques `data-standalone-only` dans
+index.html (Administration, theme, deconnexion) sont retires du gabarit par
+build.js. Les reglages (adresse, cle, attribution des commercants) sont dans
+Parametres d'administration > Nepting TPE.
+
+Construction et installation :
+
+```sh
+node nextcloud/build.js        # -> nextcloud/build/nepting-<version>.tar.gz
+# sur le serveur Nextcloud
+tar xzf nepting-<version>.tar.gz -C /var/www/html/custom_apps/
+chown -R www-data:www-data /var/www/html/custom_apps/nepting
+sudo -u www-data php occ app:enable nepting
+```
+
+Teste sur Nextcloud 31 (conteneur `nextcloud:31-apache`) : perimetre par
+groupe et par utilisateur, refus sans attribution, ecriture refusee (405),
+fiche d'un commercant hors perimetre (404), reglages admin, theme sombre.
 
 ## Pistes ouvertes (non planifiees)
 
