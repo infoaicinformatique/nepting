@@ -174,8 +174,11 @@ class ReportBuilder {
 			$h .= '<tr><th style="' . $th . ';text-align:left">Contrat</th><th style="' . $th . '">Trans.</th>'
 				. '<th style="' . $th . '">Refusées</th><th style="' . $th . '">Débits</th><th style="' . $th . '">Rembours.</th>'
 				. '<th style="' . $th . '">Net</th><th style="' . $th . '">Pourboires</th></tr>';
+			$first = true;
 			foreach ($report['groups'] as $g) {
-				$h .= '<tr><td colspan="7" style="padding:14px 8px 6px;font-weight:700;font-size:14px;border-bottom:1px solid #ccc">'
+				// Trait epais entre deux commercants (lisible aussi imprime).
+				$h .= '<tr><td colspan="7" style="padding:14px 8px 6px;font-weight:700;font-size:14px;border-bottom:1px solid #ccc'
+					. ($first ? '' : ';border-top:3px solid #444') . '">'
 					. $e($g['label']) . ($g['detail'] !== '' && $g['detail'] !== $g['label']
 						? ' <span style="font-weight:400;color:#777;font-size:12px">' . $e($g['detail']) . '</span>' : '')
 					. '</td></tr>';
@@ -185,9 +188,10 @@ class ReportBuilder {
 						. '</td>' . $fig($l, '') . '</tr>';
 				}
 				$h .= '<tr><td style="' . $tdl . ';font-weight:600;background:#f6f6f6">Sous-total</td>' . $fig($g['sub'], ';background:#f6f6f6') . '</tr>';
+				$first = false;
 			}
-			$h .= '<tr><td style="' . $tdl . ';font-weight:700;border-top:2px solid #999">Total</td>'
-				. $fig($t, ';font-weight:700;border-top:2px solid #999') . '</tr></table>';
+			$h .= '<tr><td style="' . $tdl . ';font-weight:700;border-top:3px solid #444">Total</td>'
+				. $fig($t, ';font-weight:700;border-top:3px solid #444') . '</tr></table>';
 		}
 		if ($link !== '') {
 			$h .= '<p style="margin:20px 0 0"><a href="' . $e($link) . '" style="color:#0082c9">Ouvrir le tableau de bord Nepting TPE</a></p>';
