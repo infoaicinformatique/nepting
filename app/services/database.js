@@ -31,6 +31,7 @@ function addColumnIfMissing(table, column, definition) {
 }
 
 addColumnIfMissing('transactions', 'application_name', 'TEXT');
+addColumnIfMissing('transactions', 'nlpa', 'TEXT');
 
 // Index unique ajoute apres coup : le meme identifiant commercant pouvait etre
 // enregistre plusieurs fois. Sur une base existante contenant deja des
@@ -192,7 +193,7 @@ const TRANSACTION_COLUMNS = [
   'authorisation_number', 'authorisation_response_code', 'authorisation_response_details',
   'merchant', 'merchant_identifier', 'id_merchant', 'merchant_contract', 'merchant_transaction_identifier',
   'card_acceptor_identification_code',
-  'serial_number', 'model', 'pos_alias', 'terminal_manufacturer_id', 'application_name', 'cashier_id',
+  'serial_number', 'model', 'pos_alias', 'nlpa', 'terminal_manufacturer_id', 'application_name', 'cashier_id',
   'date_time', 'date_time_gmt', 'system_date_time_iso',
   'brand_label', 'store_label', 'store_id',
   'customer_ticket', 'merchant_ticket',
@@ -317,6 +318,17 @@ function synthesizeUuid(raw) {
   return 'auto-' + crypto.createHash('sha1').update(seed).digest('hex');
 }
 
+// NLPA (numero logique du point d'acceptation) : Nepting ne le transmet dans
+// aucun champ (posAlias est vide sur les TPE reels), mais le ticket CB
+// l'imprime en tete de la ligne "NLPA REMISE TRANSACTION", ex.
+// "008 001 000151 C @" -> "008". Lu a l'ingestion, NULL si absent.
+const NLPA_LINE = /^[ \t]*(\d{3}) \d{3} \d{6}(?=[ \t]|$)/m;
+function ticketNlpa(ticket) {
+  if (typeof ticket !== 'string') return null;
+  const m = NLPA_LINE.exec(ticket);
+  return m ? m[1] : null;
+}
+
 function mapTransaction(raw) {
   let uuid = str(raw.uuid);
   if (!uuid) {
@@ -354,6 +366,7 @@ function mapTransaction(raw) {
     serial_number: str(raw.serialNumber),
     model: str(raw.model),
     pos_alias: str(raw.posAlias),
+    nlpa: ticketNlpa(raw.merchantTicket),
     terminal_manufacturer_id: str(raw.terminalManufacturerID),
     application_name: str(raw.applicationName),
     cashier_id: str(raw.cashierId),
@@ -929,14 +942,14 @@ const BREAKDOWN_GROUPS = {
   terminal: {
     key: "COALESCE(t.serial_number, '')",
     // Le modele (A77...) ne distingue pas deux TPE : numero de serie, suivi
-    // de l'alias (NLPA) entre parentheses quand il existe ; le modele passe
-    // dans le detail. Avant, l'alias remplacait le numero de serie, renvoye
-    // dans le detail.
-    label: `CASE WHEN NULLIF(MAX(t.pos_alias), '') IS NOT NULL AND MAX(t.serial_number) IS NOT NULL
-                  AND MAX(t.pos_alias) <> MAX(t.serial_number)
-             THEN MAX(t.serial_number) || ' (' || MAX(t.pos_alias) || ')'
+    // du NLPA lu sur le ticket ; l'alias, s'il existe, passe dans le detail
+    // avec le commercant et le modele. Avant, l'alias tenait lieu de NLPA,
+    // mais Nepting le laisse vide sur les TPE reels.
+    label: `CASE WHEN MAX(t.nlpa) IS NOT NULL AND MAX(t.serial_number) IS NOT NULL
+             THEN MAX(t.serial_number) || ' (' || MAX(t.nlpa) || ')'
              ELSE COALESCE(MAX(t.serial_number), NULLIF(MAX(t.pos_alias), ''), 'Inconnu') END`,
-    detail: "TRIM(COALESCE(MAX(t.merchant), '') || COALESCE(' · ' || MAX(t.model), ''), ' ·')"
+    detail: `TRIM(COALESCE(MAX(t.merchant), '') || COALESCE(' · ' || MAX(t.model), '')
+             || COALESCE(' · ' || NULLIF(MAX(t.pos_alias), ''), ''), ' ·')`
   },
   merchant: {
     key: "COALESCE(t.id_merchant, '')",
@@ -1247,6 +1260,23 @@ function setSetting(key, value) {
   setSettingStmt.run(key, value);
 }
 
+// Reprise unique du NLPA sur les transactions recues avant la colonne
+// nlpa : le ticket est deja en base. Marquee dans app_settings pour ne pas
+// relire tous les tickets a chaque demarrage.
+if (getSetting('nlpa_backfill') !== '1') {
+  const todo = db.prepare('SELECT uuid, merchant_ticket FROM transactions WHERE nlpa IS NULL AND merchant_ticket IS NOT NULL').all();
+  const setNlpa = db.prepare('UPDATE transactions SET nlpa = ? WHERE uuid = ?');
+  let found = 0;
+  db.transaction(() => {
+    todo.forEach(r => {
+      const n = ticketNlpa(r.merchant_ticket);
+      if (n) { setNlpa.run(n, r.uuid); found++; }
+    });
+    setSetting('nlpa_backfill', '1');
+  })();
+  logger.info('NLPA repris des tickets', { tickets: todo.length, found });
+}
+
 // Fusions de contrats du dashboard autonome (Nextcloud : preferences de
 // l'utilisateur). JSON valide par workspaces.normalizeMerges().
 function getContractMerges() {
@@ -1353,6 +1383,7 @@ module.exports = {
   getStatsTerminals,
   getBreakdown,
   breakdownBounds,
+  ticketNlpa,
   getFilterOptions,
   getNotifications,
   getNotification,
