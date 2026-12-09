@@ -7,7 +7,7 @@
     <description><![CDATA[Affiche dans Nextcloud le tableau de bord du backoffice Nepting (transactions, remises, statistiques).
 
 Chaque utilisateur ne voit que les commerçants que l'administrateur lui attribue, par groupe ou par compte (LDAP compris). Le serveur Nextcloud relaie les lectures vers le backoffice : le navigateur ne le contacte jamais directement.]]></description>
-    <version>1.3.0</version>
+    <version>1.3.1</version>
     <licence>agpl</licence>
     <author mail="info@aic-informatique.net">AIC Informatique</author>
     <namespace>Nepting</namespace>
@@ -15,7 +15,7 @@ Chaque utilisateur ne voit que les commerçants que l'administrateur lui attribu
     <bugs>https://github.com/infoaicinformatique/nepting/issues</bugs>
     <dependencies>
         <php min-version="8.1"/>
-        <nextcloud min-version="28" max-version="32"/>
+        <nextcloud min-version="28" max-version="35"/>
     </dependencies>
     <settings>
         <admin>OCA\Nepting\Settings\Admin</admin>
