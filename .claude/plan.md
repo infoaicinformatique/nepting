@@ -340,9 +340,20 @@ publiee. Sur les pull requests, l'Action construit et verifie sans publier.
 Le service `watchtower` du compose (fork maintenu `nickfedor/watchtower`)
 interroge ghcr.io toutes les 5 min (`WATCHTOWER_POLL_INTERVAL`) et recree
 `nepting` quand `:latest` change. Il ne touche qu'aux conteneurs portant le
-label `com.centurylinklabs.watchtower.enable=true`.
+label `com.centurylinklabs.watchtower.enable=true`, dans la portee `nepting`
+(`WATCHTOWER_SCOPE` + label `com.centurylinklabs.watchtower.scope` sur
+`nepting` ET sur le conteneur Watchtower lui-meme). Sans cette portee, une
+instance supprime au demarrage toute autre instance de la machine : le
+09/12/2026 elle a supprime `teamwork-watchtower` (pile teamwork, portee
+`teamwork`, sur le meme hote).
 
-Mise en place, une seule fois sur le serveur (le paquet est prive) :
+Le paquet est public depuis le 09/12/2026 : aucun identifiant n'est
+necessaire pour nepting. Mais `/root/.docker/config.json`, monte dans les deux
+Watchtower, doit contenir un jeton ghcr.io valide ou aucun : un jeton perime
+fait refuser meme une image publique (403 a la demande de jeton). Les images
+teamwork etant privees, il faut un jeton valide.
+
+Mise en place, une seule fois sur le serveur :
 
 ```sh
 # Jeton GitHub classique avec le seul droit read:packages
