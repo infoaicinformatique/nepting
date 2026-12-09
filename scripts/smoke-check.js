@@ -232,6 +232,12 @@ const tx = (uuid, extra = {}) => ({
     (await req('GET', '/api/stats/breakdown?by=x&from=20260101&to=20260131', { cookie })).status === 400);
   check('ventilation : periode inversee -> 400',
     (await req('GET', '/api/stats/breakdown?by=merchant&from=20260201&to=20260101', { cookie })).status === 400);
+  check('ventilation : periode a la minute (service 06:30 - 06:30)',
+    (await req('GET', '/api/stats/breakdown?by=merchant&split=contract&from=202601010630&to=202601020629', { cookie })).status === 200);
+  check('ventilation : heure invalide -> 400',
+    (await req('GET', '/api/stats/breakdown?by=merchant&from=202601012460&to=202601020629', { cookie })).status === 400);
+  check('ventilation : minutes inversees le meme jour -> 400',
+    (await req('GET', '/api/stats/breakdown?by=merchant&from=202601010630&to=202601010629', { cookie })).status === 400);
   check('ventilation : exposee a l\'app Nextcloud, dans le perimetre',
     JSON.parse((await svc('/api/stats/breakdown?by=merchant&from=20000101&to=20991231', { scope: MERCHANT })).body)
       .rows.every(r => r.key === MERCHANT));

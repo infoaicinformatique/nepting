@@ -282,8 +282,11 @@ dashboardRouter.get('/stats/terminals', (req, res) => {
   }
 });
 
-// Ventilation de la periode par TPE, commercant ou contrat. Periode en jours
-// locaux du terminal (AAAAMMJJ), 400 si absente ou incoherente.
+// Ventilation de la periode par TPE, commercant ou contrat. Periode en heure
+// locale du terminal : jours AAAAMMJJ, ou minutes AAAAMMJJHHMM pour une
+// periode a cheval sur deux jours (service de 06:30 a 06:30), bornes
+// incluses. 400 si absente ou incoherente.
+const BREAKDOWN_BOUND = /^\d{8}(?:([01]\d|2[0-3])[0-5]\d)?$/;
 dashboardRouter.get('/stats/breakdown', (req, res) => {
   const { by, from, to, split } = req.query;
   if (split !== undefined && split !== 'contract') {
@@ -292,8 +295,10 @@ dashboardRouter.get('/stats/breakdown', (req, res) => {
   if (!['terminal', 'merchant', 'contract'].includes(by)) {
     return res.status(400).json({ error: 'Parametre by : terminal, merchant ou contract' });
   }
-  if (!/^\d{8}$/.test(from || '') || !/^\d{8}$/.test(to || '') || from > to) {
-    return res.status(400).json({ error: 'Periode invalide (from et to au format AAAAMMJJ)' });
+  const valid = BREAKDOWN_BOUND.test(from || '') && BREAKDOWN_BOUND.test(to || '');
+  const bounds = valid ? db.breakdownBounds(from, to) : null;
+  if (!valid || bounds.from > bounds.to) {
+    return res.status(400).json({ error: 'Periode invalide (from et to au format AAAAMMJJ ou AAAAMMJJHHMM)' });
   }
   try {
     res.json(db.getBreakdown({ by, from, to, split }));
