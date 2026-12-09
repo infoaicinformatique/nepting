@@ -96,6 +96,13 @@ const ROUTES = {
     ],
     total: 4
   },
+  // Transactions d'une ligne de ventilation (clic sur une ligne).
+  '/api/stats/breakdown/transactions': {
+    transactions: [{ uuid: 'tx-b', serial_number: 'SN1', nlpa: '008', merchant: '<i>Brasserie', id_merchant: 'M1',
+      payment_type: 'CB/CONTACT', mean_of_payment: '############0382', transaction_type: 'DEBIT',
+      transaction_status: 'ACCEPTED', amount: 1000, tips_amount: 150, authorisation_number: '418135', date_time: '20261209100000' }],
+    totals: { count: 3, accepted: 3, refused: 0, net: 1000 }, limit: 500
+  },
   '/api/transactions/tx-b': Object.assign(tx('tx-b', 'REFUSED', 1290),
     { merchant_ticket: 'GINA\nTICKET COMMERCANT\n<img src=x>' }),
   '/api/stats/daily': [
@@ -530,12 +537,47 @@ setTimeout(() => {
                           per.value = 'month';
                           per.dispatchEvent(new window.Event('change'));
                           check('favori : quitte en changeant la periode', $('#bdFavorite').getAttribute('aria-pressed') === 'false');
+                        setTimeout(() => {
+                          // Clic sur une ligne : ses transactions dans la fenetre.
+                          fetched.length = 0;
+                          const ligneBd = $('#bdBody tr.bd-line');
+                          check('ligne de ventilation cliquable', !!ligneBd && ligneBd.hasAttribute('data-bd-drill'));
+                          ligneBd.click();
+                        setTimeout(() => {
+                          const drillUrl = decodeURIComponent(fetched.find(u => u.startsWith('/api/stats/breakdown/transactions')) || '');
+                          check('transactions de la ligne : groupe et types envoyes',
+                            /by=merchant/.test(drillUrl) && /key=M1/.test(drillUrl) && /contracts=\[".+"\]/.test(drillUrl), drillUrl);
+                          check('transactions de la ligne : fenetre ouverte, titre',
+                            $('#modalOverlay').classList.contains('active') && /Brasserie/.test($('#modalTitle').textContent));
+                          const txRow = $('#modalBody tr.bd-tx-row');
+                          check('transactions de la ligne : TPE avec NLPA, contrat, n° auto',
+                            !!txRow && /SN1 \(008\)/.test(txRow.textContent) && /CB contact/.test(txRow.textContent) && /418135/.test(txRow.textContent));
+                          check('transactions de la ligne : donnees echappees', !$('#modalBody i') && /<i>Brasserie/.test($('#modalBody').textContent));
+                          check('transactions de la ligne : plafond signale', /3 transactions/.test($('#modalBody').textContent) && /1 plus r/.test($('#modalBody').textContent));
+                          txRow.click();
+                        setTimeout(() => {
+                          check('detail depuis une ventilation : bouton de retour', !!$('#modalBody .detail-back'));
+                          $('#modalBody .detail-back').click();
+                        setTimeout(() => {
+                          check('retour a la liste des transactions', !!$('#modalBody tr.bd-tx-row'));
+                          // Le total ouvre aussi ses transactions, sans filtre de type.
+                          fetched.length = 0;
+                          window.document.querySelector('[data-action="closeModal"]').click();
+                          $('#bdFoot tr').click();
+                        setTimeout(() => {
+                          const totUrl = decodeURIComponent(fetched.find(u => u.startsWith('/api/stats/breakdown/transactions')) || '');
+                          check('total : transactions sans filtre de type ni groupe', totUrl && !/contracts=/.test(totUrl) && !/key=/.test(totUrl), totUrl);
 
                         check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
 
                         timers.forEach(t => window.clearInterval(t));
                         console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
                         process.exit(fail === 0 ? 0 : 1);
+                        }, 300);
+                        }, 300);
+                        }, 450);
+                        }, 300);
+                        }, 300);
                         }, 200);
                         }, 200);
                         }, 200);

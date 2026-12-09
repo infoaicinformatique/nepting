@@ -752,6 +752,9 @@ const App = (() => {
   };
   let bdBy = 'contract';
   let bdLast = null; // derniere ventilation affichee, pour l'export
+  // Lignes cliquables de la ventilation affichee : data-bd-drill = indice
+  // dans ce tableau ({ title, by, key, contracts, ws }).
+  let bdDrills = [];
 
   function ymd(d) {
     return d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
@@ -1111,6 +1114,20 @@ const App = (() => {
       <td class="amount">${formatAmount(r.net)}</td>
       <td class="amount">${r.tips ? formatAmount(r.tips) : '-'}</td>`;
 
+    // Une ligne ouvre ses transactions : types de la ligne (tous ceux d'une
+    // fusion), dans le groupe (TPE, commercant, profil) ; sous-total et
+    // total sans filtre de type. Par profil, la requete porte les wsm/wst du
+    // profil a la place de l'espace actif, comme la ventilation elle-meme.
+    bdDrills = [];
+    const typesOf = r => r.merged ? r.merged.slice() : [r.contract == null ? '' : String(r.contract)];
+    const groupDrill = g => (bdBy === 'workspace'
+      ? { by: 'contract', ws: workspaces.find(w => w.id === g.key) || null }
+      : { by: bdBy, key: g.key });
+    const drillAttr = d => {
+      bdDrills.push(Object.assign({ from, to }, d));
+      return ` data-bd-drill="${bdDrills.length - 1}" tabindex="0" title="Voir les transactions"`;
+    };
+
     const nContracts = flat ? flat.length : new Set(groups.flatMap(g => g.lines.map(l => l.contract))).size;
     const anyMerged = (flat || groups.flatMap(g => g.lines)).some(r => r.merged);
     info.textContent = `${formatBound(from, false)} – ${formatBound(to, true)} · ${nContracts} contrat${nContracts !== 1 ? 's' : ''}` +
@@ -1123,7 +1140,7 @@ const App = (() => {
         : bdEmpty('Aucune transaction', 'Rien sur cette période.');
     } else if (flat) {
       // Vue a plat : le nombre de TPE sous le type de paiement.
-      body.innerHTML = flat.map(r => `<tr>
+      body.innerHTML = flat.map(r => `<tr${drillAttr({ title: rowLabel(r), by: 'contract', contracts: typesOf(r) })}>
         <td class="bd-label">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}<span class="bd-id">${esc(r.detail || '')}</span></td>
         ${figures(r)}${shareCell(r.net)}</tr>`).join('');
     } else {
@@ -1131,13 +1148,79 @@ const App = (() => {
         // En TPE, le libelle serveur porte deja "numero de serie (NLPA)".
         const sub = g.detail || '';
         return `<tr class="bd-group"><td colspan="9">${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}</td></tr>` +
-          g.lines.map(r => `<tr class="bd-line">
+          g.lines.map(r => `<tr class="bd-line"${drillAttr(Object.assign(groupDrill(g),
+            { title: (g.label || '—') + ' · ' + rowLabel(r), contracts: typesOf(r) }))}>
             <td class="bd-contract">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
-          `<tr class="bd-subtotal"><td>Sous-total ${esc(g.label || '')}</td>${figures(g.subtotal)}${shareCell(g.subtotal.net)}</tr>`;
+          `<tr class="bd-subtotal"${drillAttr(Object.assign(groupDrill(g), { title: 'Sous-total ' + (g.label || '') }))}><td>Sous-total ${esc(g.label || '')}</td>${figures(g.subtotal)}${shareCell(g.subtotal.net)}</tr>`;
       }).join('');
     }
-    foot.innerHTML = `<tr><td>${esc(totalLabel)}</td>${figures(totals)}<td></td></tr>`;
+    // Total : tout ce qui est compte ; par profil, tout le perimetre.
+    foot.innerHTML = `<tr${drillAttr({ title: totalLabel, by: 'contract', all: bdBy === 'workspace' })}><td>${esc(totalLabel)}</td>${figures(totals)}<td></td></tr>`;
     bdLast = { by: bdBy, from, to, flat, groups, totals, totalLabel };
+  }
+
+  // --- Transactions d'une ligne de ventilation ---
+  // Clic sur une ligne : ses transactions dans la fenetre modale, puis le
+  // detail d'une transaction (ticket compris) avec un retour a la liste.
+  const BD_TX_LIMIT_NOTE = n => `les ${n} plus récentes sont listées`;
+  let bdDrillLast = null; // derniere liste ouverte, pour le retour
+  let detailBack = null;  // retour propose par le prochain detail ouvert
+
+  function openBreakdownDrill(index) {
+    const d = bdDrills[Number(index)];
+    if (!d) return Promise.resolve();
+    return guard('Chargement des transactions', () => renderBreakdownDrill(d));
+  }
+
+  async function renderBreakdownDrill(d) {
+    const p = new URLSearchParams({ by: d.by, from: d.from, to: d.to });
+    if (d.key !== undefined && d.key !== null) p.set('key', d.key);
+    if (d.contracts) p.set('contracts', JSON.stringify(d.contracts));
+    let opts;
+    if (d.ws) {
+      p.set('wsm', d.ws.merchants.join(','));
+      p.set('wst', d.ws.terminals.join(','));
+      opts = { noWorkspace: true };
+    } else if (d.all) {
+      opts = { noWorkspace: true };
+    }
+    const data = await api('/api/stats/breakdown/transactions?' + p, opts);
+    bdDrillLast = d;
+    const txs = (data && data.transactions) || [];
+    const t = (data && data.totals) || { count: 0, net: 0 };
+    document.getElementById('modalTitle').textContent = d.title || 'Transactions';
+    const tpe = tx => (tx.serial_number || '-') + (tx.nlpa ? ' (' + tx.nlpa + ')' : '');
+    let html = `<p class="bd-drill-info">${esc(formatBound(d.from, false))} – ${esc(formatBound(d.to, true))} · ` +
+      `${t.count} transaction${t.count !== 1 ? 's' : ''} · net ${esc(formatAmount(t.net))}` +
+      (t.count > txs.length ? ` · ${esc(BD_TX_LIMIT_NOTE(txs.length))}` : '') + '</p>';
+    if (!txs.length) {
+      html += '<p class="bd-drill-empty">Aucune transaction.</p>';
+    } else {
+      html += '<p class="panel-hint">Cliquez une transaction pour ouvrir son détail et son ticket.</p>';
+      html += `<div class="table-scroll"><table class="session-tx-table bd-drill-table">
+        <thead><tr>
+          <th>Date</th><th>TPE</th><th>Commerçant</th><th>Contrat</th><th>Carte</th>
+          <th>Type</th><th>Statut</th><th class="amount">Montant</th><th class="amount">Pourboire</th><th>N° auto</th>
+        </tr></thead><tbody>` +
+        txs.map(tx => `<tr class="session-tx-row bd-tx-row${tx.transaction_status === 'REFUSED' ? ' refused' : ''}"
+            data-tx-uuid="${esc(tx.uuid)}" title="Voir le détail de cette transaction">
+          <td>${formatDate(tx.date_time)}</td>
+          <td class="cell-mono">${esc(tpe(tx))}</td>
+          <td>${esc(tx.merchant || tx.id_merchant || '-')}</td>
+          <td>${esc(contractLabel(tx.payment_type))}</td>
+          <td class="cell-mono">${esc(tx.mean_of_payment || '-')}</td>
+          <td>${esc(tx.transaction_type || '-')}</td>
+          <td>${statusBadge(tx.transaction_status)}</td>
+          <td class="amount">${formatAmount(tx.amount)}</td>
+          <td class="amount">${tx.tips_amount > 0 ? formatAmount(tx.tips_amount) : '-'}</td>
+          <td class="cell-mono">${esc(tx.authorisation_number || '-')}</td>
+        </tr>`).join('') +
+        '</tbody></table></div>';
+    }
+    document.getElementById('modalBody').innerHTML = html;
+    // Dix colonnes : fenetre elargie le temps de la liste.
+    document.querySelector('#modalOverlay .modal').classList.add('modal-wide');
+    document.getElementById('modalOverlay').classList.add('active');
   }
 
   // CSV pour Excel (France) : separateur ";", virgule decimale, BOM UTF-8.
@@ -1245,6 +1328,20 @@ const App = (() => {
         document.getElementById('bdTo').value = iso(to);
       }
       loadBreakdown();
+    });
+    ['bdBody', 'bdFoot'].forEach(id => {
+      const el = document.getElementById(id);
+      el.addEventListener('click', (e) => {
+        const row = e.target.closest('[data-bd-drill]');
+        if (row) openBreakdownDrill(row.dataset.bdDrill);
+      });
+      el.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const row = e.target.closest('[data-bd-drill]');
+        if (!row) return;
+        e.preventDefault();
+        openBreakdownDrill(row.dataset.bdDrill);
+      });
     });
     ['bdFrom', 'bdTo'].forEach(id => document.getElementById(id).addEventListener('change', () => {
       setFavorite(false);
@@ -1827,8 +1924,18 @@ const App = (() => {
 
     html += '</div>';
 
+    const back = detailBack;
+    detailBack = null;
+    if (back) {
+      html = '<button type="button" class="btn btn-small detail-back">&larr; Retour à la liste</button>' + html;
+    }
+
     const body = document.getElementById('modalBody');
+    document.querySelector('#modalOverlay .modal').classList.remove('modal-wide');
     body.innerHTML = html;
+    if (back) body.querySelector('.detail-back').addEventListener('click', () => {
+      guard('Chargement des transactions', () => renderBreakdownDrill(back));
+    });
     // Pas d'onclick en ligne (CSP script-src 'self') : liaison apres rendu.
     const save = body.querySelector('[data-ticket-action="save"]');
     if (save) save.addEventListener('click', () => saveTicket(tx));
@@ -2050,6 +2157,7 @@ const App = (() => {
 
   function closeModal() {
     document.getElementById('modalOverlay').classList.remove('active');
+    document.querySelector('#modalOverlay .modal').classList.remove('modal-wide');
   }
 
   // --- Sessions ---
@@ -2684,6 +2792,9 @@ const App = (() => {
       if (txEl) {
         e.preventDefault();
         const uuid = txEl.dataset.txUuid;
+        // Depuis les transactions d'une ventilation, le detail propose un
+        // retour a la liste.
+        detailBack = txEl.classList.contains('bd-tx-row') ? bdDrillLast : null;
         // Depuis le detail d'une remise : on referme avant d'ouvrir la
         // transaction, pour reutiliser la meme fenetre modale.
         if (txEl.classList.contains('session-tx-row')) {

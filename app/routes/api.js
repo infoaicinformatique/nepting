@@ -308,6 +308,39 @@ dashboardRouter.get('/stats/breakdown', (req, res) => {
   }
 });
 
+// Transactions d'une ligne de ventilation (clic sur une ligne de la
+// rubrique Ventilations). key : TPE ou commercant du groupe ; contracts :
+// tableau JSON des types de paiement (une fusion en regroupe plusieurs),
+// absent pour un sous-total ou le total. Memes bornes que /stats/breakdown.
+dashboardRouter.get('/stats/breakdown/transactions', (req, res) => {
+  const { by, key, from, to } = req.query;
+  if (!['terminal', 'merchant', 'contract'].includes(by)) {
+    return res.status(400).json({ error: 'Parametre by : terminal, merchant ou contract' });
+  }
+  const valid = BREAKDOWN_BOUND.test(from || '') && BREAKDOWN_BOUND.test(to || '');
+  const bounds = valid ? db.breakdownBounds(from, to) : null;
+  if (!valid || bounds.from > bounds.to) {
+    return res.status(400).json({ error: 'Periode invalide (from et to au format AAAAMMJJ ou AAAAMMJJHHMM)' });
+  }
+  let contracts;
+  if (req.query.contracts !== undefined) {
+    try { contracts = JSON.parse(req.query.contracts); } catch (e) { contracts = null; }
+    if (!Array.isArray(contracts) || contracts.length > 100 ||
+        !contracts.every(c => typeof c === 'string' && c.length <= 64)) {
+      return res.status(400).json({ error: 'Parametre contracts : tableau JSON de types de paiement' });
+    }
+  }
+  if (key !== undefined && (typeof key !== 'string' || key.length > 64)) {
+    return res.status(400).json({ error: 'Parametre key invalide' });
+  }
+  try {
+    res.json(db.getBreakdownTransactions({ by, key, contracts, from, to }));
+  } catch (err) {
+    logger.error('GET stats/breakdown/transactions failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
 dashboardRouter.get('/filters', (req, res) => {
   try {
     res.json(db.getFilterOptions());
