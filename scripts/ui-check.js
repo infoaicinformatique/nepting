@@ -540,6 +540,12 @@ setTimeout(() => {
                             $('#bdFavorite').getAttribute('aria-pressed') === 'true' && $('#bdMergeOn').checked &&
                             $('#bdPeriod').value === 'service');
                           const favLines = $$('#bdBody tr.bd-line').map(r => r.textContent.replace(/\s+/g, ' ').trim());
+                          const nGroups = $$('#bdBody tr.bd-group').length;
+                          const spacers = $$('#bdBody tr.bd-spacer');
+                          check('groupes separes par une ligne vide (pas avant le premier)',
+                            spacers.length === Math.max(0, nGroups - 1) && !$('#bdBody tr:first-child.bd-spacer') &&
+                            spacers.every(t => !t.hasAttribute('data-bd-drill') && t.nextElementSibling.classList.contains('bd-group')),
+                            nGroups + ' groupe(s), ' + spacers.length + ' ligne(s) vide(s)');
                           check('favori : CB / Visa / Mastercard fusionnes',
                             favLines.some(l => /^CB \/ Visa \/ Mastercard/.test(l) && /15,00/.test(l)), favLines.join(' | '));
                           check('favori : une ligne Amex contact + sans contact',
