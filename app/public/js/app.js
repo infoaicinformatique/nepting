@@ -90,7 +90,7 @@ const App = (() => {
     { key: 'input_mode', label: 'Saisie', sortable: true, sortKey: 'input_mode', defaultVisible: false,
       render: tx => esc(tx.input_mode) || '-' },
     { key: 'serial_number', label: 'Terminal', sortable: true, sortKey: 'serial_number', defaultVisible: true,
-      render: tx => esc(tx.pos_alias || tx.model || tx.serial_number) || '-',
+      render: tx => esc(terminalName(tx)) || '-',
       titleFn: tx => tx.serial_number || '' },
     { key: 'pos_alias', label: 'Alias terminal', sortable: false, defaultVisible: false,
       render: tx => esc(tx.pos_alias) || '-' },
@@ -404,6 +404,14 @@ const App = (() => {
   // contexte. On echappe donc explicitement les cinq caracteres significatifs.
   const ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
+  // Nom court d'un TPE : alias, modele ou numero de serie, suivi du NLPA
+  // lu sur le ticket entre parentheses ("A920PRO (008)"). Avant, le modele
+  // seul s'affichait et plusieurs A920PRO ne se distinguaient pas.
+  function terminalName(t) {
+    const name = t.pos_alias || t.model || t.serial_number || '';
+    return name && t.nlpa ? name + ' (' + t.nlpa + ')' : name;
+  }
+
   function esc(str) {
     if (str == null) return '';
     return String(str).replace(/[&<>"']/g, ch => ESCAPE_MAP[ch]);
@@ -662,7 +670,7 @@ const App = (() => {
     const terminalBoxes = groups.size ? [...groups.entries()].map(([g, list]) =>
       `<div class="ws-group-title">${esc(g)}</div>` + list.map(t => `
         <label class="ws-check"><input type="checkbox" name="wsTerminal" value="${esc(t.serial_number)}"${pickedT.has(t.serial_number) ? ' checked' : ''}>
-          <span>${esc(t.pos_alias || t.model || t.serial_number)} <span class="ws-id">${esc(t.serial_number)}</span></span></label>`).join('')
+          <span>${esc(t.pos_alias || t.model || t.serial_number)} <span class="ws-id">${esc(t.serial_number)}${t.nlpa ? ' (' + esc(t.nlpa) + ')' : ''}</span></span></label>`).join('')
     ).join('') : '<p class="ws-empty">Aucun TPE n\'a encore transmis de transaction.</p>';
 
     document.getElementById('modalTitle').textContent = wsEditing.id ? 'Modifier l\'espace' : 'Nouvel espace de travail';
@@ -2048,7 +2056,9 @@ const App = (() => {
     data.terminals.forEach(t => {
       const opt = document.createElement('option');
       opt.value = t.serial_number;
-      opt.textContent = t.pos_alias || t.model || t.serial_number;
+      // Le modele seul (A920PRO) ne distingue pas les TPE : NLPA entre
+      // parentheses puis numero de serie.
+      opt.textContent = terminalName(t) + (t.serial_number && terminalName(t) !== t.serial_number ? ' · ' + t.serial_number : '');
       termSelect.appendChild(opt);
     });
   }
@@ -2967,7 +2977,7 @@ const App = (() => {
     chartTerminals = new Chart(document.getElementById('chartTerminals'), {
       type: 'bar',
       data: {
-        labels: terminals.map(t => t.pos_alias || t.model || t.serial_number),
+        labels: terminals.map(t => terminalName(t)),
         datasets: [{
           label: 'Transactions',
           data: terminals.map(t => t.count),
@@ -2991,7 +3001,7 @@ const App = (() => {
     renderChartTable('tableTerminals',
       ['Terminal', 'N. serie', 'Transactions', 'Montant net'],
       terminals.map(t => [
-        t.pos_alias || t.model || t.serial_number, t.serial_number, t.count, formatAmount(t.amount)
+        terminalName(t), t.serial_number, t.count, formatAmount(t.amount)
       ]));
   }
 

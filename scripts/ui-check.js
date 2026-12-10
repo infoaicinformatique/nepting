@@ -44,7 +44,7 @@ const tx = (uuid, status, amount) => ({
   uuid, transaction_status: status, transaction_type: 'DEBIT',
   amount, tips_amount: 0, date_time: '20260902120000',
   scheme: 'CB', mean_of_payment: '541333......1513', input_mode: 'EMV_CONTACTLESS',
-  serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir',
+  serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '008',
   merchant: 'Brasserie', authorisation_number: '046512'
 });
 
@@ -65,7 +65,7 @@ const ROUTES = {
   '/api/filters': {
     types: ['DEBIT', 'REFUND'],
     schemes: ['CB', 'VISA'],
-    terminals: [{ serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir' }]
+    terminals: [{ serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '<s>008' }]
   },
   '/api/transactions': {
     transactions: [tx('u1', 'ACCEPTED', 2680), tx('u2', 'REFUSED', 1290), tx('u3', 'ACCEPTED', 860)],
@@ -115,7 +115,7 @@ const ROUTES = {
     { scheme: 'MASTERCARD', count: 12, amount: 38450 }
   ],
   '/api/stats/terminals': [
-    { serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', count: 34, amount: 90000, last_transaction: '20260902120000' },
+    { serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '008', count: 34, amount: 90000, last_transaction: '20260902120000' },
     { serial_number: 'SN2', model: 'Saturn1000F2', pos_alias: 'Terrasse', count: 18, amount: 50000, last_transaction: '20260902061200' }
   ],
   '/api/merchants': [{ id: 1, merchant_id: '24*****06', label: 'Brasserie du Port' }],
@@ -298,6 +298,11 @@ setTimeout(() => {
     $$('#txBody .status-ok').length === 2 && $$('#txBody .status-ko').length === 1);
   check('aucune ancienne etiquette de statut', $$('#txBody .badge-accepted, #txBody .badge-refused').length === 0);
   check('montants alignes a droite', $$('#txBody td.amount').length >= 3);
+  // NLPA entre parentheses apres le nom du TPE, dans la liste et le filtre.
+  check('colonne Terminal : NLPA entre parentheses', /Comptoir \(008\)/.test($('#txBody').textContent));
+  check('filtre Terminal : NLPA puis numero de serie, echappe',
+    [...$('#filterTerminal').options].some(o => o.textContent === 'Comptoir (<s>008) · SN1'),
+    [...$('#filterTerminal').options].map(o => o.textContent).join(' | '));
 
   // --- 5. Puces de filtres ---
   check('aucune puce sans filtre actif', $('#filterChips').hidden);
@@ -335,6 +340,10 @@ setTimeout(() => {
         // --- 7. Graphiques ---
         const byId = Object.fromEntries(charts.map(c => [c.id, c.config]));
         check('trois graphiques construits', charts.length === 3, charts.length + ' graphique(s)');
+        check('terminaux : NLPA entre parentheses (graphique et tableau)',
+          byId.chartTerminals && byId.chartTerminals.data.labels[0] === 'Comptoir (008)' &&
+          /Comptoir \(008\)/.test($('#tableTerminals').textContent),
+          byId.chartTerminals && byId.chartTerminals.data.labels.join(' | '));
         check('reseaux : barres horizontales et non anneau',
           byId.chartSchemes && byId.chartSchemes.type === 'bar' &&
           byId.chartSchemes.options.indexAxis === 'y',
@@ -499,6 +508,8 @@ setTimeout(() => {
                         check('editeur : commercants et TPE a cocher',
                           $$('#modalBody input[name="wsMerchant"]').length === 1 &&
                           $$('#modalBody input[name="wsTerminal"]').length >= 1);
+                        check('editeur : NLPA entre parentheses apres le numero de serie, echappe',
+                          $$('#modalBody .ws-id').some(e => e.textContent === 'SN1 (<s>008)') && !$('#modalBody s'));
                         check('editeur : listes lues sans l\'espace actif',
                           fetched.filter(u => u.startsWith('/api/filters')).some(u => !/ws[mt]=/.test(u)));
 
