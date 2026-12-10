@@ -23,3 +23,8 @@
 #nepting-admin .nepting-report-users { max-width: 640px; }
 #nepting-admin .nepting-report-warn { margin: 6px 0 0; padding: 0; list-style: none; color: var(--color-warning-text, var(--color-warning)); }
 #nepting-admin .nepting-report-warn .nepting-report-last { color: var(--color-text-maxcontrast); }
+/* Case a cocher native (pas la classe "checkbox" de Nextcloud, qui place
+   la vraie case hors de l'ecran) : le style global des input (largeur,
+   hauteur minimale) est neutralise. */
+#nepting-admin .nepting-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+#nepting-admin .nepting-check input[type=checkbox] { width: 18px; height: 18px; min-height: 0; margin: 0; cursor: pointer; accent-color: var(--color-primary-element); }
