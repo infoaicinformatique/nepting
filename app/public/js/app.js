@@ -1429,6 +1429,8 @@ const App = (() => {
   // caractere devient "?". Largeurs Helvetica approchees (chiffres et
   // ponctuation exacts) pour aligner les montants a droite et couper les
   // textes trop longs.
+  // Porte en PHP pour les pieces jointes du rapport quotidien
+  // (ReportBuilder::pdf() et ::csv() de l'app Nextcloud) : garder alignes.
   const WIN_ANSI_EXTRA = { '€': 0x80, '‚': 0x82, '„': 0x84, '…': 0x85, '‘': 0x91, '’': 0x92, '“': 0x93,
     '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97, 'œ': 0x9C, 'Œ': 0x8C, 'Ÿ': 0x9F, '\u202f': 0x20, '\u00a0': 0x20 };
   function pdfEncode(s) {

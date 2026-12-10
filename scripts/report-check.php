@@ -19,6 +19,10 @@ if (isset($argv[1])) {
 	$p = RB::period(new DateTimeImmutable('now'));
 	$r = RB::build(json_decode(file_get_contents($argv[1]), true));
 	file_put_contents($argv[2], RB::html($r, $p, 'Test', 'https://exemple/apps/nepting/'));
+	// Pieces jointes a cote du HTML : out.html -> out.pdf, out.csv.
+	$base = preg_replace('/\.html$/', '', $argv[2]);
+	file_put_contents($base . '.pdf', RB::pdf($r, $p));
+	file_put_contents($base . '.csv', RB::csv($r));
 	echo RB::subject($p) . "\n" . RB::text($r, $p, 'Test', '');
 	exit(0);
 }
@@ -68,6 +72,41 @@ check('teintes des fusions', $green > 0 && $green % 7 === 0 && $blue > 0 && $blu
 	"$green / $blue");
 check('rapport vide signale', str_contains(RB::html(RB::build(['rows' => [], 'totals' => []]), $p, 'J', ''), 'Aucune transaction'));
 check('objet', RB::subject($p) === 'Nepting TPE – ventilation du 08/12 06:30 au 09/12 06:30', RB::subject($p));
+
+// Pieces jointes : memes lignes que le courriel, formats des exports du site.
+$csv = RB::csv($r);
+$csvLines = explode("\r\n", rtrim($csv, "\r\n"));
+check('CSV : BOM et entete', str_starts_with($csv, "\u{FEFF}Commerçant;Identifiant;Contrat;Transactions;Acceptees;Refusees;Encaissements;Remboursements;Net;Pourboires\r\n"));
+check('CSV : lignes, sous-totaux, total', count($csvLines) === 1 + 3 + 1 + 1 + 1 + 1
+	&& $csvLines[2] === '<b>Gina</b>;M1;CB / Visa / Mastercard (CB contact + VISA sans contact);3;3;0;45,00;0,00;45,00;2,00'
+	&& $csvLines[4] === '<b>Gina</b>;M1;Sous-total;5;5;0;110,00;0,00;110,00;2,00'
+	&& end($csvLines) === 'Total;;;8;7;1;200,00;0,00;200,00;2,00', implode(' | ', $csvLines));
+check('CSV : guillemets si ";"', str_contains(RB::csv(RB::build(['rows' => [$row('M9', 'A;B', 'CB/PISTE', 1, 100)], 'totals' => []])), '"A;B";M9;'));
+$pdf = RB::pdf($r, $p, new DateTimeImmutable('2026-12-09 06:30:05', new DateTimeZone('Europe/Paris')));
+check('PDF : en-tete et fin', str_starts_with($pdf, '%PDF-1.4') && str_ends_with($pdf, "%%EOF\n"));
+check('PDF : contenu du courriel', str_contains($pdf, '<b>Gina</b>  ·  M1') === false
+	&& str_contains($pdf, "<b>Gina</b>  \xB7  M1") && str_contains($pdf, '(Sous-total)') && str_contains($pdf, '(Total)')
+	&& str_contains($pdf, "\\(CB contact + VISA sans contact\\)") && str_contains($pdf, "45,00 \x80"));
+check('PDF : teintes Amex et CB', str_contains($pdf, '0.86 0.92 1 rg') && str_contains($pdf, '0.87 0.96 0.87 rg'));
+check('PDF : periode et pied', str_contains($pdf, "P\xE9riode : 08/12/2026 06:30 \x96 09/12/2026 06:30")
+	&& str_contains($pdf, "\xE9dit\xE9 le 09/12/2026 06:30:05 \xB7 page 1/1"));
+// Table xref : chaque decalage pointe bien sur son objet.
+preg_match_all('/^(\d{10}) 00000 n $/m', $pdf, $mm);
+$okx = count($mm[1]) > 0;
+foreach ($mm[1] as $i => $o) {
+	$okx = $okx && substr($pdf, (int)$o, strlen(($i + 1) . ' 0 obj')) === ($i + 1) . ' 0 obj';
+}
+check('PDF : table xref', $okx);
+// Beaucoup de commercants : plusieurs pages, aucun bloc coupe.
+$many = [];
+for ($i = 0; $i < 40; $i++) {
+	foreach (['CB/CONTACT', 'AMEX/CONTACT', 'CB/PISTE'] as $c) {
+		$many[] = $row('M' . $i, 'Commerce ' . $i, $c, 1, 1000 + $i);
+	}
+}
+$big = RB::pdf(RB::build(['rows' => $many, 'totals' => ['count' => 120]]), $p);
+check('PDF : pagination', preg_match('/page 1\/(\d+)/', $big, $pg) === 1 && (int)$pg[1] > 1, $pg[1] ?? '');
+check('PDF vide signale', str_contains(RB::pdf(RB::build(['rows' => [], 'totals' => []]), $p), 'Aucune transaction'));
 
 echo $fail === 0 ? "\nRAPPORT VALIDE\n" : "\n$fail ECHEC(S)\n";
 exit($fail === 0 ? 0 : 1);

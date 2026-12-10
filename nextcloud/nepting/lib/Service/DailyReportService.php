@@ -87,6 +87,13 @@ class DailyReportService {
 			$message->setSubject(ReportBuilder::subject($period));
 			$message->setHtmlBody(ReportBuilder::html($report, $period, $name, $link));
 			$message->setPlainBody(ReportBuilder::text($report, $period, $name, $link));
+			// Le meme contenu en pieces jointes, aux formats des exports PDF
+			// et CSV de la Ventilation : a classer ou a retraiter sans
+			// recopier le courriel.
+			$message->attach($this->mailer->createAttachment(ReportBuilder::pdf($report, $period, $now),
+				ReportBuilder::fileName($period, 'pdf'), 'application/pdf'));
+			$message->attach($this->mailer->createAttachment(ReportBuilder::csv($report),
+				ReportBuilder::fileName($period, 'csv'), 'text/csv; charset=utf-8'));
 			$failed = $this->mailer->send($message);
 			if ($failed) {
 				return 'echec : adresse refusee par le serveur de messagerie';

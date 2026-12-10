@@ -7,7 +7,7 @@
     <description><![CDATA[Affiche dans Nextcloud le tableau de bord du backoffice Nepting (transactions, remises, statistiques).
 
 Chaque utilisateur ne voit que les commerçants que l'administrateur lui attribue, par groupe ou par compte (LDAP compris). Un rapport quotidien par e-mail peut être envoyé à 6 h 30 aux collaborateurs choisis par l'administrateur. Le serveur Nextcloud relaie les lectures vers le backoffice : le navigateur ne le contacte jamais directement.]]></description>
-    <version>1.4.9</version>
+    <version>1.4.10</version>
     <licence>agpl</licence>
     <author mail="info@aic-informatique.net">AIC Informatique</author>
     <namespace>Nepting</namespace>

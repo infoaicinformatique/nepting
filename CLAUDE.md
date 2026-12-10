@@ -102,7 +102,9 @@ syntaxique minimale. En local sans Docker, le serveur exige
 - **Rapport quotidien** (app Nextcloud) : `ReportBuilder::MERGES`,
   `TONES` et `contractLabel()` sont des copies de `BD_FAVORITE`,
   `BD_TONES` (+ couleurs d'impression de style.css) et `contractLabel()`
-  d'app.js : modifier les deux ensemble.
+  d'app.js : modifier les deux ensemble. Ses pieces jointes `pdf()` et
+  `csv()` portent `buildPdf()` / `exportBreakdownPdf()` et
+  `exportBreakdown()` : un changement de format des exports s'y reporte.
 - **Ventilations** : "contrat" = type de paiement (marque + mode de
   lecture, cle `PAYMENT_TYPE`), jamais `merchant_contract`. Les fusions de
   contrats sont un affichage cote client, les sommes restent celles du serveur.
