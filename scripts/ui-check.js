@@ -65,7 +65,7 @@ const ROUTES = {
   '/api/filters': {
     types: ['DEBIT', 'REFUND'],
     schemes: ['CB', 'VISA'],
-    terminals: [{ serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir' }]
+    terminals: [{ serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '<s>008' }]
   },
   '/api/transactions': {
     transactions: [tx('u1', 'ACCEPTED', 2680), tx('u2', 'REFUSED', 1290), tx('u3', 'ACCEPTED', 860)],
@@ -499,6 +499,8 @@ setTimeout(() => {
                         check('editeur : commercants et TPE a cocher',
                           $$('#modalBody input[name="wsMerchant"]').length === 1 &&
                           $$('#modalBody input[name="wsTerminal"]').length >= 1);
+                        check('editeur : NLPA entre parentheses apres le numero de serie, echappe',
+                          $$('#modalBody .ws-id').some(e => e.textContent === 'SN1 (<s>008)') && !$('#modalBody s'));
                         check('editeur : listes lues sans l\'espace actif',
                           fetched.filter(u => u.startsWith('/api/filters')).some(u => !/ws[mt]=/.test(u)));
 

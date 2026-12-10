@@ -662,7 +662,7 @@ const App = (() => {
     const terminalBoxes = groups.size ? [...groups.entries()].map(([g, list]) =>
       `<div class="ws-group-title">${esc(g)}</div>` + list.map(t => `
         <label class="ws-check"><input type="checkbox" name="wsTerminal" value="${esc(t.serial_number)}"${pickedT.has(t.serial_number) ? ' checked' : ''}>
-          <span>${esc(t.pos_alias || t.model || t.serial_number)} <span class="ws-id">${esc(t.serial_number)}</span></span></label>`).join('')
+          <span>${esc(t.pos_alias || t.model || t.serial_number)} <span class="ws-id">${esc(t.serial_number)}${t.nlpa ? ' (' + esc(t.nlpa) + ')' : ''}</span></span></label>`).join('')
     ).join('') : '<p class="ws-empty">Aucun TPE n\'a encore transmis de transaction.</p>';
 
     document.getElementById('modalTitle').textContent = wsEditing.id ? 'Modifier l\'espace' : 'Nouvel espace de travail';

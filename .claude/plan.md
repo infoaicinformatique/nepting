@@ -165,7 +165,8 @@ TPE reels) : il est lu sur le ticket commercant, en tete de la ligne
 sur un ticket Amex, sans remise), par `ticketNlpa()` a l'ingestion,
 colonne `nlpa` ; reprise unique des transactions anterieures au demarrage
 (`app_settings.nlpa_backfill_v2`). L'alias, s'il existe, passe
-dans le detail.
+dans le detail. L'editeur d'espaces de travail affiche aussi
+"numero de serie (NLPA)" (`nlpa` dans `/api/filters`).
 **Clic sur une ligne** (contrat, fusion, sous-total, total) : ses
 transactions dans la fenetre modale (`openBreakdownDrill`, descripteurs
 `bdDrills` poses au rendu : groupe, types de la ligne ou de la fusion,

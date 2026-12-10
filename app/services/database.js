@@ -1082,7 +1082,7 @@ function getFilterOptions() {
   const schemes = db.prepare('SELECT DISTINCT scheme FROM visible_transactions WHERE scheme IS NOT NULL ORDER BY scheme').all();
   const terminals = db.prepare(`
     SELECT serial_number, MAX(model) as model, MAX(pos_alias) as pos_alias,
-           MAX(id_merchant) as id_merchant, MAX(merchant) as merchant
+           MAX(id_merchant) as id_merchant, MAX(merchant) as merchant, MAX(nlpa) as nlpa
     FROM visible_transactions
     WHERE serial_number IS NOT NULL
     GROUP BY serial_number
@@ -1092,9 +1092,10 @@ function getFilterOptions() {
     types: types.map(r => r.transaction_type),
     schemes: schemes.map(r => r.scheme),
     // id_merchant / merchant : regroupement par commercant dans l'editeur
-    // d'espaces de travail.
+    // d'espaces de travail ; nlpa (lu sur le ticket) : affiche a cote du
+    // numero de serie pour reconnaitre un TPE, comme dans la Ventilation.
     terminals: terminals.map(r => ({ serial_number: r.serial_number, model: r.model, pos_alias: r.pos_alias,
-      id_merchant: r.id_merchant, merchant: r.merchant }))
+      id_merchant: r.id_merchant, merchant: r.merchant, nlpa: r.nlpa }))
   };
 }
 
