@@ -115,7 +115,7 @@ const ROUTES = {
     { scheme: 'MASTERCARD', count: 12, amount: 38450 }
   ],
   '/api/stats/terminals': [
-    { serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', count: 34, amount: 90000, last_transaction: '20260902120000' },
+    { serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '008', count: 34, amount: 90000, last_transaction: '20260902120000' },
     { serial_number: 'SN2', model: 'Saturn1000F2', pos_alias: 'Terrasse', count: 18, amount: 50000, last_transaction: '20260902061200' }
   ],
   '/api/merchants': [{ id: 1, merchant_id: '24*****06', label: 'Brasserie du Port' }],
@@ -340,6 +340,10 @@ setTimeout(() => {
         // --- 7. Graphiques ---
         const byId = Object.fromEntries(charts.map(c => [c.id, c.config]));
         check('trois graphiques construits', charts.length === 3, charts.length + ' graphique(s)');
+        check('terminaux : NLPA entre parentheses (graphique et tableau)',
+          byId.chartTerminals && byId.chartTerminals.data.labels[0] === 'Comptoir (008)' &&
+          /Comptoir \(008\)/.test($('#tableTerminals').textContent),
+          byId.chartTerminals && byId.chartTerminals.data.labels.join(' | '));
         check('reseaux : barres horizontales et non anneau',
           byId.chartSchemes && byId.chartSchemes.type === 'bar' &&
           byId.chartSchemes.options.indexAxis === 'y',

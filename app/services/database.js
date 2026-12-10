@@ -909,6 +909,8 @@ function getStatsTerminals() {
       COALESCE(serial_number, 'INCONNU') as serial_number,
       COALESCE(model, '') as model,
       COALESCE(pos_alias, '') as pos_alias,
+      -- NLPA lu sur le ticket : distingue des TPE de meme modele.
+      MAX(nlpa) as nlpa,
       COUNT(*) as count,
       SUM(${NET_AMOUNT}) as amount,
       MAX(date_time) as last_transaction

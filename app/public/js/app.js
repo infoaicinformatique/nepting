@@ -2977,7 +2977,7 @@ const App = (() => {
     chartTerminals = new Chart(document.getElementById('chartTerminals'), {
       type: 'bar',
       data: {
-        labels: terminals.map(t => t.pos_alias || t.model || t.serial_number),
+        labels: terminals.map(t => terminalName(t)),
         datasets: [{
           label: 'Transactions',
           data: terminals.map(t => t.count),
@@ -3001,7 +3001,7 @@ const App = (() => {
     renderChartTable('tableTerminals',
       ['Terminal', 'N. serie', 'Transactions', 'Montant net'],
       terminals.map(t => [
-        t.pos_alias || t.model || t.serial_number, t.serial_number, t.count, formatAmount(t.amount)
+        terminalName(t), t.serial_number, t.count, formatAmount(t.amount)
       ]));
   }
 
