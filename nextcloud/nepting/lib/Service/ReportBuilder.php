@@ -283,7 +283,7 @@ class ReportBuilder {
 		'“' => 0x93, '”' => 0x94, '•' => 0x95, '–' => 0x96, '—' => 0x97, 'œ' => 0x9C, 'Œ' => 0x8C, 'Ÿ' => 0x9F,
 		"\u{202F}" => 0x20, "\u{00A0}" => 0x20];
 
-	private const HELV_W = [' ' => 278, ',' => 278, '.' => 278, '-' => 333, '/' => 278, ':' => 278, '(' => 333,
+	private const HELV_W = [' ' => 278, "\u{202F}" => 278, "\u{00A0}" => 278, ',' => 278, '.' => 278, '-' => 333, '/' => 278, ':' => 278, '(' => 333,
 		')' => 333, '€' => 556, '#' => 556, '°' => 400, 'i' => 222, 'l' => 222, 'j' => 222, 't' => 278, 'f' => 278,
 		'r' => 333, 'I' => 278, 'm' => 833, 'w' => 722, 'M' => 833, 'W' => 944];
 
@@ -332,7 +332,8 @@ class ReportBuilder {
 	public static function pdf(array $report, array $period, ?\DateTimeImmutable $now = null): string {
 		$W = 842; $H = 595; $M = 36; $SIZE = 8; $ROW = 13; $gap = 6;
 		$f = fn (float $v): string => number_format($v, 2, '.', '');
-		$amount = fn (int $c): string => str_replace('.', ',', number_format($c / 100, 2, '.', '')) . ' €';
+		// Comme formatAmount() d'app.js : milliers separes (espace en PDF).
+		$amount = fn (int $c): string => ($c < 0 ? '-' : '') . number_format(abs($c) / 100, 2, ',', "\u{202F}") . ' €';
 		$nums = fn (array $r): array => [(string)$r['count'], (string)$r['accepted'], (string)$r['refused'],
 			$amount($r['debit']), $r['refund'] ? $amount($r['refund']) : '-', $amount($r['net']),
 			$r['tips'] ? $amount($r['tips']) : '-'];
