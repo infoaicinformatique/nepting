@@ -356,9 +356,14 @@ const App = (() => {
 
   // --- Helpers ---
 
+  // Separateur de milliers (espace fine insecable, comme le rapport par
+  // e-mail) : avant, "10403,84 EUR" se lisait mal dans les tableaux. Le PDF
+  // la rend par une espace (pdfEncode) ; le CSV garde ses propres nombres
+  // sans separateur, pour Excel.
   function formatAmount(centimes) {
     if (centimes == null) return '-';
-    return (centimes / 100).toFixed(2).replace('.', ',') + ' \u20AC';
+    const [int, dec] = (Math.abs(centimes) / 100).toFixed(2).split('.');
+    return (centimes < 0 ? '-' : '') + int.replace(/\B(?=(\d{3})+(?!\d))/g, '\u202F') + ',' + dec + ' \u20AC';
   }
 
   function formatDate(dt) {
@@ -1443,7 +1448,7 @@ const App = (() => {
     }
     return out.replace(/[\\()]/g, m => '\\' + m);
   }
-  const HELV_W = { ' ': 278, ',': 278, '.': 278, '-': 333, '/': 278, ':': 278, '(': 333, ')': 333, '€': 556,
+  const HELV_W = { ' ': 278, '\u202f': 278, '\u00a0': 278, ',': 278, '.': 278, '-': 333, '/': 278, ':': 278, '(': 333, ')': 333, '€': 556,
     '#': 556, '°': 400, 'i': 222, 'l': 222, 'j': 222, 't': 278, 'f': 278, 'r': 333, 'I': 278, 'm': 833,
     'w': 722, 'M': 833, 'W': 944 };
   function textWidth(s, size, bold) {
@@ -2919,7 +2924,7 @@ const App = (() => {
       dailyData.map(d => [
         d.day.slice(6, 8) + '/' + d.day.slice(4, 6) + '/' + d.day.slice(0, 4),
         d.accepted, d.refused, d.count
-      ]));
+      ]), [1, 2, 3]);
 
     // --- Repartition par reseau : barres horizontales ---
     // Comparer quatre a six parts se fait mieux le long d'un axe commun que sur
@@ -2970,7 +2975,7 @@ const App = (() => {
         s.scheme, s.count,
         (s.count / schemeTotal * 100).toFixed(1).replace('.', ',') + ' %',
         formatAmount(s.amount)
-      ]));
+      ]), [1, 2, 3]);
 
     // --- Activite par terminal : barres horizontales ---
     // Une seule serie : une seule couleur pour toutes les barres, et pas de
@@ -3004,22 +3009,25 @@ const App = (() => {
       ['Terminal', 'N. serie', 'Transactions', 'Montant net'],
       terminals.map(t => [
         terminalName(t), t.serial_number, t.count, formatAmount(t.amount)
-      ]));
+      ]), [2, 3]);
   }
 
   // Jumeau tabulaire de chaque graphique : aucune valeur n'est accessible
   // uniquement par la couleur ou par une infobulle.
-  function renderChartTable(id, headers, rows) {
+  // numeric : indices des colonnes chiffrees, alignees a droite (montants,
+  // nombres, parts) pour se lire en colonne.
+  function renderChartTable(id, headers, rows, numeric = []) {
     const container = document.getElementById(id);
     if (!container) return;
     if (rows.length === 0) {
       container.innerHTML = '<p style="font-size:13px;color:var(--text-dim)">Aucune donnee</p>';
       return;
     }
+    const cls = i => (numeric.includes(i) ? ' class="amount"' : '');
     container.innerHTML = '<table><thead><tr>' +
-      headers.map(h => `<th>${esc(h)}</th>`).join('') +
+      headers.map((h, i) => `<th${cls(i)}>${esc(h)}</th>`).join('') +
       '</tr></thead><tbody>' +
-      rows.map(r => '<tr>' + r.map(c => `<td>${esc(c)}</td>`).join('') + '</tr>').join('') +
+      rows.map(r => '<tr>' + r.map((c, i) => `<td${cls(i)}>${esc(c)}</td>`).join('') + '</tr>').join('') +
       '</tbody></table>';
   }
 
