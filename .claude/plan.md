@@ -488,7 +488,12 @@ recoit tout) :
   `contractLabel()` d'app.js : les garder alignes), teintes `TONES` (Amex
   bleu, CB / Visa / Mastercard vert, couleurs d'impression de la
   Ventilation), HTML a styles en ligne et
-  version texte. Verifie par `php scripts/report-check.php` (CI).
+  version texte, plus deux pieces jointes (app 1.4.10) au meme contenu :
+  `pdf()` (portage de `buildPdf()` / `exportBreakdownPdf()` d'app.js : A4
+  paysage, Helvetica WinAnsi, commercant en bloc insecable, teintes, pied
+  "page x/y") et `csv()` (format d'`exportBreakdown()` : BOM, ";", virgule
+  decimale, sous-totaux, total), nommees
+  `ventilation-contrats-merchant-<from>-<to>.pdf|csv`. Verifie par `php scripts/report-check.php` (CI).
 - Reglages : `report_enabled`, `report_recipients` (uid), avertissement a
   l'ecran pour un destinataire sans e-mail ou sans commercant ; bouton
   "M'envoyer un apercu maintenant" (`admin#reportTest`) qui envoie le

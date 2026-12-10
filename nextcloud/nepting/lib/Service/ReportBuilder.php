@@ -240,4 +240,259 @@ class ReportBuilder {
 		}
 		return $out . ($link !== '' ? "\nTableau de bord : " . $link . "\n" : '');
 	}
+
+	/** Nom des pieces jointes, comme les exports de la Ventilation. */
+	public static function fileName(array $period, string $ext): string {
+		return 'ventilation-contrats-merchant-' . $period['from'] . '-' . $period['to'] . '.' . $ext;
+	}
+
+	private static function partsLabel(array $l): string {
+		return $l['label'] . ($l['merged'] && $l['parts'] ? ' (' . implode(' + ', $l['parts']) . ')' : '');
+	}
+
+	/**
+	 * CSV joint au rapport : meme format que l'export CSV de la Ventilation
+	 * par ID commercant (exportBreakdown() d'app.js) : BOM UTF-8, ";",
+	 * virgule decimale, une ligne par contrat, sous-total par commercant,
+	 * total. Avant, le rapport n'existait que dans le corps du courriel.
+	 */
+	public static function csv(array $report): string {
+		$cell = function ($v): string {
+			$t = (string)$v;
+			return preg_match('/[";\n\r]/', $t) ? '"' . str_replace('"', '""', $t) . '"' : $t;
+		};
+		$eu = fn (int $c): string => str_replace('.', ',', number_format($c / 100, 2, '.', ''));
+		$nums = fn (array $r): array => [$r['count'], $r['accepted'], $r['refused'], $eu($r['debit']),
+			$eu($r['refund']), $eu($r['net']), $eu($r['tips'])];
+		$lines = [['Commerçant', 'Identifiant', 'Contrat', 'Transactions', 'Acceptees', 'Refusees',
+			'Encaissements', 'Remboursements', 'Net', 'Pourboires']];
+		foreach ($report['groups'] as $g) {
+			foreach ($g['lines'] as $l) {
+				$lines[] = array_merge([$g['label'], $g['key'], self::partsLabel($l)], $nums($l));
+			}
+			$lines[] = array_merge([$g['label'], $g['key'], 'Sous-total'], $nums($g['sub']));
+		}
+		$lines[] = array_merge(['Total', '', ''], $nums($report['totals']));
+		return "\u{FEFF}" . implode("\r\n", array_map(fn ($l) => implode(';', array_map($cell, $l)), $lines)) . "\r\n";
+	}
+
+	// --- PDF : portage de buildPdf() d'app.js (memes mesures, memes
+	// teintes, memes blocs insecables), sans bibliotheque. Garder aligne. ---
+
+	private const WIN_ANSI_EXTRA = ['€' => 0x80, '‚' => 0x82, '„' => 0x84, '…' => 0x85, '‘' => 0x91, '’' => 0x92,
+		'“' => 0x93, '”' => 0x94, '•' => 0x95, '–' => 0x96, '—' => 0x97, 'œ' => 0x9C, 'Œ' => 0x8C, 'Ÿ' => 0x9F,
+		"\u{202F}" => 0x20, "\u{00A0}" => 0x20];
+
+	private const HELV_W = [' ' => 278, ',' => 278, '.' => 278, '-' => 333, '/' => 278, ':' => 278, '(' => 333,
+		')' => 333, '€' => 556, '#' => 556, '°' => 400, 'i' => 222, 'l' => 222, 'j' => 222, 't' => 278, 'f' => 278,
+		'r' => 333, 'I' => 278, 'm' => 833, 'w' => 722, 'M' => 833, 'W' => 944];
+
+	private const PDF_TINTS = ['Amex' => '0.86 0.92 1', 'CB / Visa / Mastercard' => '0.87 0.96 0.87'];
+
+	/** UTF-8 -> chaine PDF WinAnsi echappee ; tout autre caractere devient "?". */
+	private static function pdfEncode(string $s): string {
+		$out = '';
+		foreach (mb_str_split($s) as $ch) {
+			$code = mb_ord($ch, 'UTF-8');
+			if (isset(self::WIN_ANSI_EXTRA[$ch])) {
+				$out .= chr(self::WIN_ANSI_EXTRA[$ch]);
+			} elseif (($code >= 0x20 && $code < 0x7F) || ($code >= 0xA0 && $code <= 0xFF)) {
+				$out .= chr($code);
+			} else {
+				$out .= '?';
+			}
+		}
+		return strtr($out, ['\\' => '\\\\', '(' => '\\(', ')' => '\\)']);
+	}
+
+	private static function textWidth(string $s, float $size, bool $bold): float {
+		$w = 0;
+		foreach (mb_str_split($s) as $ch) {
+			$w += self::HELV_W[$ch] ?? (ctype_digit($ch) ? 556 : (preg_match('/^[A-Z]$/', $ch) ? 667 : 556));
+		}
+		return $w * $size / 1000 * ($bold ? 1.05 : 1);
+	}
+
+	private static function fitText(string $s, float $width, float $size, bool $bold): string {
+		if (self::textWidth($s, $size, $bold) <= $width) {
+			return $s;
+		}
+		while (mb_strlen($s) > 1 && self::textWidth($s . '…', $size, $bold) > $width) {
+			$s = mb_substr($s, 0, -1);
+		}
+		return $s . '…';
+	}
+
+	/**
+	 * PDF joint au rapport : meme mise en page que l'export PDF de la
+	 * Ventilation par ID commercant (A4 paysage, entete de tableau repete,
+	 * commercant en bloc insecable, teintes des fusions, sous-totaux grises,
+	 * total sous un trait epais, pied "page x/y").
+	 */
+	public static function pdf(array $report, array $period, ?\DateTimeImmutable $now = null): string {
+		$W = 842; $H = 595; $M = 36; $SIZE = 8; $ROW = 13; $gap = 6;
+		$f = fn (float $v): string => number_format($v, 2, '.', '');
+		$amount = fn (int $c): string => str_replace('.', ',', number_format($c / 100, 2, '.', '')) . ' €';
+		$nums = fn (array $r): array => [(string)$r['count'], (string)$r['accepted'], (string)$r['refused'],
+			$amount($r['debit']), $r['refund'] ? $amount($r['refund']) : '-', $amount($r['net']),
+			$r['tips'] ? $amount($r['tips']) : '-'];
+		$columns = [['label' => 'Contrat', 'width' => 340, 'right' => false]];
+		foreach (['Trans.', 'Acceptées', 'Refusées', 'Encaissements', 'Rembours.', 'Net', 'Pourboires'] as $l) {
+			$columns[] = ['label' => $l, 'width' => $l === 'Trans.' ? 40 : (mb_strlen($l) > 9 ? 66 : 54), 'right' => true];
+		}
+
+		// Lignes, comme exportBreakdownPdf() pour un seul niveau (commercant).
+		$rows = [];
+		$anyMerged = false;
+		foreach ($report['groups'] as $i => $g) {
+			if ($i) {
+				$rows[] = ['spacer' => true];
+			}
+			$ident = $g['key'] === '' || $g['key'] === $g['label'] ? '' : '  ·  ' . $g['key'];
+			$rows[] = ['span' => ($g['label'] !== '' ? $g['label'] : '—') . $ident
+				. ($g['detail'] !== '' && $g['detail'] !== $g['key'] ? '  ·  ' . $g['detail'] : ''),
+				'bold' => true, 'rule' => count($rows) > 0, 'keep' => 2 + count($g['lines'])];
+			foreach ($g['lines'] as $l) {
+				$anyMerged = $anyMerged || $l['merged'];
+				$rows[] = ['cells' => array_merge(['   ' . self::partsLabel($l)], $nums($l)),
+					'tint' => $l['merged'] ? (self::PDF_TINTS[$l['label']] ?? null) : null];
+			}
+			$rows[] = ['cells' => array_merge(['Sous-total'], $nums($g['sub'])), 'bold' => true, 'fill' => true];
+		}
+		if ($rows) {
+			$rows[] = ['cells' => array_merge(['Total'], $nums($report['totals'])), 'bold' => true, 'fill' => true, 'rule' => true];
+		}
+		$t = $report['totals'];
+		$lines = ['Ventilation par contrat, par ID commerçant (favori)' . ($anyMerged ? ' · fusions appliquées' : ''),
+			'Période : ' . $period['start']->format('d/m/Y H:i') . ' – ' . $period['end']->format('d/m/Y H:i'),
+			$t['count'] . ' transaction' . ($t['count'] !== 1 ? 's' : '') . ' · net ' . $amount($t['net'])];
+		$now = ($now ?? new \DateTimeImmutable('now'))->setTimezone(new \DateTimeZone(self::TIMEZONE));
+		$footer = 'Nepting TPE · édité le ' . $now->format('d/m/Y H:i:s');
+
+		$tableWidth = array_sum(array_column($columns, 'width')) + $gap * (count($columns) - 1);
+		$scale = min(1, ($W - 2 * $M) / $tableWidth);
+		$xs = [];
+		$x = $M;
+		foreach ($columns as $c) {
+			$xs[] = $x;
+			$x += $c['width'] * $scale + $gap * $scale;
+		}
+		$pages = [];
+		$ops = [];
+		$y = 0.0;
+		$txt = function (string $font, float $size, float $tx, float $ty, string $s) use (&$ops, $f): void {
+			$ops[] = 'BT /' . $font . ' ' . $size . ' Tf ' . $f($tx) . ' ' . $f($ty) . ' Td (' . self::pdfEncode($s) . ') Tj ET';
+		};
+		$cellText = function (array $c, int $i, float $ty, string $s, bool $bold) use ($txt, $xs, $scale, $SIZE): void {
+			$cw = $c['width'] * $scale;
+			$v = self::fitText($s, $cw, $SIZE, $bold);
+			$tx = $c['right'] ? $xs[$i] + $cw - self::textWidth($v, $SIZE, $bold) : $xs[$i];
+			$txt($bold ? 'F2' : 'F1', $SIZE, $tx, $ty, $v);
+		};
+		$band = function (string $color) use (&$ops, &$y, $f, $M, $W, $ROW): void {
+			array_push($ops, $color, $M . ' ' . $f($y - 4) . ' ' . $f($W - 2 * $M) . ' ' . $ROW . ' re f', '0 g');
+		};
+		$header = function () use (&$y, $band, $columns, $cellText, $ROW): void {
+			$band('0.95 g');
+			foreach ($columns as $i => $c) {
+				$cellText($c, $i, $y, $c['label'], true);
+			}
+			$y -= $ROW;
+		};
+		$newPage = function (bool $first) use (&$ops, &$pages, &$y, $txt, $header, $lines, $H, $M): void {
+			if ($ops) {
+				$pages[] = $ops;
+			}
+			$ops = [];
+			$y = (float)($H - $M);
+			if ($first) {
+				$txt('F2', 13, $M, $y - 4, 'Ventilation');
+				$y -= 22;
+				foreach ($lines as $l) {
+					$txt('F1', 9, $M, $y, $l);
+					$y -= 13;
+				}
+				$y -= 6;
+			}
+			$header();
+		};
+		$newPage(true);
+		if (!$rows) {
+			$txt('F1', $SIZE, $M, $y, 'Aucune transaction sur la période.');
+		}
+		$LIMIT = $M + 24;
+		$PAGE_TOP = $H - $M - $ROW;
+		$fits = fn (float $top, int $k): bool => $top - ($k - 1) * $ROW >= $LIMIT;
+		foreach ($rows as $idx => $row) {
+			if (!empty($row['spacer'])) {
+				$k = $rows[$idx + 1]['keep'] ?? 1;
+				if (!$fits($y - $ROW, $k) && $fits($PAGE_TOP, $k)) {
+					$newPage(false);
+				} else {
+					$y -= $ROW;
+				}
+				continue;
+			}
+			$keep = $row['keep'] ?? 0;
+			if ($keep && $y < $PAGE_TOP && !$fits($y, $keep) && $fits($PAGE_TOP, $keep)) {
+				$newPage(false);
+			}
+			if ($y < $LIMIT) {
+				$newPage(false);
+			}
+			$atTop = $y >= $PAGE_TOP;
+			$bold = !empty($row['bold']);
+			if (!empty($row['fill'])) {
+				$band('0.95 g');
+			}
+			if (!empty($row['tint'])) {
+				$band($row['tint'] . ' rg');
+			}
+			if (!empty($row['rule']) && !$atTop) {
+				array_push($ops, '0.2 G 1.6 w', $M . ' ' . $f($y + $ROW - 4) . ' m ' . ($W - $M) . ' ' . $f($y + $ROW - 4) . ' l S', '0 G');
+			}
+			if (isset($row['span'])) {
+				$txt($bold ? 'F2' : 'F1', $SIZE, $M, $y, self::fitText($row['span'], $W - 2 * $M, $SIZE, $bold));
+			} else {
+				foreach ($columns as $i => $c) {
+					$cellText($c, $i, $y, $row['cells'][$i], $bold);
+				}
+			}
+			array_push($ops, '0.85 G 0.4 w', $M . ' ' . $f($y - 4) . ' m ' . ($W - $M) . ' ' . $f($y - 4) . ' l S', '0 G');
+			$y -= $ROW;
+		}
+		$pages[] = $ops;
+
+		// Objets : 1 catalogue, 2 pages, 3-4 polices, puis page + contenu.
+		$objs = [];
+		$kids = [];
+		$n = count($pages);
+		foreach ($pages as $i => $p) {
+			$p[] = 'BT /F1 7 Tf ' . $M . ' 20 Td (' . self::pdfEncode($footer . ' · page ' . ($i + 1) . '/' . $n) . ') Tj ET';
+			$content = implode("\n", $p);
+			$pageId = 5 + $i * 2;
+			$kids[] = $pageId . ' 0 R';
+			$objs[$pageId] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' . $W . ' ' . $H . '] '
+				. '/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ' . ($pageId + 1) . ' 0 R >>';
+			$objs[$pageId + 1] = '<< /Length ' . strlen($content) . " >>\nstream\n" . $content . "\nendstream";
+		}
+		$objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+		$objs[2] = '<< /Type /Pages /Kids [' . implode(' ', $kids) . '] /Count ' . $n . ' >>';
+		$objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+		$objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+		ksort($objs);
+		$out = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+		$offsets = [];
+		foreach ($objs as $id => $body) {
+			$offsets[$id] = strlen($out);
+			$out .= $id . " 0 obj\n" . $body . "\nendobj\n";
+		}
+		$xref = strlen($out);
+		$size = count($objs) + 1;
+		$out .= "xref\n0 " . $size . "\n0000000000 65535 f \n";
+		foreach ($offsets as $o) {
+			$out .= str_pad((string)$o, 10, '0', STR_PAD_LEFT) . " 00000 n \n";
+		}
+		return $out . "trailer\n<< /Size " . $size . " /Root 1 0 R >>\nstartxref\n" . $xref . "\n%%EOF\n";
+	}
 }
