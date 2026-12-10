@@ -24,6 +24,16 @@ class ReportBuilder {
 		['name' => 'Amex', 'schemes' => ['AMEX', 'AMERICAN_EXPRESS'], 'modes' => ['CONTACT', 'SANS_CONTACT']],
 	];
 
+	/**
+	 * Teintes des lignes fusionnees, comme la Ventilation (BD_TONES et
+	 * l'impression de style.css) : Amex en bleu, CB / Visa / Mastercard en
+	 * vert. Couleurs fixes (fond clair) : un e-mail n'a pas de theme.
+	 */
+	public const TONES = [
+		'CB / Visa / Mastercard' => ['bg' => '#ddf5dd', 'fg' => '#0a7a0a'],
+		'Amex' => ['bg' => '#dbe9ff', 'fg' => '#1c5cab'],
+	];
+
 	private const MODES = ['SANS_CONTACT' => 'sans contact', 'CONTACT' => 'contact', 'PISTE' => 'piste',
 		'SAISIE' => 'saisie manuelle', 'CHEQUE' => 'chèque'];
 
@@ -188,9 +198,12 @@ class ReportBuilder {
 						? ' <span style="font-weight:400;color:#777;font-size:12px">' . $e($g['detail']) . '</span>' : '')
 					. '</td></tr>';
 				foreach ($g['lines'] as $l) {
-					$h .= '<tr><td style="' . $tdl . '">' . $e($l['label'])
-						. ($l['merged'] ? '<br><span style="color:#888;font-size:11px">' . $e(implode(' + ', $l['parts'])) . '</span>' : '')
-						. '</td>' . $fig($l, '') . '</tr>';
+					// Teinte sur toute la ligne (fond), libelle dans la couleur foncee.
+					$tone = $l['merged'] ? (self::TONES[$l['label']] ?? null) : null;
+					$bg = $tone ? ';background:' . $tone['bg'] : '';
+					$h .= '<tr><td style="' . $tdl . $bg . ($tone ? ';color:' . $tone['fg'] . ';font-weight:600' : '') . '">' . $e($l['label'])
+						. ($l['merged'] ? '<br><span style="color:#666;font-weight:400;font-size:11px">' . $e(implode(' + ', $l['parts'])) . '</span>' : '')
+						. '</td>' . $fig($l, $bg) . '</tr>';
 				}
 				$h .= '<tr><td style="' . $tdl . ';font-weight:600;background:#f6f6f6">Sous-total</td>' . $fig($g['sub'], ';background:#f6f6f6') . '</tr>';
 				$first = false;

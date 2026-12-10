@@ -484,7 +484,9 @@ recoit tout) :
   et raisons d'omission seulement.
 - `Service/ReportBuilder` (PHP pur) : periode (06:30 la veille -> 06:29 le
   jour meme, comme le bouton favori ; a 06:30 ce service est complet), fusions et libelles (copies de `BD_FAVORITE` et
-  `contractLabel()` d'app.js : les garder alignes), HTML a styles en ligne et
+  `contractLabel()` d'app.js : les garder alignes), teintes `TONES` (Amex
+  bleu, CB / Visa / Mastercard vert, couleurs d'impression de la
+  Ventilation), HTML a styles en ligne et
   version texte. Verifie par `php scripts/report-check.php` (CI).
 - Reglages : `report_enabled`, `report_recipients` (uid), avertissement a
   l'ecran pour un destinataire sans e-mail ou sans commercant ; bouton
