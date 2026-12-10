@@ -185,8 +185,10 @@ function respond(url) {
   // Ventilation decoupee par contrat (mode par commercant, favori) : une
   // ligne par couple commercant / type de paiement.
   if (pathname === '/api/stats/breakdown' && /split=contract/.test(String(url))) {
-    const line = (contract, net) => ({ key: 'M1', label: '<i>Brasserie', detail: 'M1', contract,
-      count: 1, accepted: 1, refused: 0, debit: net, refund: 0, net, tips: 0 });
+    // Second niveau (commercant > TPE) : le TPE de chaque ligne en plus.
+    const sub = /sub=terminal/.test(String(url)) ? { sub_key: 'SN1', sub_label: '<u>SN1 (008)', sub_detail: 'Saturn' } : {};
+    const line = (contract, net) => Object.assign({ key: 'M1', label: '<i>Brasserie', detail: 'M1', contract,
+      count: 1, accepted: 1, refused: 0, debit: net, refund: 0, net, tips: 0 }, sub);
     body = {
       by: 'merchant', split: 'contract',
       rows: [line('CB/CONTACT', 1000), line('VISA/SANS_CONTACT', 500), line('AMEX/CONTACT', 300),
@@ -524,7 +526,10 @@ setTimeout(() => {
                           check('libelle echappe', !$('#bdBody b') && /<b>AMEX/.test($('#bdBody').textContent) && /CB sans contact/.test($('#bdBody').textContent));
                           check('part du net', /50,0 %/.test(bdRows[0].textContent));
                           check('ligne de total', /Total/.test($('#bdFoot').textContent) && /50,00/.test($('#bdFoot').textContent));
-                          check('periode envoyee au serveur', fetched.some(u => /\/api\/stats\/breakdown\?by=contract&from=\d{8}&to=\d{8}/.test(u)));
+                          // Periode par defaut : le service de 06:30 a 06:30.
+                          check('periode par defaut : service 06:30 -> 06:30', $('#bdPeriod').value === 'service' &&
+                            fetched.some(u => /\/api\/stats\/breakdown\?by=contract&from=\d{8}0630&to=\d{8}0629/.test(u)));
+                          check('fusion de l\'utilisateur sans teinte', !$('#bdBody .bd-tone-cb, #bdBody .bd-tone-amex'));
                           check('dates personnalisees masquees par defaut',
                             $$('#section-breakdown .bd-custom').every(f => f.hidden));
 
@@ -555,6 +560,12 @@ setTimeout(() => {
                           check('favori : periode affichee en heures',
                             /\d{2}\/\d{2}\/\d{4} 06:30 – \d{2}\/\d{2}\/\d{4} 06:30/.test($('#bdInfo').textContent), $('#bdInfo').textContent);
                           check('favori : titre', /favori/.test($('#bdTitle').textContent));
+                          const tone = cls => $$('#bdBody tr.' + cls).map(r => r.querySelector('td').textContent.trim());
+                          check('fusions appliquees : CB / Visa / Mastercard en vert, Amex en bleu',
+                            tone('bd-tone-cb').length === 1 && /^CB \/ Visa/.test(tone('bd-tone-cb')[0]) &&
+                            tone('bd-tone-amex').length === 1 && /^Amex/.test(tone('bd-tone-amex')[0]) &&
+                            $$('#bdBody tr.bd-line').filter(r => /bd-tone/.test(r.className)).length === 2,
+                            tone('bd-tone-cb').concat(tone('bd-tone-amex')).join(' | '));
                           const per = $('#bdPeriod');
                           per.value = 'month';
                           per.dispatchEvent(new window.Event('change'));
@@ -616,12 +627,65 @@ setTimeout(() => {
                         setTimeout(() => {
                           const totUrl = decodeURIComponent(fetched.find(u => u.startsWith('/api/stats/breakdown/transactions')) || '');
                           check('total : transactions sans filtre de type ni groupe', totUrl && !/contracts=/.test(totUrl) && !/key=/.test(totUrl), totUrl);
+                          window.document.querySelector('[data-action="closeModal"]').click();
+
+                          // Ventilation multiple : TPE puis commercant cliques, imbrication
+                          // toujours commercant > TPE ; "Tous les contrats" decoche.
+                          // (merchant deja actif : un clic l'enleve, un autre le remet.)
+                          fetched.length = 0;
+                          $('#bdBy [data-by="terminal"]').click();
+                          $('#bdBy [data-by="merchant"]').click();
+                          $('#bdBy [data-by="merchant"]').click();
+                        setTimeout(() => {
+                          const pressed = $$('#bdBy .seg-btn').filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.by);
+                          check('multi : commercant et TPE enfonces, pas "tous"', pressed.join(',') === 'merchant,terminal', pressed.join(','));
+                          const multiUrl = fetched.filter(u => u.startsWith('/api/stats/breakdown?')).pop() || '';
+                          check('multi : commercant > TPE demande au serveur', /by=merchant&sub=terminal&split=contract/.test(multiUrl), multiUrl);
+                          const sg = $('#bdBody tr.bd-subgroup.bd-d1');
+                          check('multi : TPE en sous-groupe du commercant, echappe',
+                            $$('#bdBody tr.bd-group').length === 1 && !!sg && /TPE/.test(sg.textContent) && /<u>SN1 \(008\)/.test(sg.textContent) && !$('#bdBody u'));
+                          check('multi : sous-totaux TPE et commercant',
+                            $$('#bdBody tr.bd-subtotal.bd-d1').length === 1 && $$('#bdBody tr.bd-subtotal.bd-d0').length === 1);
+                          check('multi : titre', /par ID commer.ant > TPE/.test($('#bdTitle').textContent), $('#bdTitle').textContent);
+                          fetched.length = 0;
+                          $('#bdBody tr.bd-line.bd-d1').click();
+                        setTimeout(() => {
+                          const subUrl = decodeURIComponent(fetched.find(u => u.startsWith('/api/stats/breakdown/transactions')) || '');
+                          check('multi : transactions de la ligne, commercant et TPE',
+                            /by=merchant/.test(subUrl) && /key=M1/.test(subUrl) && /sub=terminal/.test(subUrl) && /subkey=SN1/.test(subUrl), subUrl);
+                          window.document.querySelector('[data-action="closeModal"]').click();
+                          const avant2 = downloads.length;
+                          $('#section-breakdown [data-action="exportBreakdown"]').click();
+                        setTimeout(async () => {
+                          const csv2 = downloads.length > avant2 ? (await blobBytes(downloads[downloads.length - 1])).toString('utf8') : '';
+                          check('multi : CSV a deux niveaux',
+                            /Commer.ant;Identifiant ID commer.ant;TPE;Identifiant TPE;Contrat;/.test(csv2) && /<i>Brasserie;M1;<u>SN1 \(008\);SN1;Sous-total;/.test(csv2),
+                            JSON.stringify(csv2.slice(0, 200)));
+                          // PDF : sous-groupe TPE present.
+                          const avant3 = downloads.length;
+                          $('#section-breakdown [data-action="exportBreakdownPdf"]').click();
+                          const pdf3 = downloads.length > avant3 ? (await blobBytes(downloads[downloads.length - 1])).toString('latin1') : '';
+                          check('multi : PDF avec sous-groupe TPE', pdf3.includes('TPE <u>SN1 \\(008\\)') && pdf3.includes('commer\xe7ant > TPE'), pdf3.length);
+                          // Profil en plus : trois niveaux, profil en tete.
+                          fetched.length = 0;
+                          $('#bdBy [data-by="workspace"]').click();
+                        setTimeout(() => {
+                          const wsUrl = fetched.filter(u => u.startsWith('/api/stats/breakdown?')).find(u => /wst=SN2/.test(u)) || '';
+                          check('multi : profil > commercant > TPE', /by=merchant&sub=terminal&split=contract/.test(wsUrl) &&
+                            /Terrasse/.test($('#bdBody tr.bd-group').textContent) && !!$('#bdBody tr.bd-subgroup.bd-d2'), wsUrl);
+                          $('#bdBy [data-by="contract"]').click();
+                          check('multi : "Tous les contrats" vide la selection',
+                            $$('#bdBy .seg-btn[aria-pressed="true"]').map(b => b.dataset.by).join(',') === 'contract');
 
                         check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
 
                         timers.forEach(t => window.clearInterval(t));
                         console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
                         process.exit(fail === 0 ? 0 : 1);
+                        }, 300);
+                        }, 300);
+                        }, 300);
+                        }, 300);
                         }, 300);
                         }, 300);
                         }, 300);

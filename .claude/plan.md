@@ -77,8 +77,8 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/sessions`, `/api/sessions/:id`, `/api/sessions/:id/transactions` | sessions |
 | GET | `/api/stats` | KPI, sparklines 12 j, anomalies, alertes de surveillance (`monitoring`), compteur du journal (`notificationIssues`) |
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
-| GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ[HHMM]&to=AAAAMMJJ[HHMM][&split=contract]` | ventilation d'une periode (rubrique Ventilations), bornes incluses au jour ou a la minute |
-| GET | `/api/stats/breakdown/transactions?by=...&from=...&to=...[&key=...][&contracts=["CB/CONTACT",...]]` | transactions d'une ligne de ventilation (500 plus recentes + sommes de toute la selection ; `&limit=` jusqu'a 10 000 pour les exports) ; aussi dans l'API de service |
+| GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ[HHMM]&to=AAAAMMJJ[HHMM][&split=contract][&sub=terminal]` | ventilation d'une periode (rubrique Ventilations), bornes incluses au jour ou a la minute ; `sub=terminal` (avec `by=merchant`) : second niveau commercant > TPE, lignes avec `sub_key`/`sub_label`/`sub_detail` |
+| GET | `/api/stats/breakdown/transactions?by=...&from=...&to=...[&key=...][&sub=terminal&subkey=...][&contracts=["CB/CONTACT",...]]` | transactions d'une ligne de ventilation (500 plus recentes + sommes de toute la selection ; `&limit=` jusqu'a 10 000 pour les exports) ; aussi dans l'API de service |
 | GET, PUT | `/api/contract-merges` | fusions de contrats de la rubrique Ventilations (`{merges:[{name, contracts}]}`), session requise, hors API de service |
 | GET | `/api/filters` | valeurs disponibles pour les filtres |
 | GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
@@ -132,8 +132,17 @@ modes et l'export ; un type n'appartient qu'a une fusion
 (`workspaces.normalizeMerges`). Rangement : `app_settings` cle
 `contract_merges` (autonome), preferences Nextcloud (`WorkspaceController`,
 routes `/contract-merges`, `data-merges-url`). Rubrique du menu Suivi :
-vue a plat "Tous les contrats", ou regroupee par TPE, ID commercant ou
-profil (contrats de chaque groupe + sous-total, puis total general).
+vue a plat "Tous les contrats", ou regroupee par profil, ID commercant
+et/ou TPE : boutons cumulables (`bdLevels`), toujours imbriques dans
+l'ordre de priorite `BD_ORDER` profil > commercant > TPE quel que soit
+l'ordre des clics ; "Tous les contrats" vide la selection. Le rendu est un
+arbre (`bdGroups` : `g.children` ou `g.lines`, sous-total par groupe,
+`bdWalk` pour l'ecran et les exports), puis le total general. Commercant >
+TPE vient du serveur (`sub=terminal`) ; le profil reste une requete par
+espace. Fusions appliquees : la ligne "Amex" est teintee en bleu, la ligne
+"CB / Visa / Mastercard" en vert (`rowTone`, d'apres le nom de la fusion,
+a l'ecran, a l'impression et dans le PDF ; variables `--bd-amex-*` /
+`--bd-cb-*`). Periode par defaut : le service 06:30 -> 06:30.
 Periodes : aujourd'hui, service (06:30 la veille -> 06:30 le jour meme, en
 heure de Paris via `parisYmd()`, envoye a la minute : `from=...0630`,
 `to=...0629`, bornes incluses), hier, semaine, 7 j, mois, mois dernier, 30 j,
@@ -160,7 +169,8 @@ dans le detail.
 **Clic sur une ligne** (contrat, fusion, sous-total, total) : ses
 transactions dans la fenetre modale (`openBreakdownDrill`, descripteurs
 `bdDrills` poses au rendu : groupe, types de la ligne ou de la fusion,
-periode ; par profil, wsm/wst du profil), puis le detail d'une
+periode ; par profil, wsm/wst du profil ; TPE sous commercant,
+`sub`/`subkey`), puis le detail d'une
 transaction avec "Retour a la liste". La ventilation elle-meme s'exporte en CSV (`exportBreakdown`) et en PDF
 (`exportBreakdownPdf` : groupes, fusions, sous-totaux, total, vue en entete).
 La liste s'exporte en CSV et en PDF

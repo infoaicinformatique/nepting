@@ -288,12 +288,16 @@ dashboardRouter.get('/stats/terminals', (req, res) => {
 // incluses. 400 si absente ou incoherente.
 const BREAKDOWN_BOUND = /^\d{8}(?:([01]\d|2[0-3])[0-5]\d)?$/;
 dashboardRouter.get('/stats/breakdown', (req, res) => {
-  const { by, from, to, split } = req.query;
+  const { by, from, to, split, sub } = req.query;
   if (split !== undefined && split !== 'contract') {
     return res.status(400).json({ error: 'Parametre split : contract' });
   }
   if (!['terminal', 'merchant', 'contract'].includes(by)) {
     return res.status(400).json({ error: 'Parametre by : terminal, merchant ou contract' });
+  }
+  // Second niveau : TPE sous commercant (ventilation multiple).
+  if (sub !== undefined && (sub !== 'terminal' || by !== 'merchant')) {
+    return res.status(400).json({ error: 'Parametre sub : terminal, avec by=merchant' });
   }
   const valid = BREAKDOWN_BOUND.test(from || '') && BREAKDOWN_BOUND.test(to || '');
   const bounds = valid ? db.breakdownBounds(from, to) : null;
@@ -301,7 +305,7 @@ dashboardRouter.get('/stats/breakdown', (req, res) => {
     return res.status(400).json({ error: 'Periode invalide (from et to au format AAAAMMJJ ou AAAAMMJJHHMM)' });
   }
   try {
-    res.json(db.getBreakdown({ by, from, to, split }));
+    res.json(db.getBreakdown({ by, from, to, split, sub }));
   } catch (err) {
     logger.error('GET stats/breakdown failed', { error: err.message });
     res.status(500).json({ error: err.message });
@@ -314,9 +318,15 @@ dashboardRouter.get('/stats/breakdown', (req, res) => {
 // absent pour un sous-total ou le total. Memes bornes que /stats/breakdown.
 const BREAKDOWN_TX_MAX = 10000;
 dashboardRouter.get('/stats/breakdown/transactions', (req, res) => {
-  const { by, key, from, to } = req.query;
+  const { by, key, sub, subkey, from, to } = req.query;
   if (!['terminal', 'merchant', 'contract'].includes(by)) {
     return res.status(400).json({ error: 'Parametre by : terminal, merchant ou contract' });
+  }
+  if (sub !== undefined && (sub !== 'terminal' || by !== 'merchant')) {
+    return res.status(400).json({ error: 'Parametre sub : terminal, avec by=merchant' });
+  }
+  if (subkey !== undefined && (typeof subkey !== 'string' || subkey.length > 64 || sub === undefined)) {
+    return res.status(400).json({ error: 'Parametre subkey invalide' });
   }
   const valid = BREAKDOWN_BOUND.test(from || '') && BREAKDOWN_BOUND.test(to || '');
   const bounds = valid ? db.breakdownBounds(from, to) : null;
@@ -341,7 +351,7 @@ dashboardRouter.get('/stats/breakdown/transactions', (req, res) => {
     return res.status(400).json({ error: 'Parametre limit : 1 a ' + BREAKDOWN_TX_MAX });
   }
   try {
-    res.json(db.getBreakdownTransactions({ by, key, contracts, from, to, limit }));
+    res.json(db.getBreakdownTransactions({ by, key, sub, subkey, contracts, from, to, limit }));
   } catch (err) {
     logger.error('GET stats/breakdown/transactions failed', { error: err.message });
     res.status(500).json({ error: err.message });

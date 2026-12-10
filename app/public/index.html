@@ -263,22 +263,25 @@
         <div class="toolbar bd-toolbar">
           <div class="field">
             <span class="field-label" id="bdByLabel">Ventilation par contrat</span>
-            <div class="seg" role="radiogroup" aria-labelledby="bdByLabel" id="bdBy">
-              <button type="button" role="radio" aria-checked="true" class="seg-btn active" data-by="contract">Tous les contrats</button>
-              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="terminal">Par TPE</button>
-              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="merchant">Par ID commer&ccedil;ant</button>
-              <button type="button" role="radio" aria-checked="false" class="seg-btn" data-by="workspace">Par profil</button>
+            <!-- Boutons cumulables : profil > commercant > TPE, imbriques
+                 dans cet ordre quel que soit l'ordre des clics. -->
+            <div class="seg" role="group" aria-labelledby="bdByLabel" id="bdBy"
+              title="Plusieurs choix possibles : regroupement par profil, puis par commer&ccedil;ant, puis par TPE">
+              <button type="button" aria-pressed="true" class="seg-btn active" data-by="contract">Tous les contrats</button>
+              <button type="button" aria-pressed="false" class="seg-btn" data-by="workspace">Par profil</button>
+              <button type="button" aria-pressed="false" class="seg-btn" data-by="merchant">Par ID commer&ccedil;ant</button>
+              <button type="button" aria-pressed="false" class="seg-btn" data-by="terminal">Par TPE</button>
             </div>
           </div>
           <div class="field">
             <label for="bdPeriod">P&eacute;riode</label>
             <select id="bdPeriod">
               <option value="today">Aujourd'hui</option>
-              <option value="service">Service (06:30 &rarr; 06:30)</option>
+              <option value="service" selected>Service (06:30 &rarr; 06:30)</option>
               <option value="yesterday">Hier</option>
               <option value="week">Cette semaine</option>
               <option value="last7">7 derniers jours</option>
-              <option value="month" selected>Ce mois-ci</option>
+              <option value="month">Ce mois-ci</option>
               <option value="lastMonth">Mois dernier</option>
               <option value="last30">30 derniers jours</option>
               <option value="year">Cette ann&eacute;e</option>
