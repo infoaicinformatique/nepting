@@ -111,14 +111,22 @@ function healthCheck() {
   const free = diskFreeBytes(path.dirname(db.DB_PATH));
   const disk = free !== null && free < config.diskMinFreeMb * 1024 * 1024 ? 'low' : 'ok';
   const backupCheck = backupState().state;
+  // Cle API refusee : le service tourne mais n'enregistre plus rien. Avant,
+  // /health restait "ok" pendant toute la panne du 09/12/2026.
+  let ingestion = 'ok';
+  if (database === 'ok') {
+    try {
+      if (db.recentIngestErrors(10 * 60).rejected > 0) ingestion = 'rejecting';
+    } catch (err) { /* base illisible : deja signale */ }
+  }
 
   let status = 'ok';
   if (database !== 'ok') status = 'error';
-  else if (disk !== 'ok' || !['ok', 'none'].includes(backupCheck)) status = 'degraded';
+  else if (disk !== 'ok' || ingestion !== 'ok' || !['ok', 'none'].includes(backupCheck)) status = 'degraded';
 
   return {
     status,
-    checks: { database, disk, backup: backupCheck },
+    checks: { database, disk, backup: backupCheck, ingestion },
     uptime: process.uptime(),
     timestamp: new Date().toISOString()
   };
@@ -128,6 +136,7 @@ function healthCheck() {
 
 const ALERT_TITLES = {
   database: 'Base de donnees illisible',
+  apikey: 'Cle API refusee',
   ingestion: 'Notifications Nepting en erreur',
   silence: 'Aucune notification recue',
   backup: 'Sauvegarde en defaut',
@@ -153,10 +162,21 @@ function evaluate(now = Date.now()) {
   // passages ne doit pas echapper.
   try {
     const errors = db.recentIngestErrors(config.checkMinutes * 60 + 30);
-    results.set('ingestion', errors.n > 0
+    // Refus de cle : alerte a part, qui dit quoi corriger.
+    results.set('apikey', errors.rejected > 0
       ? {
         firing: true, level: 'critical',
-        message: `${errors.n} notification(s) en erreur ces ${config.checkMinutes} dernieres minutes` +
+        message: `${errors.rejected} notification(s) refusee(s) ces ${config.checkMinutes} dernieres minutes : ` +
+          'cle API invalide, plus rien n\'est enregistre. Verifier que API_KEY (.env du backoffice) et ' +
+          'NEPTING_API_KEY (n8n) sont identiques, puis recreer le conteneur (docker compose up -d nepting). ' +
+          'Nepting rejoue pendant 4 h, au-dela il faut demander un rejeu manuel.'
+      }
+      : { firing: false });
+    const others = errors.n - errors.rejected;
+    results.set('ingestion', others > 0
+      ? {
+        firing: true, level: 'critical',
+        message: `${others} notification(s) en erreur ces ${config.checkMinutes} dernieres minutes` +
           (errors.sample ? ` (${errors.sample})` : '') +
           '. Nepting rejoue pendant 4 h : voir le journal des notifications.'
       }

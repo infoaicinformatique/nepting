@@ -170,6 +170,10 @@ const tx = (uuid, extra = {}) => ({
   check('service : ecriture refusee -> 403', (await svc('/api/merchants', { method: 'POST' })).status === 403);
   check('service : journal non expose -> 403', (await svc('/api/notifications')).status === 403);
   check('service : surveillance non exposee -> 403', (await svc('/api/monitoring')).status === 403);
+  // Alertes seules, pour la tache d'alerte par e-mail de l'app Nextcloud.
+  const svcAlerts = await svc('/api/monitoring/alerts');
+  check('service : alertes lisibles pour l\'e-mail Nextcloud', svcAlerts.status === 200
+    && Array.isArray(JSON.parse(svcAlerts.body).alerts), String(svcAlerts.status));
   const svcTout = JSON.parse((await svc('/api/transactions?limit=50')).body);
   check('service "*" : tous les commercants declares', svcTout.total === visibles.total,
     svcTout.total + ' / ' + visibles.total);

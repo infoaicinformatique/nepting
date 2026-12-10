@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 
-test('alerte d\'ingestion envoyee une fois, retentee si le webhook echoue', async () => {
+test('alerte de cle API refusee envoyee une fois, retentee si le webhook echoue', async () => {
   const received = [];
   let answer = 500;
   const server = http.createServer((req, res) => {
@@ -34,10 +34,11 @@ test('alerte d\'ingestion envoyee une fois, retentee si le webhook echoue', asyn
     assert.equal(received.length, 1);
     const first = received[0];
     assert.equal(first.auth, 'Bearer jeton-test');
-    assert.equal(first.body.alert, 'ingestion');
+    assert.equal(first.body.alert, 'apikey');
     assert.equal(first.body.state, 'firing');
     assert.equal(first.body.source, 'nepting-backoffice');
-    assert.match(first.body.text, /Notifications Nepting en erreur/);
+    assert.match(first.body.text, /Cle API refusee/);
+    assert.match(first.body.message, /API_KEY .* NEPTING_API_KEY/);
 
     // 2e passage : nouvel essai, cette fois accepte.
     answer = 200;
@@ -48,7 +49,10 @@ test('alerte d\'ingestion envoyee une fois, retentee si le webhook echoue', asyn
     await monitoring.tick();
     assert.equal(received.length, 2);
 
-    assert.deepEqual(monitoring.activeAlerts().map(a => a.key), ['ingestion']);
+    // Refus de cle seulement : pas d'alerte generique en double.
+    assert.deepEqual(monitoring.activeAlerts().map(a => a.key), ['apikey']);
+    assert.equal(monitoring.healthCheck().checks.ingestion, 'rejecting');
+    assert.equal(monitoring.healthCheck().status, 'degraded');
   } finally {
     server.close();
   }

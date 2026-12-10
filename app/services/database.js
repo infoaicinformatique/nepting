@@ -1151,10 +1151,18 @@ function lastAcceptedNotificationMillis() {
 
 // Notifications en erreur (5xx : cle refusee, exception d'ingestion) recues
 // dans les `seconds` dernieres secondes.
+// rejected : refus de cle API (apiKeyAuth), comptes a part. Avant, ils se
+// melaient aux autres erreurs sous une alerte generique : le 09/12/2026, une
+// cle changee dans .env a fait refuser toutes les notifications pendant plus
+// d'un jour sans que personne ne sache quoi corriger.
 function recentIngestErrors(seconds) {
-  return q(`SELECT COUNT(*) AS n, MAX(processing_notes) AS sample FROM notification_log
+  const row = q(`SELECT COUNT(*) AS n,
+      COALESCE(SUM(processing_notes LIKE 'Rejet : cle API%'), 0) AS rejected,
+      MAX(CASE WHEN processing_notes LIKE 'Rejet : cle API%' THEN NULL ELSE processing_notes END) AS sample
+    FROM notification_log
     WHERE http_status >= 500 AND created_at >= datetime('now', '-' || @seconds || ' seconds')`)
     .get({ seconds: Math.max(1, Math.round(seconds)) });
+  return { n: row.n, rejected: row.rejected, sample: row.sample };
 }
 
 // Lecture reelle de la base pour /health : un fichier verrouille, corrompu ou

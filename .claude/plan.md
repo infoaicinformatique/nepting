@@ -90,6 +90,7 @@ car ils s'authentifient par cle API et non par session.
 | PUT/DELETE | `/api/workspaces/:id` | modification / suppression d'un espace |
 | GET | `/api/backups` | liste des sauvegardes (verification) |
 | GET | `/api/monitoring` | etat de sante, alertes en cours, reglages, sauvegardes (page Configuration) |
+| GET | `/api/monitoring/alerts` | alertes en cours seules (aussi en service Nextcloud, pour `AlertJob`) |
 
 **Service Nextcloud** (`Authorization: Bearer <NEXTCLOUD_API_KEY>`, GET
 uniquement, liste blanche `SERVICE_PATHS` de server.js : transactions, export,
@@ -321,7 +322,8 @@ explicitement.
 | Alerte | Declenchement |
 |---|---|
 | `database` | la base ne repond pas |
-| `ingestion` | au moins une notification en 5xx (cle refusee, exception) depuis le dernier passage |
+| `apikey` | au moins une notification refusee pour cle API invalide depuis le dernier passage (message : verifier `API_KEY` du `.env` et `NEPTING_API_KEY` de n8n) ; `/health` passe aussi en `degraded` (`checks.ingestion: rejecting`, refus des 10 dernieres minutes) |
+| `ingestion` | au moins une autre notification en 5xx (exception) depuis le dernier passage |
 | `silence` | aucune notification acceptee depuis `ALERT_SILENCE_HOURS` dans la plage d'activite (compte depuis l'ouverture du jour) |
 | `backup` | derniere sauvegarde en echec, vieille de plus de 26 h, ou absente apres 1 h de fonctionnement |
 | `disk` | espace libre sous `ALERT_DISK_MIN_FREE_MB` |
@@ -332,6 +334,22 @@ au passage suivant. Les alertes en cours apparaissent aussi dans le bandeau du
 dashboard et dans Configuration > Surveillance, webhook ou non. L'etat notifie
 vit en memoire : apres un redemarrage, une alerte toujours active est renvoyee
 une fois.
+
+**Relais par e-mail (app Nextcloud 1.4.11).** `BackgroundJob/AlertJob` (5 min)
+lit `GET /api/monitoring/alerts` (route de service, absente volontairement de
+la liste blanche d'`ApiController.php` : jamais relayee aux utilisateurs) et
+envoie un e-mail aux administrateurs Nextcloud a chaque declenchement et retour
+a la normale (`AlertBuilder`, verifie par `report-check.php`). Etat notifie
+dans `alert_state` (config de l'app), garde si l'envoi echoue (nouvel essai).
+Deux lectures en echec de suite : alerte `backoffice` (backoffice injoignable
+ou cle de service refusee). Desactivable :
+`occ config:app:set nepting alert_enabled --value=no`.
+
+Incident du 09/12/2026 : `API_KEY` modifiee dans `.env`, prise en compte au
+redemarrage Watchtower de 15:55 ; toutes les notifications refusees (503)
+jusqu'au 10/12 19:15, sans alerte recue ni `/health` en defaut. Correction :
+`.env` realigne sur `NEPTING_API_KEY` de n8n, rejeu manuel a demander a
+Nepting pour la periode.
 
 ## Variables d'environnement
 
@@ -505,10 +523,9 @@ fiche d'un commercant hors perimetre (404), reglages admin, theme sombre.
 
 ## Pistes ouvertes (non planifiees)
 
-- **Relais des alertes non branche.** Le backoffice sait envoyer ses alertes
-  (`ALERT_WEBHOOK_URL`), mais aucun workflow n8n ne les recoit encore : tant
-  que la variable est vide, elles ne sont visibles que dans le dashboard et les
-  logs.
+- **Webhook d'alertes non branche.** `ALERT_WEBHOOK_URL` reste vide : les
+  alertes partent par e-mail via l'app Nextcloud (voir Surveillance). Un relais
+  n8n (WhatsApp, Teams) reste possible en plus.
 - **Alerte de silence desactivee** (`ALERT_SILENCE_HOURS=0`) : avec une
   activite TPE encore irreguliere (10 notifications de septembre a novembre
   2026), elle sonnerait en permanence. A activer quand les TPE seront en

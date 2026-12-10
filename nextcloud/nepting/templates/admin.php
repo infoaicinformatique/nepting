@@ -73,6 +73,13 @@
 		<span id="nepting-report-msg" class="nepting-msg" role="status"></span>
 	</p>
 
+	<h3>Alertes techniques</h3>
+	<p class="settings-hint">
+		Toutes les 5 minutes, les alertes du backoffice (clé API refusée par le backoffice, sauvegarde,
+		disque, base de données) et l'impossibilité de joindre le backoffice sont envoyées par e-mail
+		aux administrateurs de Nextcloud, au déclenchement puis au retour à la normale.
+	</p>
+
 	<p>
 		<button id="nepting-save" class="button primary">Enregistrer</button>
 		<span id="nepting-msg" class="nepting-msg" role="status"></span>
