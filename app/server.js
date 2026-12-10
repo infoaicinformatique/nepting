@@ -297,7 +297,10 @@ const SERVICE_PATHS = [
   /^\/sessions(\/\d+(\/transactions)?)?$/,
   /^\/stats(\/(daily|schemes|terminals|breakdown(\/transactions)?))?$/,
   /^\/filters$/,
-  /^\/merchants(\/[^/]+\/info)?$/
+  /^\/merchants(\/[^/]+\/info)?$/,
+  // Alertes de surveillance, pour la tache d'alerte par e-mail de l'app
+  // Nextcloud (pas relayee aux utilisateurs : absente d'ApiController.php).
+  /^\/monitoring\/alerts$/
 ];
 const MERCHANT_SCOPE_RE = /^[0-9A-Za-z_-]{1,64}$/;
 

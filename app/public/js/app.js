@@ -3279,7 +3279,8 @@ const App = (() => {
   const HEALTH_LABELS = {
     database: ['Base de donnees', { ok: 'Lisible', error: 'Illisible' }],
     disk: ['Espace disque', { ok: 'Suffisant', low: 'Faible' }],
-    backup: ['Sauvegarde', { ok: 'A jour', none: 'Aucune', stale: 'En retard', failed: 'En echec' }]
+    backup: ['Sauvegarde', { ok: 'A jour', none: 'Aucune', stale: 'En retard', failed: 'En echec' }],
+    ingestion: ['Reception Nepting', { ok: 'Acceptee', rejecting: 'Cle API refusee' }]
   };
   const DAY_NAMES = ['dim', 'lun', 'mar', 'mer', 'jeu', 'ven', 'sam'];
 
@@ -3289,6 +3290,8 @@ const App = (() => {
   function renderMonitoring(m) {
     const health = Object.entries(HEALTH_LABELS).map(([key, [label, states]]) => {
       const state = m.health.checks[key];
+      // Backoffice plus ancien que le front (deploiement en cours) : pas de case vide.
+      if (state === undefined) return '';
       const cls = state === 'ok' ? 'status-ok' : (state === 'none' ? 'status-unknown' : 'status-ko');
       return `<div class="health-item">
         <div class="label">${label}</div>

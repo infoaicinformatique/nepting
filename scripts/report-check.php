@@ -6,7 +6,9 @@
 //      reponse de /api/stats/breakdown?by=merchant&split=contract
 declare(strict_types=1);
 require __DIR__ . '/../nextcloud/nepting/lib/Service/ReportBuilder.php';
+require __DIR__ . '/../nextcloud/nepting/lib/Service/AlertBuilder.php';
 use OCA\Nepting\Service\ReportBuilder as RB;
+use OCA\Nepting\Service\AlertBuilder as AB;
 
 $fail = 0;
 function check(string $label, bool $ok, string $detail = ''): void {
@@ -107,6 +109,26 @@ for ($i = 0; $i < 40; $i++) {
 $big = RB::pdf(RB::build(['rows' => $many, 'totals' => ['count' => 120]]), $p);
 check('PDF : pagination', preg_match('/page 1\/(\d+)/', $big, $pg) === 1 && (int)$pg[1] > 1, $pg[1] ?? '');
 check('PDF vide signale', str_contains(RB::pdf(RB::build(['rows' => [], 'totals' => []]), $p), 'Aucune transaction'));
+
+// Alertes techniques par e-mail (AlertBuilder) : seuls les changements d'etat partent.
+$k = ['key' => 'apikey', 'level' => 'critical', 'title' => 'Cle API refusee', 'message' => 'Verifier API_KEY'];
+$t1 = AB::transitions([], [$k], 0);
+check('alerte : declenchement', array_column($t1['fired'], 'key') === ['apikey'] && !$t1['resolved']);
+$t2 = AB::transitions($t1['state'], [$k], 0);
+check('alerte : pas de doublon', !$t2['fired'] && !$t2['resolved']);
+$t3 = AB::transitions($t1['state'], [], 0);
+check('alerte : retour a la normale', !$t3['fired'] && array_column($t3['resolved'], 'key') === ['apikey'] && $t3['state'] === []);
+$t4 = AB::transitions($t1['state'], null, 1);
+check('alerte : 1er echec de lecture, rien ne change', !$t4['fired'] && !$t4['resolved'] && isset($t4['state']['apikey']));
+$t5 = AB::transitions($t4['state'], null, 2);
+check('alerte : backoffice injoignable au 2e echec, alertes connues gardees',
+	array_column($t5['fired'], 'key') === ['backoffice'] && !$t5['resolved'] && isset($t5['state']['apikey']));
+$t6 = AB::transitions($t5['state'], [], 0);
+check('alerte : backoffice revenu, tout se leve', !$t6['fired'] && count($t6['resolved']) === 2);
+check('alerte : objet', AB::subject($t1['fired'], []) === '[Nepting] Alerte : Cle API refusee'
+	&& AB::subject([], $t3['resolved']) === '[Nepting] Retour à la normale : Cle API refusee');
+check('alerte : echappement HTML', str_contains(AB::html([['key' => 'x', 'title' => '<b>', 'message' => '<i>']], [], ''), '&lt;b&gt;')
+	&& !str_contains(AB::html([['key' => 'x', 'title' => '<b>', 'message' => '<i>']], [], ''), '<i>'));
 
 echo $fail === 0 ? "\nRAPPORT VALIDE\n" : "\n$fail ECHEC(S)\n";
 exit($fail === 0 ? 0 : 1);

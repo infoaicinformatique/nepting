@@ -546,6 +546,14 @@ dashboardRouter.get('/backups', (req, res) => {
   }
 });
 
+// Alertes en cours seules, pour l'app Nextcloud qui les envoie par e-mail aux
+// administrateurs (sans ALERT_WEBHOOK_URL, personne n'etait prevenu). Route de
+// service lue par la tache de fond, jamais relayee aux utilisateurs (absente
+// de la liste blanche d'ApiController.php, volontairement).
+dashboardRouter.get('/monitoring/alerts', (req, res) => {
+  res.json({ alerts: monitoring.activeAlerts() });
+});
+
 // Etat de sante, alertes en cours et reglages de la surveillance, pour la page
 // Configuration.
 dashboardRouter.get('/monitoring', (req, res) => {

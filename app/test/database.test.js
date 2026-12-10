@@ -372,6 +372,12 @@ test('journal : rejets, erreurs et IPN vides ressortent comme a regarder', () =>
 test('surveillance : erreurs recentes et derniere notification acceptee', () => {
   const errors = db.recentIngestErrors(300);
   assert.equal(errors.n, 1);
+  // Le seul 503 est un refus de cle : compte a part, pas d'exemple generique.
+  assert.equal(errors.rejected, 1);
+  assert.equal(errors.sample, null);
+  db.logNotification('ISN', null, '10.0.0.1', 500, 'Erreur SQL');
+  const both = db.recentIngestErrors(300);
+  assert.deepEqual([both.n, both.rejected, both.sample], [2, 1, 'Erreur SQL']);
   const last = db.lastAcceptedNotificationMillis();
   assert.ok(Math.abs(Date.now() - last) < 5 * 60 * 1000, 'derniere notification recente');
   assert.equal(db.sqliteUtcToMillis('2026-12-04 09:15:00'), Date.UTC(2026, 11, 4, 9, 15, 0));
