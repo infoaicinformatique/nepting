@@ -44,7 +44,7 @@ const tx = (uuid, status, amount) => ({
   uuid, transaction_status: status, transaction_type: 'DEBIT',
   amount, tips_amount: 0, date_time: '20260902120000',
   scheme: 'CB', mean_of_payment: '541333......1513', input_mode: 'EMV_CONTACTLESS',
-  serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir',
+  serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '008',
   merchant: 'Brasserie', authorisation_number: '046512'
 });
 
@@ -298,6 +298,11 @@ setTimeout(() => {
     $$('#txBody .status-ok').length === 2 && $$('#txBody .status-ko').length === 1);
   check('aucune ancienne etiquette de statut', $$('#txBody .badge-accepted, #txBody .badge-refused').length === 0);
   check('montants alignes a droite', $$('#txBody td.amount').length >= 3);
+  // NLPA entre parentheses apres le nom du TPE, dans la liste et le filtre.
+  check('colonne Terminal : NLPA entre parentheses', /Comptoir \(008\)/.test($('#txBody').textContent));
+  check('filtre Terminal : NLPA puis numero de serie, echappe',
+    [...$('#filterTerminal').options].some(o => o.textContent === 'Comptoir (<s>008) · SN1'),
+    [...$('#filterTerminal').options].map(o => o.textContent).join(' | '));
 
   // --- 5. Puces de filtres ---
   check('aucune puce sans filtre actif', $('#filterChips').hidden);
