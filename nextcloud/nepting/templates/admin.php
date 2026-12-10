@@ -53,9 +53,15 @@
 		L'envoi passe par la messagerie de Nextcloud (Paramètres de base, serveur e-mail) et
 		l'adresse e-mail du profil de chacun.
 	</p>
+	<?php /* Case native, dans son libelle. Avant, la classe "checkbox" de
+	   Nextcloud cachait la vraie case a 10 000 px a gauche de l'ecran et
+	   dessinait une fausse case : au clic, la page de reglages devenait
+	   entierement vide chez un administrateur (Nextcloud 35). */ ?>
 	<p>
-		<input type="checkbox" id="nepting-report-on" class="checkbox">
-		<label for="nepting-report-on">Envoyer le rapport quotidien</label>
+		<label class="nepting-check">
+			<input type="checkbox" id="nepting-report-on">
+			Envoyer le rapport quotidien
+		</label>
 	</p>
 	<div class="nepting-field nepting-report-users">
 		<label>Collaborateurs destinataires</label>
