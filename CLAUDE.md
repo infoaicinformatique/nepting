@@ -99,8 +99,9 @@ syntaxique minimale. En local sans Docker, le serveur exige
   `data-standalone-only` ce qui n'a pas de sens dans Nextcloud. Toute route
   ajoutee a l'API de service doit l'etre dans `SERVICE_PATHS` (server.js) ET
   dans la liste blanche d'`ApiController.php`.
-- **Rapport quotidien** (app Nextcloud) : `ReportBuilder::MERGES` et
-  `contractLabel()` sont des copies de `BD_FAVORITE` / `contractLabel()`
+- **Rapport quotidien** (app Nextcloud) : `ReportBuilder::MERGES`,
+  `TONES` et `contractLabel()` sont des copies de `BD_FAVORITE`,
+  `BD_TONES` (+ couleurs d'impression de style.css) et `contractLabel()`
   d'app.js : modifier les deux ensemble.
 - **Ventilations** : "contrat" = type de paiement (marque + mode de
   lecture, cle `PAYMENT_TYPE`), jamais `merchant_contract`. Les fusions de

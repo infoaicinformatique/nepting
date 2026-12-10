@@ -57,6 +57,15 @@ check('total repris du serveur', $r['totals']['net'] === 20000 && $r['totals']['
 $html = RB::html($r, $p, 'Jean <x>', 'https://nc/apps/nepting/');
 check('echappement HTML', !str_contains($html, '<b>Gina') && str_contains($html, '&lt;b&gt;Gina') && str_contains($html, 'Jean &lt;x&gt;'));
 check('montants en euros', str_contains($html, "200,00\u{00A0}€") && str_contains($html, "45,00\u{00A0}€"));
+// Teintes comme la Ventilation : CB / Visa / Mastercard en vert, Amex en
+// bleu, sur les 7 cellules de chaque ligne ; CB piste (non fusionnee) sans teinte.
+$green = substr_count($html, 'background:#ddf5dd');
+$blue = substr_count($html, 'background:#dbe9ff');
+check('teintes des fusions', $green > 0 && $green % 7 === 0 && $blue > 0 && $blue % 7 === 0
+	&& str_contains($html, 'color:#0a7a0a;font-weight:600">CB / Visa / Mastercard')
+	&& str_contains($html, 'color:#1c5cab;font-weight:600">Amex')
+	&& preg_match('/<td style="[^"]*">CB piste/', $html, $m) === 1 && !str_contains($m[0], 'background'),
+	"$green / $blue");
 check('rapport vide signale', str_contains(RB::html(RB::build(['rows' => [], 'totals' => []]), $p, 'J', ''), 'Aucune transaction'));
 check('objet', RB::subject($p) === 'Nepting TPE – ventilation du 08/12 06:30 au 09/12 06:30', RB::subject($p));
 
