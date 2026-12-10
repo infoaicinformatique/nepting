@@ -981,9 +981,15 @@ function breakdownBounds(from, to) {
 // par type de paiement ; une ligne par couple (groupe, type), le client en tire
 // les sous-totaux. La ventilation au sens metier est ce decoupage par
 // contrat avec un total.
-function getBreakdown({ by, from, to, split }) {
+// sub = 'terminal' (avec by = 'merchant') : second niveau de regroupement,
+// chaque commercant decoupe par TPE puis par contrat. Les lignes portent en
+// plus sub_key / sub_label / sub_detail. Avant, un seul niveau etait
+// possible ; la ventilation multiple (profil > commercant > TPE) en a besoin.
+function getBreakdown({ by, from, to, split, sub }) {
   const g = BREAKDOWN_GROUPS[by];
   if (!g) throw new Error('Ventilation inconnue');
+  const s = sub ? BREAKDOWN_GROUPS[sub] : null;
+  if (sub && (!s || by !== 'merchant' || sub !== 'terminal')) throw new Error('Sous-ventilation inconnue');
   const byContract = split === 'contract' && by !== 'contract';
   const contractKey = PAYMENT_TYPE;
   const sums = `
@@ -1000,10 +1006,11 @@ function getBreakdown({ by, from, to, split }) {
   const params = breakdownBounds(from, to);
   const rows = q(`
     SELECT ${g.key} AS key, ${g.label} AS label, ${g.detail} AS detail,
+           ${s ? `${s.key} AS sub_key, ${s.label} AS sub_label, ${s.detail} AS sub_detail,` : ''}
            ${byContract ? contractKey : "NULL"} AS contract, ${sums}
     FROM visible_transactions t
     WHERE ${where}
-    GROUP BY ${g.key}${byContract ? ', ' + contractKey : ''}
+    GROUP BY ${g.key}${s ? ', ' + s.key : ''}${byContract ? ', ' + contractKey : ''}
     ORDER BY net DESC, count DESC`).all(params);
   if (byContract) {
     // Libelle et detail d'un groupe calcules sur tout le groupe, pas par
@@ -1012,13 +1019,19 @@ function getBreakdown({ by, from, to, split }) {
     const info = new Map(q(`
       SELECT ${g.key} AS key, ${g.label} AS label, ${g.detail} AS detail
       FROM visible_transactions t WHERE ${where} GROUP BY ${g.key}`).all(params).map(r => [r.key, r]));
+    // Idem pour le TPE du second niveau, calcule sur tout le TPE.
+    const subInfo = s ? new Map(q(`
+      SELECT ${s.key} AS key, ${s.label} AS label, ${s.detail} AS detail
+      FROM visible_transactions t WHERE ${where} GROUP BY ${s.key}`).all(params).map(r => [r.key, r])) : null;
     rows.forEach(r => {
       const i = info.get(r.key);
       if (i) { r.label = i.label; r.detail = i.detail; }
+      const j = subInfo && subInfo.get(r.sub_key);
+      if (j) { r.sub_label = j.label; r.sub_detail = j.detail; }
     });
   }
   const totals = q(`SELECT ${sums} FROM visible_transactions t WHERE ${where}`).get(params);
-  return { by, split: byContract ? 'contract' : null, from, to, rows, totals };
+  return { by, sub: s ? sub : null, split: byContract ? 'contract' : null, from, to, rows, totals };
 }
 
 // Transactions d'une ligne de ventilation : meme periode et meme cle de
@@ -1029,14 +1042,21 @@ function getBreakdown({ by, from, to, split }) {
 const BREAKDOWN_TX_COLUMNS = `t.uuid, ${TX_EXACT_IDS}, t.date_time, t.serial_number, t.nlpa, t.pos_alias, t.model,
     t.merchant, t.id_merchant, t.transaction_type, t.transaction_status, t.scheme, t.input_mode,
     t.mean_of_payment, t.amount, t.tips_amount, t.authorisation_number`;
-function getBreakdownTransactions({ by, key, contracts, from, to, limit = 500 }) {
+// sub / subkey : TPE d'une ligne de second niveau (commercant > TPE).
+function getBreakdownTransactions({ by, key, sub, subkey, contracts, from, to, limit = 500 }) {
   const g = BREAKDOWN_GROUPS[by];
   if (!g) throw new Error('Ventilation inconnue');
+  const s = sub ? BREAKDOWN_GROUPS[sub] : null;
+  if (sub && (!s || by !== 'merchant' || sub !== 'terminal')) throw new Error('Sous-ventilation inconnue');
   const where = ['t.date_time >= @from AND t.date_time <= @to'];
   const params = breakdownBounds(from, to);
   if (by !== 'contract' && key !== undefined && key !== null) {
     where.push(`${g.key} = @key`);
     params.key = String(key);
+  }
+  if (s && subkey !== undefined && subkey !== null) {
+    where.push(`${s.key} = @subkey`);
+    params.subkey = String(subkey);
   }
   if (Array.isArray(contracts)) {
     where.push(`${PAYMENT_TYPE} IN (SELECT value FROM json_each(@contracts))`);

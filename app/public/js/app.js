@@ -742,15 +742,21 @@ const App = (() => {
   // sont ceux du navigateur, suppose dans le fuseau des TPE comme le serveur.
 
   // La ventilation au sens metier est le decoupage par contrat avec un
-  // total. Les autres modes regroupent ce decoupage par TPE, commercant ou
-  // profil, avec un sous-total par groupe.
-  const BD_MODES = {
-    contract: { title: 'Ventilation par contrat' },
-    terminal: { title: 'Ventilation par contrat, par TPE', group: 'TPE', unit: ['TPE', 'TPE'] },
-    merchant: { title: 'Ventilation par contrat, par ID commerçant', group: 'Commerçant', unit: ['commerçant', 'commerçants'] },
-    workspace: { title: 'Ventilation par contrat, par profil', group: 'Profil', unit: ['profil', 'profils'] }
+  // total. Les niveaux le regroupent par profil, commercant et/ou TPE, avec
+  // un sous-total par groupe. Avant, un seul niveau a la fois ; desormais
+  // plusieurs se cumulent, toujours imbriques dans cet ordre de priorite :
+  // profil, puis commercant, puis TPE (quel que soit l'ordre des clics).
+  const BD_LEVELS = {
+    workspace: { name: 'profil', group: 'Profil', unit: ['profil', 'profils'] },
+    merchant: { name: 'ID commerçant', group: 'Commerçant', unit: ['commerçant', 'commerçants'] },
+    terminal: { name: 'TPE', group: 'TPE', unit: ['TPE', 'TPE'] }
   };
-  let bdBy = 'contract';
+  const BD_ORDER = ['workspace', 'merchant', 'terminal'];
+  let bdLevels = []; // niveaux choisis, dans l'ordre BD_ORDER ; vide = tous les contrats
+  const bdTitleOf = levels => 'Ventilation par contrat' +
+    (levels.length ? ', par ' + levels.map(l => BD_LEVELS[l].name).join(' > ') : '');
+  // Morceau de nom de fichier des exports (ex. "merchant-terminal-").
+  const bdSlugOf = levels => levels.length ? levels.join('-') + '-' : '';
   let bdLast = null; // derniere ventilation affichee, pour l'export
   // Lignes cliquables de la ventilation affichee : data-bd-drill = indice
   // dans ce tableau ({ title, by, key, contracts, ws }).
@@ -859,7 +865,7 @@ const App = (() => {
   // pas une liste de types : une marque apparue depuis (ex. MASTERCARD sans
   // contact sur un nouveau TPE) y entre sans rien reconfigurer.
   const BD_FAVORITE = {
-    by: 'merchant',
+    levels: ['merchant'],
     period: 'service',
     merges: [
       { name: 'CB / Visa / Mastercard', schemes: ['CB', 'VISA', 'MASTERCARD'], modes: ['CONTACT', 'SANS_CONTACT'] },
@@ -918,6 +924,13 @@ const App = (() => {
   }
 
   const mergedList = r => r.merged.slice().sort().map(contractLabel).join(' + ');
+  // Teinte d'une ligne fusionnee, d'apres le nom de la fusion (celles du
+  // favori, ou une fusion de l'utilisateur portant le meme nom) : Amex en
+  // bleu, CB / Visa / Mastercard en vert. Seulement fusions appliquees :
+  // r.merged n'existe pas sinon.
+  const BD_TONES = { 'amex': 'amex', 'cb / visa / mastercard': 'cb' };
+  const rowTone = r => (r.merged ? BD_TONES[String(r.contract).trim().toLowerCase()] : undefined);
+  const toneClass = r => (rowTone(r) ? ' bd-tone-' + rowTone(r) : '');
   // Une ligne fusionnee porte le nom de la fusion, pas un type : avant, elle
   // passait par contractLabel() et s'affichait "CB (mode inconnu)".
   const rowLabel = r => r.merged ? r.contract : contractLabel(r.contract);
@@ -1026,33 +1039,84 @@ const App = (() => {
     });
   }
 
-  // Regroupe des lignes (groupe, contrat) en groupes tries par net, avec
-  // leurs sous-totaux.
-  function bdGroups(rows) {
+  // Regroupe des lignes (chemin de groupes, contrat) en un arbre : un
+  // groupe par niveau du chemin (profil > commercant > TPE), trie par net,
+  // avec son sous-total ; le dernier niveau porte les lignes de contrat
+  // (g.lines), les autres leurs sous-groupes (g.children).
+  function bdGroups(rows, depth = 0) {
     const map = new Map();
     rows.forEach(r => {
-      if (!map.has(r.key)) map.set(r.key, { key: r.key, label: r.label, detail: r.detail, lines: [] });
-      map.get(r.key).lines.push(r);
+      const p = r.path[depth];
+      if (!map.has(p.key)) map.set(p.key, Object.assign({}, p, { depth, path: r.path.slice(0, depth + 1), rows: [] }));
+      map.get(p.key).rows.push(r);
     });
     const sum = (lines, f) => lines.reduce((a, r) => a + (r[f] || 0), 0);
     return [...map.values()].map(g => {
-      g.lines.sort((x, y) => y.net - x.net);
+      if (depth + 1 < g.rows[0].path.length) g.children = bdGroups(g.rows, depth + 1);
+      else g.lines = g.rows.slice().sort((x, y) => y.net - x.net);
       g.subtotal = {};
-      ['count', 'accepted', 'refused', 'debit', 'refund', 'net', 'tips'].forEach(f => { g.subtotal[f] = sum(g.lines, f); });
+      BD_SUM_FIELDS.forEach(f => { g.subtotal[f] = sum(g.rows, f); });
+      delete g.rows;
       return g;
     }).sort((x, y) => y.subtotal.net - x.subtotal.net);
   }
 
+  // Parcours de l'arbre dans l'ordre d'affichage (ecran et exports).
+  function bdWalk(groups, visit) {
+    groups.forEach((g, i) => {
+      visit.open(g, i);
+      if (g.children) bdWalk(g.children, visit);
+      else g.lines.forEach(r => visit.line(r, g));
+      visit.close(g);
+    });
+  }
+
+  // Lignes d'un bloc : entete, contenu, sous-total (sans lignes vides).
+  const bdBlockSize = g => 2 + (g.children ? g.children.reduce((a, c) => a + bdBlockSize(c), 0) : g.lines.length);
+
+  // Selection d'un groupe pour la liste de ses transactions : profil par
+  // ses wsm/wst, puis commercant (by/key) et TPE (sub/subkey, ou by/key
+  // s'il est le premier niveau hors profil).
+  function bdPathDrill(path) {
+    const d = { by: 'contract' };
+    path.forEach(p => {
+      if (p.level === 'workspace') d.ws = p.ws;
+      else if (d.by === 'contract') { d.by = p.level; d.key = p.key; }
+      else { d.sub = p.level; d.subkey = p.key; }
+    });
+    return d;
+  }
+
+  // Lignes (chemin, contrat) des niveaux hors profil, sur le perimetre ou,
+  // avec wsParams, sur un profil (ses wsm/wst a la place de l'espace actif).
+  async function bdFetchRows(levels, qs, wsParams) {
+    const opts = wsParams ? { noWorkspace: true } : undefined;
+    const extra = wsParams ? '&' + wsParams : '';
+    if (!levels.length) {
+      const data = await api(`/api/stats/breakdown?by=contract&${qs}${extra}`, opts);
+      return { rows: data.rows.map(r => Object.assign({}, r, { contract: r.key, path: [] })), totals: data.totals };
+    }
+    const sub = levels[1] ? '&sub=' + levels[1] : '';
+    const data = await api(`/api/stats/breakdown?by=${levels[0]}${sub}&split=contract&${qs}${extra}`, opts);
+    return {
+      rows: data.rows.map(r => Object.assign({}, r, { path: [{ level: levels[0], key: r.key, label: r.label, detail: r.detail }]
+        .concat(levels[1] ? [{ level: levels[1], key: r.sub_key, label: r.sub_label, detail: r.sub_detail }] : []) })),
+      totals: data.totals
+    };
+  }
+
   async function renderBreakdown() {
-    const mode = BD_MODES[bdBy];
-    document.getElementById('bdTitle').textContent = mode.title + (bdFavorite ? ' — favori' : '');
+    const levels = bdLevels.slice();
+    const byWs = levels[0] === 'workspace';
+    const title = bdTitleOf(levels);
+    document.getElementById('bdTitle').textContent = title + (bdFavorite ? ' — favori' : '');
     const note = document.getElementById('bdNote');
     const body = document.getElementById('bdBody');
     const foot = document.getElementById('bdFoot');
     const info = document.getElementById('bdInfo');
     const period = bdPeriod();
-    const stop = (title, text) => {
-      body.innerHTML = bdEmpty(title, text);
+    const stop = (t, text) => {
+      body.innerHTML = bdEmpty(t, text);
       foot.innerHTML = '';
       info.textContent = '';
       bdLast = null;
@@ -1068,7 +1132,7 @@ const App = (() => {
     let groups = null, flat = null, totals, totalLabel = 'Total';
     note.hidden = true;
 
-    if (bdBy === 'workspace') {
+    if (byWs) {
       // Total de reference : tout le perimetre, sans l'espace actif. Les
       // profils peuvent se recouper : on ne les additionne pas.
       const all = await api('/api/stats/breakdown?by=contract&' + qs, { noWorkspace: true });
@@ -1076,24 +1140,28 @@ const App = (() => {
       totalLabel = 'Tout le périmètre';
       const results = await Promise.all(workspaces.map(ws => {
         const p = new URLSearchParams({ wsm: ws.merchants.join(','), wst: ws.terminals.join(',') });
-        return api(`/api/stats/breakdown?by=contract&${qs}&${p}`, { noWorkspace: true })
-          .then(r => r.rows.map(row => Object.assign({}, row,
-            { contract: row.key, key: ws.id, label: ws.name, detail: wsSummary(ws) })));
+        const head = { level: 'workspace', key: ws.id, label: ws.name, detail: wsSummary(ws), ws };
+        return bdFetchRows(levels.slice(1), qs, p.toString())
+          .then(r => r.rows.map(row => Object.assign(row, { path: [head].concat(row.path) })));
       }));
-      groups = bdGroups(applyMerges(results.flat(), true));
+      const rows = results.flat();
+      // Cle de regroupement des fusions : tout le chemin.
+      rows.forEach(r => { r.key = r.path.map(p => p.key).join('\u0001'); });
+      groups = bdGroups(applyMerges(rows, true));
       note.textContent = 'Un TPE peut appartenir à plusieurs profils : les sous-totaux ne s\'additionnent pas. ' +
         'La part est calculée sur le net de tout le périmètre.';
       note.hidden = false;
-    } else if (bdBy === 'contract') {
-      const data = await api('/api/stats/breakdown?by=contract&' + qs);
-      flat = applyMerges(data.rows.map(r => Object.assign({}, r, { contract: r.key })), false);
+    } else if (!levels.length) {
+      const data = await bdFetchRows([], qs);
+      flat = applyMerges(data.rows, false);
       totals = data.totals;
     } else {
-      const data = await api(`/api/stats/breakdown?by=${bdBy}&split=contract&${qs}`);
+      const data = await bdFetchRows(levels, qs);
+      data.rows.forEach(r => { r.key = r.path.map(p => p.key).join('\u0001'); });
       groups = bdGroups(applyMerges(data.rows, true));
       totals = data.totals;
     }
-    if (bdBy !== 'workspace' && activeWorkspace) {
+    if (!byWs && activeWorkspace) {
       totalLabel = 'Total de l\'espace';
       note.textContent = 'Limité à l\'espace de travail « ' + activeWorkspace.name + ' ».';
       note.hidden = false;
@@ -1115,55 +1183,69 @@ const App = (() => {
       <td class="amount">${r.tips ? formatAmount(r.tips) : '-'}</td>`;
 
     // Une ligne ouvre ses transactions : types de la ligne (tous ceux d'une
-    // fusion), dans le groupe (TPE, commercant, profil) ; sous-total et
-    // total sans filtre de type. Par profil, la requete porte les wsm/wst du
-    // profil a la place de l'espace actif, comme la ventilation elle-meme.
+    // fusion), dans son groupe (profil, commercant, TPE, cumules) ;
+    // sous-total et total sans filtre de type. Un profil passe par ses
+    // wsm/wst a la place de l'espace actif, comme la ventilation elle-meme.
     bdDrills = [];
-    const anyMerged = (flat || groups.flatMap(g => g.lines)).some(r => r.merged);
+    const allLines = [];
+    if (groups) bdWalk(groups, { open() {}, close() {}, line(r) { allLines.push(r); } });
+    const anyMerged = (flat || allLines).some(r => r.merged);
     const typesOf = r => r.merged ? r.merged.slice() : [r.contract == null ? '' : String(r.contract)];
-    const groupDrill = g => (bdBy === 'workspace'
-      ? { by: 'contract', ws: workspaces.find(w => w.id === g.key) || null }
-      : { by: bdBy, key: g.key });
+    const pathTitle = g => g.path.map(p => p.label || '—').join(' · ');
     // Vue au moment du clic, reprise dans l'entete des exports.
-    const view = mode.title + (bdFavorite ? ' (favori)' : '') +
-      (bdBy !== 'workspace' && activeWorkspace ? ' · espace « ' + activeWorkspace.name + ' »' : '') +
+    const view = title + (bdFavorite ? ' (favori)' : '') +
+      (!byWs && activeWorkspace ? ' · espace « ' + activeWorkspace.name + ' »' : '') +
       (anyMerged ? ' · fusions appliquées' : '');
     const drillAttr = d => {
       bdDrills.push(Object.assign({ from, to, view }, d));
       return ` data-bd-drill="${bdDrills.length - 1}" tabindex="0" title="Voir les transactions"`;
     };
 
-    const nContracts = flat ? flat.length : new Set(groups.flatMap(g => g.lines.map(l => l.contract))).size;
+    const nContracts = new Set((flat || allLines).map(l => l.contract)).size;
+    const unit = groups && BD_LEVELS[levels[0]].unit[groups.length > 1 ? 1 : 0];
     info.textContent = `${formatBound(from, false)} – ${formatBound(to, true)} · ${nContracts} contrat${nContracts !== 1 ? 's' : ''}` +
-      (groups ? ` · ${groups.length} ${mode.unit[groups.length > 1 ? 1 : 0]}` : '') +
+      (groups ? ` · ${groups.length} ${unit}` : '') +
       (anyMerged ? ' · fusions appliquées' : '');
 
     if ((flat && !flat.length) || (groups && !groups.length)) {
-      body.innerHTML = bdBy === 'workspace' && !workspaces.length
+      body.innerHTML = byWs && !workspaces.length
         ? bdEmpty('Aucun profil', 'Créez-en un avec la roue dentée « Espace de travail ».')
         : bdEmpty('Aucune transaction', 'Rien sur cette période.');
     } else if (flat) {
       // Vue a plat : le nombre de TPE sous le type de paiement.
-      body.innerHTML = flat.map(r => `<tr${drillAttr({ title: rowLabel(r), by: 'contract', contracts: typesOf(r) })}>
+      body.innerHTML = flat.map(r => `<tr class="bd-flat${toneClass(r)}"${drillAttr({ title: rowLabel(r), by: 'contract', contracts: typesOf(r) })}>
         <td class="bd-label">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}<span class="bd-id">${esc(r.detail || '')}</span></td>
         ${figures(r)}${shareCell(r.net)}</tr>`).join('');
     } else {
-      body.innerHTML = groups.map((g, gi) => {
-        // En TPE, le libelle serveur porte deja "numero de serie (NLPA)".
-        const sub = g.detail || '';
-        // Ligne vide entre deux groupes : les sections (commercant, TPE,
-        // profil) se lisent d'un coup d'oeil, a l'ecran comme imprimees.
-        return (gi ? '<tr class="bd-spacer" aria-hidden="true"><td colspan="9"></td></tr>' : '') +
-          `<tr class="bd-group"><td colspan="9">${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}</td></tr>` +
-          g.lines.map(r => `<tr class="bd-line"${drillAttr(Object.assign(groupDrill(g),
-            { title: (g.label || '—') + ' · ' + rowLabel(r), contracts: typesOf(r) }))}>
-            <td class="bd-contract">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}</td>${figures(r)}${shareCell(r.net)}</tr>`).join('') +
-          `<tr class="bd-subtotal"${drillAttr(Object.assign(groupDrill(g), { title: 'Sous-total ' + (g.label || '') }))}><td>Sous-total ${esc(g.label || '')}</td>${figures(g.subtotal)}${shareCell(g.subtotal.net)}</tr>`;
-      }).join('');
+      const html = [];
+      bdWalk(groups, {
+        open(g, i) {
+          // En TPE, le libelle serveur porte deja "numero de serie (NLPA)".
+          const sub = g.detail || '';
+          const name = `${esc(g.label || '—')}${sub ? ` <span class="bd-group-sub">${esc(sub)}</span>` : ''}`;
+          if (g.depth === 0) {
+            // Ligne vide entre deux groupes de premier niveau : les sections
+            // se lisent d'un coup d'oeil, a l'ecran comme imprimees.
+            if (i) html.push('<tr class="bd-spacer" aria-hidden="true"><td colspan="9"></td></tr>');
+            html.push(`<tr class="bd-group"><td colspan="9">${name}</td></tr>`);
+          } else {
+            html.push(`<tr class="bd-subgroup bd-d${g.depth}"><td colspan="9"><span class="bd-sublevel">${esc(BD_LEVELS[g.level].group)}</span> ${name}</td></tr>`);
+          }
+        },
+        line(r, g) {
+          html.push(`<tr class="bd-line bd-d${g.depth}${toneClass(r)}"${drillAttr(Object.assign(bdPathDrill(g.path),
+            { title: pathTitle(g) + ' · ' + rowLabel(r), contracts: typesOf(r) }))}>
+            <td class="bd-contract">${esc(rowLabel(r))}${r.merged ? `<span class="bd-merge">Fusion : ${esc(mergedList(r))}</span>` : ''}</td>${figures(r)}${shareCell(r.net)}</tr>`);
+        },
+        close(g) {
+          html.push(`<tr class="bd-subtotal bd-d${g.depth}"${drillAttr(Object.assign(bdPathDrill(g.path), { title: 'Sous-total ' + pathTitle(g) }))}><td>Sous-total ${esc(g.label || '')}</td>${figures(g.subtotal)}${shareCell(g.subtotal.net)}</tr>`);
+        }
+      });
+      body.innerHTML = html.join('');
     }
     // Total : tout ce qui est compte ; par profil, tout le perimetre.
-    foot.innerHTML = `<tr${drillAttr({ title: totalLabel, by: 'contract', all: bdBy === 'workspace' })}><td>${esc(totalLabel)}</td>${figures(totals)}<td></td></tr>`;
-    bdLast = { by: bdBy, from, to, flat, groups, totals, totalLabel, view };
+    foot.innerHTML = `<tr${drillAttr({ title: totalLabel, by: 'contract', all: byWs })}><td>${esc(totalLabel)}</td>${figures(totals)}<td></td></tr>`;
+    bdLast = { levels, from, to, flat, groups, totals, totalLabel, view, title };
   }
 
   // --- Transactions d'une ligne de ventilation ---
@@ -1184,6 +1266,7 @@ const App = (() => {
   function fetchDrill(d, limit) {
     const p = new URLSearchParams({ by: d.by, from: d.from, to: d.to });
     if (d.key !== undefined && d.key !== null) p.set('key', d.key);
+    if (d.sub) { p.set('sub', d.sub); p.set('subkey', d.subkey); }
     if (d.contracts) p.set('contracts', JSON.stringify(d.contracts));
     if (limit) p.set('limit', String(limit));
     let opts;
@@ -1367,6 +1450,7 @@ const App = (() => {
     return s + '…';
   }
 
+  const PDF_TINTS = { amex: '0.86 0.92 1', cb: '0.87 0.96 0.87' };
   function buildPdf({ title, lines, columns, rows, total, footer, emptyText }) {
     const W = 842, H = 595, M = 36, SIZE = 8, ROW = 13;
     const gap = 6;
@@ -1434,6 +1518,10 @@ const App = (() => {
       if (!Array.isArray(row) && row.fill) {
         ops.push('0.95 g', `${M} ${(y - 4).toFixed(2)} ${(W - 2 * M).toFixed(2)} ${ROW} re f`, '0 g');
       }
+      // Teinte des fusions (Amex bleu, CB / Visa / Mastercard vert), comme
+      // a l'ecran : fond clair, lisible aussi en impression noir et blanc.
+      const tint = !Array.isArray(row) && PDF_TINTS[row.tint];
+      if (tint) ops.push(tint + ' rg', `${M} ${(y - 4).toFixed(2)} ${(W - 2 * M).toFixed(2)} ${ROW} re f`, '0 g');
       // Trait epais au-dessus d'un groupe (commercant, TPE, profil) et du
       // total : les sections se distinguent aussi sur papier.
       if (!Array.isArray(row) && row.rule && !atTop) {
@@ -1490,7 +1578,6 @@ const App = (() => {
   // Memes lignes que l'ecran : contrats, sous-totaux, total.
   function exportBreakdown() {
     if (!bdLast) return;
-    const mode = BD_MODES[bdLast.by];
     const cell = v => {
       const t = String(v == null ? '' : v);
       return /[";\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
@@ -1505,20 +1592,28 @@ const App = (() => {
         ...bdLast.flat.map(r => [label(r), r.detail, ...nums(r)]),
         [bdLast.totalLabel, '', ...nums(bdLast.totals)]];
     } else {
-      lines = [[mode.group, 'Identifiant', 'Contrat', ...numHead]];
-      bdLast.groups.forEach(g => {
-        const ident = bdLast.by === 'workspace' ? '' : g.key;
-        g.lines.forEach(r => lines.push([g.label, ident, label(r), ...nums(r)]));
-        lines.push([g.label, ident, 'Sous-total', ...nums(g.subtotal)]);
+      // Deux colonnes par niveau (nom, identifiant), dans l'ordre profil >
+      // commercant > TPE ; un sous-total laisse vides les niveaux du dessous.
+      const lv = bdLast.levels;
+      const pathCells = path => lv.flatMap((l, i) => {
+        const p = path[i];
+        if (!p) return ['', ''];
+        return [p.label, l === 'workspace' ? '' : p.key];
       });
-      lines.push([bdLast.totalLabel, '', '', ...nums(bdLast.totals)]);
+      lines = [[...lv.flatMap(l => [BD_LEVELS[l].group, lv.length > 1 ? 'Identifiant ' + BD_LEVELS[l].name : 'Identifiant']), 'Contrat', ...numHead]];
+      bdWalk(bdLast.groups, {
+        open() {},
+        line(r, g) { lines.push([...pathCells(g.path), label(r), ...nums(r)]); },
+        close(g) { lines.push([...pathCells(g.path), 'Sous-total', ...nums(g.subtotal)]); }
+      });
+      lines.push([bdLast.totalLabel, ...pathCells([]).slice(1), '', ...nums(bdLast.totals)]);
     }
     const csv = '\ufeff' + lines.map(l => l.map(cell).join(';')).join('\r\n') + '\r\n';
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ventilation-contrats-${bdLast.by === 'contract' ? '' : bdLast.by + '-'}${bdLast.from}-${bdLast.to}.csv`;
+    a.download = `ventilation-contrats-${bdSlugOf(bdLast.levels)}${bdLast.from}-${bdLast.to}.csv`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1529,7 +1624,6 @@ const App = (() => {
   // fusions, sous-totaux, total), vue en entete comme pour les transactions.
   function exportBreakdownPdf() {
     if (!bdLast) return;
-    const mode = BD_MODES[bdLast.by];
     const nums = r => [String(r.count), String(r.accepted || 0), String(r.refused || 0), formatAmount(r.debit),
       r.refund ? formatAmount(r.refund) : '-', formatAmount(r.net), r.tips ? formatAmount(r.tips) : '-'];
     const label = r => rowLabel(r) + (r.merged ? ' (' + mergedList(r) + ')' : '');
@@ -1538,17 +1632,25 @@ const App = (() => {
     let columns, rows;
     if (bdLast.flat) {
       columns = [{ label: 'Contrat', width: 230 }, { label: 'Détail', width: 110 }, ...numCols];
-      rows = bdLast.flat.map(r => [label(r), r.detail || '', ...nums(r)]);
+      rows = bdLast.flat.map(r => ({ cells: [label(r), r.detail || '', ...nums(r)], tint: rowTone(r) }));
     } else {
       columns = [{ label: 'Contrat', width: 340 }, ...numCols];
       rows = [];
-      bdLast.groups.forEach((g, gi) => {
-        if (gi) rows.push({ spacer: true });
-        const ident = bdLast.by === 'workspace' || !g.key || g.key === g.label ? '' : '  ·  ' + g.key;
-        rows.push({ span: g.label + ident + (g.detail && g.detail !== g.key ? '  ·  ' + g.detail : ''), bold: true,
-          rule: rows.length > 0, keep: g.lines.length + 2 });
-        g.lines.forEach(r => rows.push(['   ' + label(r), ...nums(r)]));
-        rows.push({ cells: ['Sous-total', ...nums(g.subtotal)], bold: true, fill: true });
+      // Sous-groupes decales de trois espaces par niveau ; chaque bloc
+      // (keep) reste entier sur sa page s'il y tient, sinon ses sous-blocs.
+      const pad = g => '      '.repeat(g.depth);
+      bdWalk(bdLast.groups, {
+        open(g, i) {
+          if (g.depth === 0 && i) rows.push({ spacer: true });
+          const ident = g.level === 'workspace' || !g.key || g.key === g.label ? '' : '  ·  ' + g.key;
+          rows.push({ span: pad(g) + (g.depth ? BD_LEVELS[g.level].group + ' ' : '') + (g.label || '—') + ident +
+            (g.detail && g.detail !== g.key ? '  ·  ' + g.detail : ''), bold: true,
+            rule: g.depth === 0 && rows.length > 0, keep: bdBlockSize(g) });
+        },
+        line(r, g) { rows.push({ cells: [pad(g) + '   ' + label(r), ...nums(r)], tint: rowTone(r) }); },
+        close(g) {
+          rows.push({ cells: [pad(g) + 'Sous-total' + (g.depth ? ' ' + (g.label || '') : ''), ...nums(g.subtotal)], bold: true, fill: true });
+        }
       });
     }
     const totalRow = bdLast.flat ? [bdLast.totalLabel, '', ...nums(bdLast.totals)] : [bdLast.totalLabel, ...nums(bdLast.totals)];
@@ -1556,7 +1658,7 @@ const App = (() => {
     const t = bdLast.totals;
     const pdf = buildPdf({
       title: 'Ventilation',
-      lines: [bdLast.view || mode.title, 'Période : ' + formatBound(bdLast.from, false) + ' – ' + formatBound(bdLast.to, true),
+      lines: [bdLast.view || bdLast.title, 'Période : ' + formatBound(bdLast.from, false) + ' – ' + formatBound(bdLast.to, true),
         `${t.count} transaction${t.count !== 1 ? 's' : ''} · net ${formatAmount(t.net)}`],
       columns,
       rows,
@@ -1564,7 +1666,7 @@ const App = (() => {
       footer: 'Nepting TPE · édité le ' + new Date().toLocaleString('fr-FR')
     });
     downloadBlob(new Blob([pdf], { type: 'application/pdf' }),
-      `ventilation-contrats-${bdLast.by === 'contract' ? '' : bdLast.by + '-'}${bdLast.from}-${bdLast.to}.pdf`);
+      `ventilation-contrats-${bdSlugOf(bdLast.levels)}${bdLast.from}-${bdLast.to}.pdf`);
   }
 
   function initBreakdown() {
@@ -1583,19 +1685,23 @@ const App = (() => {
         loadBreakdown();
       });
     }
-    const selectBy = (by) => {
-      bdBy = by;
+    // "Tous les contrats" vide la selection ; les autres boutons se
+    // cochent et se decochent, l'ordre d'imbrication restant BD_ORDER.
+    const selectLevels = (levels) => {
+      bdLevels = BD_ORDER.filter(l => levels.includes(l));
       seg.querySelectorAll('.seg-btn').forEach(b => {
-        const on = b.dataset.by === by;
+        const on = b.dataset.by === 'contract' ? !bdLevels.length : bdLevels.includes(b.dataset.by);
         b.classList.toggle('active', on);
-        b.setAttribute('aria-checked', on ? 'true' : 'false');
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
     };
     seg.addEventListener('click', (e) => {
       const btn = e.target.closest('.seg-btn');
       if (!btn) return;
       setFavorite(false);
-      selectBy(btn.dataset.by);
+      const by = btn.dataset.by;
+      selectLevels(by === 'contract' ? []
+        : bdLevels.includes(by) ? bdLevels.filter(l => l !== by) : bdLevels.concat(by));
       loadBreakdown();
     });
     const period = document.getElementById('bdPeriod');
@@ -1615,7 +1721,7 @@ const App = (() => {
         // Les fusions font partie du favori : la case est cochee pour la
         // session, sans changer la preference memorisee.
         document.getElementById('bdMergeOn').checked = true;
-        selectBy(BD_FAVORITE.by);
+        selectLevels(BD_FAVORITE.levels);
         period.value = BD_FAVORITE.period;
         document.querySelectorAll('#section-breakdown .bd-custom').forEach(f => { f.hidden = true; });
       }

@@ -260,6 +260,15 @@ test('ventilations : par TPE, commercant et type de paiement sur une periode', (
     { merchants: [], terminals: ['SN-V2'] });
   assert.deepEqual(filtre.rows.map(r => r.key), ['SN-V2']);
   assert.throws(() => db.getBreakdown({ by: 'x', from: '20261101', to: '20261130' }));
+  // Ventilation multiple : commercant > TPE > contrat, un TPE par ligne,
+  // libelle du TPE calcule sur tout le TPE ; sommes identiques au total.
+  const multi = db.getBreakdown({ by: 'merchant', sub: 'terminal', split: 'contract', from: '20261101', to: '20261130' });
+  const bars = multi.rows.filter(r => r.sub_key === 'SN-V1');
+  assert.ok(bars.length === 1 && bars[0].key === MERCHANT && bars[0].sub_label === 'SN-V1' && bars[0].contract === 'CB/SANS_CONTACT');
+  assert.equal(multi.rows.reduce((a, r) => a + r.net, 0), multi.totals.net);
+  assert.throws(() => db.getBreakdown({ by: 'terminal', sub: 'merchant', from: '20261101', to: '20261130' }));
+  const sousTpe = db.getBreakdownTransactions({ by: 'merchant', key: MERCHANT, sub: 'terminal', subkey: 'SN-V2', from: '20261101', to: '20261130' });
+  assert.deepEqual(sousTpe.transactions.map(x => x.uuid), ['v-3']);
 
   // Periode a la minute (service de 06:30 a 06:30) : 06:29:59 dans le
   // service de la veille, 06:30:00 dans celui du jour, jamais dans les deux.
