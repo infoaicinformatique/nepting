@@ -1407,8 +1407,28 @@ const App = (() => {
     if (!rows.length) { txt('F1', SIZE, M, y, emptyText || 'Aucune transaction.'); }
     // Ligne : tableau de cellules, ou { cells, bold, fill } pour les
     // entetes de groupe, sous-totaux et total de la ventilation.
-    rows.forEach(row => {
-      if (y < M + 24) newPage(false);
+    // Un bloc (row.keep lignes a partir de l'entete de groupe : entete,
+    // contrats, sous-total) ne se coupe pas : s'il ne tient plus en bas de
+    // page, il passe en entier a la page suivante. Avant, un commercant
+    // pouvait commencer en bas d'une page et finir sur la suivante. Un bloc
+    // plus haut qu'une page entiere s'ecoule normalement.
+    const LIMIT = M + 24;
+    const PAGE_TOP = H - M - ROW;
+    const fits = (top, k) => top - (k - 1) * ROW >= LIMIT;
+    rows.forEach((row, idx) => {
+      const o = Array.isArray(row) ? null : row;
+      if (o && o.spacer) {
+        const next = rows[idx + 1];
+        const k = (next && next.keep) || 1;
+        // Ligne vide : sautee si le bloc suivant change de page (pas de
+        // blanc en haut de page).
+        if (!fits(y - ROW, k) && fits(PAGE_TOP, k)) newPage(false);
+        else y -= ROW;
+        return;
+      }
+      if (o && o.keep && y < PAGE_TOP && !fits(y, o.keep) && fits(PAGE_TOP, o.keep)) newPage(false);
+      if (y < LIMIT) newPage(false);
+      const atTop = y >= PAGE_TOP;
       const r = Array.isArray(row) ? row : row.cells;
       const bold = !Array.isArray(row) && !!row.bold;
       if (!Array.isArray(row) && row.fill) {
@@ -1416,11 +1436,7 @@ const App = (() => {
       }
       // Trait epais au-dessus d'un groupe (commercant, TPE, profil) et du
       // total : les sections se distinguent aussi sur papier.
-      if (!Array.isArray(row) && row.spacer) {
-        y -= ROW;
-        return;
-      }
-      if (!Array.isArray(row) && row.rule) {
+      if (!Array.isArray(row) && row.rule && !atTop) {
         ops.push('0.2 G 1.6 w', `${M} ${(y + ROW - 4).toFixed(2)} m ${W - M} ${(y + ROW - 4).toFixed(2)} l S`, '0 G');
       }
       if (!Array.isArray(row) && row.span) {
@@ -1530,7 +1546,7 @@ const App = (() => {
         if (gi) rows.push({ spacer: true });
         const ident = bdLast.by === 'workspace' || !g.key || g.key === g.label ? '' : '  ·  ' + g.key;
         rows.push({ span: g.label + ident + (g.detail && g.detail !== g.key ? '  ·  ' + g.detail : ''), bold: true,
-          rule: rows.length > 0 });
+          rule: rows.length > 0, keep: g.lines.length + 2 });
         g.lines.forEach(r => rows.push(['   ' + label(r), ...nums(r)]));
         rows.push({ cells: ['Sous-total', ...nums(g.subtotal)], bold: true, fill: true });
       });
