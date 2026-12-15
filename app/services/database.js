@@ -581,8 +581,14 @@ function buildTransactionFilters({ status, type, scheme, merchant, terminal, dat
   if (type) { where.push('t.transaction_type = @type'); params.type = type; }
   if (scheme) { where.push('t.scheme = @scheme'); params.scheme = scheme; }
   // id_merchant est stocke en texte (identifiants au-dela de 2^53) : la
-  // comparaison se fait donc sur la chaine exacte recue du filtre.
-  if (merchant) { where.push('t.id_merchant = @merchant'); params.merchant = String(merchant); }
+  // comparaison se fait donc sur la chaine exacte recue du filtre. Plusieurs
+  // commercants se separent par une virgule (filtre a cocher) ; plafond a
+  // 200 pour borner le nombre de parametres lies.
+  const merchants = String(merchant || '').split(',').map(m => m.trim()).filter(Boolean).slice(0, 200);
+  if (merchants.length > 0) {
+    const names = merchants.map((m, i) => { params['merchant' + i] = m; return '@merchant' + i; });
+    where.push(`t.id_merchant IN (${names.join(', ')})`);
+  }
   if (terminal) { where.push('t.serial_number = @terminal'); params.terminal = terminal; }
   if (dateFrom) { where.push('t.date_time >= @dateFrom'); params.dateFrom = dateFrom; }
   if (dateTo) { where.push('t.date_time <= @dateTo'); params.dateTo = dateTo; }

@@ -306,21 +306,37 @@ setTimeout(() => {
   check('filtre Terminal : NLPA puis numero de serie, echappe',
     [...$('#filterTerminal').options].some(o => o.textContent === 'Comptoir (<s>008) · SN1'),
     [...$('#filterTerminal').options].map(o => o.textContent).join(' | '));
-  // Filtre Commercant : nom (ou libelle de Configuration) puis identifiant
-  // exact, et liste des TPE restreinte au commercant choisi.
-  const merchantOpts = [...$('#filterMerchant').options].map(o => o.textContent);
-  check('filtre Commercant : nom puis identifiant, echappe',
-    merchantOpts.includes('SARL <b>CEASAR · 72156629945503929') && merchantOpts.includes('Hailey DEV · 111'),
-    merchantOpts.join(' | '));
-  $('#filterMerchant').value = '111';
-  $('#filterMerchant').dispatchEvent(new window.Event('change'));
+  // Filtre Commercant a cocher : nom (ou libelle de Configuration) puis
+  // identifiant exact, plusieurs commercants a la fois, et liste des TPE
+  // restreinte aux commercants coches.
+  const merchantBoxes = () => $$('#filterMerchantList input[type=checkbox]');
+  const merchantItems = $$('#filterMerchantList .cc-item').map(l => l.textContent);
+  check('filtre Commercant : une case par commercant, nom puis identifiant, echappe',
+    merchantBoxes().length === 2 && merchantItems.includes('SARL <b>CEASAR72156629945503929')
+      && merchantItems.includes('Hailey DEV111'), merchantItems.join(' | '));
+  check('filtre Commercant : "Tous" sans coche', $('#filterMerchantBtn').textContent === 'Tous');
+  $('#filterMerchantBtn').click();
+  check('filtre Commercant : le bouton ouvre le menu', $('#filterMerchantMenu').classList.contains('open')
+    && $('#filterMerchantBtn').getAttribute('aria-expanded') === 'true');
+  const pick = (value, on) => {
+    const box = merchantBoxes().find(b => b.value === value);
+    box.checked = on;
+    box.dispatchEvent(new window.Event('change', { bubbles: true }));
+  };
+  pick('111', true);
   check('commercant sans TPE : filtre Terminal reduit a Tous', $('#filterTerminal').options.length === 1,
     $('#filterTerminal').options.length + ' option(s)');
-  $('#filterMerchant').value = '72156629945503929';
-  $('#filterMerchant').dispatchEvent(new window.Event('change'));
-  check('commercant du TPE : le TPE reste propose', $('#filterTerminal').options.length === 2);
-  $('#filterMerchant').value = '';
-  $('#filterMerchant').dispatchEvent(new window.Event('change'));
+  check('un commercant coche : son nom sur le bouton', $('#filterMerchantBtn').textContent === 'Hailey DEV · 111');
+  pick('72156629945503929', true);
+  check('deux commercants coches : valeur jointe par virgule',
+    $('#filterMerchant').value.split(',').sort().join(',') === '111,72156629945503929', $('#filterMerchant').value);
+  check('deux commercants coches : le TPE de l\'un reste propose', $('#filterTerminal').options.length === 2);
+  check('deux commercants coches : leur nombre sur le bouton', /^2 commer/.test($('#filterMerchantBtn').textContent),
+    $('#filterMerchantBtn').textContent);
+  window.document.body.click();
+  check('clic hors du menu : il se referme', !$('#filterMerchantMenu').classList.contains('open'));
+  $('[data-action="clearMerchantPicker"]').click();
+  check('Tout decocher vide la selection', $('#filterMerchant').value === '' && merchantBoxes().every(b => !b.checked));
 
   // --- 5. Puces de filtres ---
   check('aucune puce sans filtre actif', $('#filterChips').hidden);

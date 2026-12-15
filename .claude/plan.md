@@ -71,7 +71,7 @@ car ils s'authentifient par cle API et non par session.
 
 | Methode | Route | Role |
 |---|---|---|
-| GET | `/api/transactions` | liste filtree + paginee (`status`, `type`, `scheme`, `merchant` = id_merchant exact, `terminal`, `dateFrom`/`dateTo`, `search`) |
+| GET | `/api/transactions` | liste filtree + paginee (`status`, `type`, `scheme`, `merchant` = id_merchant exacts separes par des virgules, `terminal`, `dateFrom`/`dateTo`, `search`) |
 | GET | `/api/transactions/export` | export CSV (plafonne par `EXPORT_MAX_ROWS`) |
 | GET | `/api/transactions/:uuid` | detail |
 | GET | `/api/sessions`, `/api/sessions/:id`, `/api/sessions/:id/transactions` | sessions |
