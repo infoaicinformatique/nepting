@@ -137,6 +137,31 @@ test('seuls les commercants declares sont visibles, l\'ingestion garde tout', ()
   assert.equal(db.getStats().merchantCount, 1);
 });
 
+test('filtre commercant : liste par identifiant exact, sans commercant non declare', () => {
+  const second = '72156629945503929';
+  db.ingestIPN({ transactionList: [
+    tx('f-m1', { serialNumber: 'SN-M1', merchant: 'SARL UN' }),
+    tx('f-m2', { idMerchant: second, serialNumber: 'SN-M2', merchant: 'SARL DEUX' }),
+    tx('f-cache', { idMerchant: '72183167308417999', serialNumber: 'SN-CACHE', merchant: 'CACHE' })
+  ] });
+  const ajout = db.addMerchant(second, 'Soleil');
+
+  const merchants = db.getFilterOptions().merchants;
+  const deux = merchants.find(m => m.id_merchant === second);
+  assert.ok(deux, 'identifiant au-dela de 2^53 restitue exact');
+  assert.equal(deux.label, 'Soleil', 'le libelle de Configuration prime');
+  assert.ok(merchants.some(m => m.id_merchant === MERCHANT));
+  assert.ok(!merchants.some(m => m.merchant === 'CACHE'), 'commercant non declare absent');
+
+  const filtre = db.getTransactions({ merchant: second, limit: 500 });
+  assert.ok(filtre.transactions.length > 0);
+  assert.ok(filtre.transactions.every(t => t.id_merchant === second));
+  assert.ok(!filtre.transactions.some(t => t.uuid === 'f-m1'));
+  // Combine au terminal : un TPE d'un autre commercant ne donne rien.
+  assert.equal(db.getTransactions({ merchant: second, terminal: 'SN-M1' }).total, 0);
+  db.deleteMerchant(ajout.lastInsertRowid);
+});
+
 test('perimetre Nextcloud : un utilisateur ne voit que ses commercants', () => {
   const autre = '72100000000000001';
   const ajout = db.addMerchant(autre, 'Autre');

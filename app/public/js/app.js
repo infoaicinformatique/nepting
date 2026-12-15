@@ -590,9 +590,10 @@ const App = (() => {
     currentPage = 1;
     sessPage = 1;
     lastSeenTotal = null;
-    // Un TPE choisi dans le filtre peut ne pas appartenir au nouvel espace :
-    // la liste serait vide sans raison apparente.
+    // Un TPE ou un commercant choisi dans le filtre peut ne pas appartenir au
+    // nouvel espace : la liste serait vide sans raison apparente.
     document.getElementById('filterTerminal').value = '';
+    document.getElementById('filterMerchant').value = '';
     const tab = document.querySelector('.tab.active').dataset.tab;
     const loads = [loadStats(), loadFilters(), loadTransactions()];
     if (tab === 'sessions') loads.push(loadSessions());
@@ -2043,7 +2044,7 @@ const App = (() => {
     const data = await api('/api/filters');
     // Les listes sont rechargees a chaque changement d'espace de travail :
     // on repart de la seule option "Tous" (sinon les valeurs s'empilent).
-    ['filterType', 'filterScheme', 'filterTerminal'].forEach(id => {
+    ['filterType', 'filterScheme', 'filterMerchant', 'filterTerminal'].forEach(id => {
       const sel = document.getElementById(id);
       while (sel.options.length > 1) sel.remove(1);
     });
@@ -2059,15 +2060,39 @@ const App = (() => {
       opt.value = s; opt.textContent = s;
       schemeSelect.appendChild(opt);
     });
-    const termSelect = document.getElementById('filterTerminal');
-    data.terminals.forEach(t => {
+    const merchantSelect = document.getElementById('filterMerchant');
+    (data.merchants || []).forEach(m => {
       const opt = document.createElement('option');
-      opt.value = t.serial_number;
-      // Le modele seul (A920PRO) ne distingue pas les TPE : NLPA entre
-      // parentheses puis numero de serie.
-      opt.textContent = terminalName(t) + (t.serial_number && terminalName(t) !== t.serial_number ? ' · ' + t.serial_number : '');
-      termSelect.appendChild(opt);
+      opt.value = m.id_merchant;
+      // L'identifiant (17 chiffres) est ce que l'on cherche, le nom ce que
+      // l'on reconnait : les deux, nom d'abord.
+      const name = m.label || m.merchant;
+      opt.textContent = name ? name + ' · ' + m.id_merchant : m.id_merchant;
+      merchantSelect.appendChild(opt);
     });
+    filterTerminals = data.terminals;
+    fillTerminalFilter();
+  }
+
+  // Liste des TPE du filtre, restreinte au commercant choisi : proposer un
+  // terminal d'un autre commercant ne pourrait donner qu'une liste vide.
+  let filterTerminals = [];
+  function fillTerminalFilter() {
+    const termSelect = document.getElementById('filterTerminal');
+    const merchant = document.getElementById('filterMerchant').value;
+    const current = termSelect.value;
+    while (termSelect.options.length > 1) termSelect.remove(1);
+    filterTerminals
+      .filter(t => !merchant || String(t.id_merchant) === merchant)
+      .forEach(t => {
+        const opt = document.createElement('option');
+        opt.value = t.serial_number;
+        // Le modele seul (A920PRO) ne distingue pas les TPE : NLPA entre
+        // parentheses puis numero de serie.
+        opt.textContent = terminalName(t) + (t.serial_number && terminalName(t) !== t.serial_number ? ' · ' + t.serial_number : '');
+        termSelect.appendChild(opt);
+      });
+    termSelect.value = [...termSelect.options].some(o => o.value === current) ? current : '';
   }
 
   function getFilterParams() {
@@ -2077,6 +2102,7 @@ const App = (() => {
     const status = document.getElementById('filterStatus').value;
     const type = document.getElementById('filterType').value;
     const scheme = document.getElementById('filterScheme').value;
+    const merchant = document.getElementById('filterMerchant').value;
     const terminal = document.getElementById('filterTerminal').value;
     const dateFrom = document.getElementById('filterDateFrom').value;
     const dateTo = document.getElementById('filterDateTo').value;
@@ -2084,6 +2110,7 @@ const App = (() => {
     if (status) params.set('status', status);
     if (type) params.set('type', type);
     if (scheme) params.set('scheme', scheme);
+    if (merchant) params.set('merchant', merchant);
     if (terminal) params.set('terminal', terminal);
     if (dateFrom) params.set('dateFrom', dateToNepting(dateFrom));
     if (dateTo) params.set('dateTo', dateToNeptingEnd(dateTo));
@@ -2103,6 +2130,7 @@ const App = (() => {
     filterStatus: 'Statut',
     filterType: 'Type',
     filterScheme: 'Reseau',
+    filterMerchant: 'Commercant',
     filterTerminal: 'Terminal',
     filterDateFrom: 'Depuis',
     filterDateTo: 'Jusqu\'au',
@@ -2115,8 +2143,8 @@ const App = (() => {
     if (id === 'filterStatus') {
       return value === 'ACCEPTED' ? 'Acceptees' : value === 'REFUSED' ? 'Refusees' : value;
     }
-    if (id === 'filterTerminal') {
-      const opt = document.querySelector(`#filterTerminal option[value="${CSS.escape(value)}"]`);
+    if (id === 'filterTerminal' || id === 'filterMerchant') {
+      const opt = document.querySelector(`#${id} option[value="${CSS.escape(value)}"]`);
       return opt ? opt.textContent : value;
     }
     if (id === 'filterDateFrom' || id === 'filterDateTo') {
@@ -2154,6 +2182,7 @@ const App = (() => {
     const el = document.getElementById(id);
     if (!el || !(id in FILTER_LABELS)) return;
     el.value = '';
+    if (id === 'filterMerchant') fillTerminalFilter();
     applyFilters();
   }
 
@@ -2166,6 +2195,8 @@ const App = (() => {
     document.getElementById('filterStatus').value = '';
     document.getElementById('filterType').value = '';
     document.getElementById('filterScheme').value = '';
+    document.getElementById('filterMerchant').value = '';
+    fillTerminalFilter();
     document.getElementById('filterTerminal').value = '';
     document.getElementById('filterDateFrom').value = '';
     document.getElementById('filterDateTo').value = '';
@@ -3143,6 +3174,7 @@ const App = (() => {
     document.getElementById('filterSearch').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') applyFilters();
     });
+    document.getElementById('filterMerchant').addEventListener('change', fillTerminalFilter);
     document.addEventListener('click', (e) => {
       const wrapper = document.getElementById('columnChooserWrapper');
       if (wrapper && !wrapper.contains(e.target)) {
