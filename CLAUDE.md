@@ -113,7 +113,9 @@ syntaxique minimale. En local sans Docker, le serveur exige
 - **Espaces de travail** : filtre de confort (`?wsm=` / `?wst=`) pose
   par-dessus le perimetre, jamais a sa place. Toute nouvelle lecture passe
   par les vues `visible_*` et en herite ; cote front, `api()` l'ajoute seul
-  (`noWorkspace` pour lire tout le perimetre, ex. l'editeur d'espaces).
+  (`noWorkspace` pour lire tout le perimetre, ex. l'editeur d'espaces). Le
+  filtre global Commercant / Terminal de la barre du haut s'y ajoute par le
+  meme `wsm`/`wst` (`noFilter` pour l'ignorer, ex. `/api/filters`).
 - **Front** : toute donnee issue d'une notification passe par `esc()`. CSP
   stricte (`script-src 'self'`) : pas de script en ligne ni de CDN. Les boutons
   de navigation gardent `class="tab"` + `data-tab`, les sections `#section-<nom>`.

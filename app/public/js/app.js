@@ -436,7 +436,9 @@ const App = (() => {
 
   async function api(url, opts) {
     let res;
-    const target = (opts && opts.noWorkspace) ? url : withWorkspace(url);
+    // noWorkspace : tout le perimetre ; noFilter : l'espace de travail sans
+    // le filtre global (ex. la liste des commercants et TPE du filtre).
+    const target = (opts && opts.noWorkspace) ? url : withWorkspace(url, !(opts && opts.noFilter));
     try {
       res = await fetch(apiUrl(target), { headers: requestHeaders() });
     } catch (e) {
@@ -525,12 +527,79 @@ const App = (() => {
   let activeWorkspace = null;
   let wsEditing = null; // null = liste ; {} = creation ; {id,...} = modification
 
-  function withWorkspace(url) {
-    if (!activeWorkspace || !url.startsWith('/api/')) return url;
+  function withWorkspace(url, withFilter = true) {
+    const view = withFilter ? scopeView() : (activeWorkspace && { merchants: activeWorkspace.merchants, terminals: activeWorkspace.terminals });
+    if (!view || !url.startsWith('/api/')) return url;
     const params = new URLSearchParams();
-    params.set('wsm', activeWorkspace.merchants.join(','));
-    params.set('wst', activeWorkspace.terminals.join(','));
+    params.set('wsm', view.merchants.join(','));
+    params.set('wst', view.terminals.join(','));
     return url + (url.includes('?') ? '&' : '?') + params.toString();
+  }
+
+  // Filtre global (commercants coches, TPE) pose par-dessus l'espace de
+  // travail, via le meme ?wsm= / ?wst= que le serveur applique deja a toutes
+  // les lectures (vues visible_*). L'espace retient une ligne si son
+  // commercant OU son TPE en fait partie : le filtre en prend l'intersection.
+  // - un TPE choisi : ce seul TPE (la liste ne propose que ceux de l'espace
+  //   et des commercants coches) ;
+  // - des commercants : ceux que l'espace retient en entier passent en
+  //   wsm, les autres n'y figurent que par certains TPE, que l'on reprend
+  //   (filterTerminals vient de /api/filters, deja limite a l'espace).
+  function scopeView() {
+    const merchants = selectedMerchants();
+    const terminal = document.getElementById('filterTerminal').value;
+    if (!merchants.length && !terminal) {
+      return activeWorkspace && { merchants: activeWorkspace.merchants, terminals: activeWorkspace.terminals };
+    }
+    if (terminal) return { merchants: [], terminals: [terminal] };
+    const key = m => String(m).split('--')[0].trim();
+    const wsMerchants = activeWorkspace ? activeWorkspace.merchants.map(key) : null;
+    const view = { merchants: [], terminals: [] };
+    merchants.forEach(m => {
+      if (!wsMerchants || wsMerchants.includes(key(m))) view.merchants.push(m);
+      else filterTerminals.filter(t => String(t.id_merchant) === m).forEach(t => view.terminals.push(t.serial_number));
+    });
+    return view;
+  }
+
+  function scopeFilterActive() {
+    return selectedMerchants().length > 0 || !!document.getElementById('filterTerminal').value;
+  }
+
+  // Mise en evidence du filtre global dans la barre du haut.
+  function renderScopeFilter() {
+    const term = document.getElementById('filterTerminal');
+    document.getElementById('filterMerchantBtn').classList.toggle('has-value', selectedMerchants().length > 0);
+    term.classList.toggle('has-value', !!term.value);
+    document.getElementById('scopeClear').hidden = !scopeFilterActive();
+  }
+
+  // Un changement du filtre global recharge tout ce qui est affiche, comme un
+  // changement d'espace de travail (pages remises a la premiere, compteur de
+  // nouvelles transactions remis a zero). Leger delai : cocher trois
+  // commercants d'affilee ne lance qu'un rechargement.
+  let scopeReloadTimer = null;
+  function onScopeFilterChange() {
+    renderScopeFilter();
+    clearTimeout(scopeReloadTimer);
+    scopeReloadTimer = setTimeout(async () => {
+      currentPage = 1;
+      sessPage = 1;
+      lastSeenTotal = null;
+      const tab = document.querySelector('.tab.active').dataset.tab;
+      const loads = [loadStats(), loadTransactions()];
+      if (tab === 'sessions') loads.push(loadSessions());
+      if (tab === 'stats') loads.push(loadCharts());
+      if (tab === 'breakdown') loads.push(loadBreakdown());
+      await Promise.all(loads);
+      updateTimestamp();
+    }, 250);
+  }
+
+  function clearScopeFilter() {
+    document.getElementById('filterTerminal').value = '';
+    setMerchantSelection([]);
+    onScopeFilterChange();
   }
 
   function storedWorkspaceId() {
@@ -2041,7 +2110,9 @@ const App = (() => {
   }
 
   async function renderFilters() {
-    const data = await api('/api/filters');
+    // Sans le filtre global : sinon les listes ne proposeraient plus que
+    // la selection en cours.
+    const data = await api('/api/filters', { noFilter: true });
     // Les listes sont rechargees a chaque changement d'espace de travail :
     // on repart de la seule option "Tous" (sinon les valeurs s'empilent).
     ['filterType', 'filterScheme', 'filterTerminal'].forEach(id => {
@@ -2100,6 +2171,7 @@ const App = (() => {
     document.getElementById('filterMerchant').value = ids.join(',');
     renderMerchantPicker();
     fillTerminalFilter();
+    renderScopeFilter();
   }
 
   function renderMerchantPicker() {
@@ -2162,16 +2234,12 @@ const App = (() => {
     const status = document.getElementById('filterStatus').value;
     const type = document.getElementById('filterType').value;
     const scheme = document.getElementById('filterScheme').value;
-    const merchant = document.getElementById('filterMerchant').value;
-    const terminal = document.getElementById('filterTerminal').value;
     const dateFrom = document.getElementById('filterDateFrom').value;
     const dateTo = document.getElementById('filterDateTo').value;
     const search = document.getElementById('filterSearch').value.trim();
     if (status) params.set('status', status);
     if (type) params.set('type', type);
     if (scheme) params.set('scheme', scheme);
-    if (merchant) params.set('merchant', merchant);
-    if (terminal) params.set('terminal', terminal);
     if (dateFrom) params.set('dateFrom', dateToNepting(dateFrom));
     if (dateTo) params.set('dateTo', dateToNeptingEnd(dateTo));
     if (search) params.set('search', search);
@@ -2190,8 +2258,6 @@ const App = (() => {
     filterStatus: 'Statut',
     filterType: 'Type',
     filterScheme: 'Reseau',
-    filterMerchant: 'Commercant',
-    filterTerminal: 'Terminal',
     filterDateFrom: 'Depuis',
     filterDateTo: 'Jusqu\'au',
     filterSearch: 'Recherche'
@@ -2202,11 +2268,6 @@ const App = (() => {
   function filterChipValue(id, value) {
     if (id === 'filterStatus') {
       return value === 'ACCEPTED' ? 'Acceptees' : value === 'REFUSED' ? 'Refusees' : value;
-    }
-    if (id === 'filterMerchant') return merchantSelectionLabel(value.split(',').filter(Boolean));
-    if (id === 'filterTerminal') {
-      const opt = document.querySelector(`#${id} option[value="${CSS.escape(value)}"]`);
-      return opt ? opt.textContent : value;
     }
     if (id === 'filterDateFrom' || id === 'filterDateTo') {
       const parts = value.split('-');
@@ -2242,8 +2303,7 @@ const App = (() => {
   function clearFilter(id) {
     const el = document.getElementById(id);
     if (!el || !(id in FILTER_LABELS)) return;
-    if (id === 'filterMerchant') setMerchantSelection([]);
-    else el.value = '';
+    el.value = '';
     applyFilters();
   }
 
@@ -2256,8 +2316,8 @@ const App = (() => {
     document.getElementById('filterStatus').value = '';
     document.getElementById('filterType').value = '';
     document.getElementById('filterScheme').value = '';
-    setMerchantSelection([]);
-    document.getElementById('filterTerminal').value = '';
+    // Le filtre global (commercant, terminal) a son propre bouton
+    // "Effacer le filtre" : Reinitialiser ne vide que les filtres de la liste.
     document.getElementById('filterDateFrom').value = '';
     document.getElementById('filterDateTo').value = '';
     document.getElementById('filterSearch').value = '';
@@ -3173,6 +3233,10 @@ const App = (() => {
         tab.classList.add('active');
         document.getElementById('section-' + tab.dataset.tab).classList.add('active');
 
+        // Le filtre global ne concerne pas le journal ni la configuration.
+        document.getElementById('scopeFilters').hidden = ['notifications', 'settings'].includes(tab.dataset.tab);
+        closeMerchantPicker();
+
         const title = TAB_TITLES[tab.dataset.tab];
         if (title) {
           document.getElementById('pageEyebrow').textContent = title[0];
@@ -3235,8 +3299,10 @@ const App = (() => {
     document.getElementById('filterSearch').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') applyFilters();
     });
+    document.getElementById('filterTerminal').addEventListener('change', onScopeFilterChange);
     document.getElementById('filterMerchantList').addEventListener('change', () => {
       setMerchantSelection([...document.querySelectorAll('#filterMerchantList input:checked')].map(i => i.value));
+      onScopeFilterChange();
     });
     document.addEventListener('click', (e) => {
       const picker = document.getElementById('filterMerchantPicker');
@@ -3263,7 +3329,8 @@ const App = (() => {
     resetColumns: () => resetColumns(),
     toggleColumnChooser: () => toggleColumnChooser(),
     toggleMerchantPicker: () => toggleMerchantPicker(),
-    clearMerchantPicker: () => setMerchantSelection([]),
+    clearMerchantPicker: () => { setMerchantSelection([]); onScopeFilterChange(); },
+    clearScopeFilter: () => clearScopeFilter(),
     toggleTheme: () => toggleTheme(),
     toggleSessSplit: () => toggleSessSplit(),
     exportCSV: () => exportCSV(),

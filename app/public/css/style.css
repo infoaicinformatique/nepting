@@ -336,7 +336,7 @@ th.amount,
   top: 0;
   z-index: 40;
 }
-.topbar-title { min-width: 0; }
+.topbar-title { min-width: 0; margin-right: auto; }
 .topbar h1 {
   font-size: 19px;
   font-weight: 650;
@@ -700,6 +700,25 @@ th.amount,
 }
 .multi-dropdown .cc-item span { overflow-wrap: anywhere; }
 .multi-dropdown .cc-item small { color: var(--text-dim); margin-left: 4px; }
+
+/* Filtre global de la barre du haut : libelle a gauche du champ pour
+   garder la barre basse, et mise en evidence des qu'il filtre. */
+.scope-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+}
+.scope-filters[hidden] { display: none; }
+.scope-filters .field { flex-direction: row; align-items: center; gap: var(--s2); }
+.scope-filters .field select { min-width: 150px; max-width: 260px; }
+.scope-filters .column-chooser-dropdown.multi-dropdown { left: auto; right: 0; }
+.scope-filters .has-value {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--accent-wash);
+}
 
 .toolbar-actions {
   margin-left: auto;
@@ -1394,7 +1413,6 @@ tbody tr.sess-app-row td {
 .ws-switch.ws-on .ws-row select { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .ws-manage { flex: none; }
 .ws-badge {
-  margin-left: auto;
   font-size: 12px; font-weight: 600;
   color: var(--accent);
   background: var(--accent-wash);
@@ -1469,10 +1487,15 @@ tbody tr.sess-app-row td {
   .toolbar-actions { margin-left: 0; width: 100%; flex-wrap: wrap; }
   .live-indicator { display: none; }
   /* Sur telephone, le menu des commercants sortait de l'ecran a droite :
-     le champ prend toute la largeur de la barre, et son menu avec lui. */
-  .multi-picker { flex: 1 1 100%; }
-  .multi-trigger { max-width: none; width: 100%; }
-  .column-chooser-dropdown.multi-dropdown { right: 0; width: auto; }
+     la barre passe a la ligne, chaque champ prend toute la largeur et le
+     menu avec lui. */
+  .topbar { flex-wrap: wrap; }
+  .scope-filters { width: 100%; }
+  .scope-filters .field { flex: 1 1 100%; }
+  .scope-filters .field-label,
+  .scope-filters .field label { flex: 0 0 92px; }
+  .multi-trigger, .scope-filters .field select { max-width: none; width: 100%; flex: 1; min-width: 0; }
+  .scope-filters .column-chooser-dropdown.multi-dropdown { left: 0; right: 0; width: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {

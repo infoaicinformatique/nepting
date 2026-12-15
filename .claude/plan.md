@@ -103,6 +103,17 @@ liste : 403. Le perimetre est applique par `db.withScope()` (tables TEMP
 synchrone : un handler asynchrone sous `withScope` leve une erreur. `/stats`
 n'expose ni `monitoring` ni `notificationIssues` a ce client.
 
+**Filtre global Commercant / Terminal.** Dans la barre du haut, visible sur
+toutes les pages de suivi (masque sur Journal et Configuration). Avant, il ne
+valait que pour la liste des transactions ; desormais il passe par le meme
+`wsm` / `wst` que l'espace de travail (`scopeView()` d'app.js), donc tuiles,
+Transactions, Remises, Statistiques, Ventilations et exports le suivent sans
+code serveur. Avec un espace actif, `scopeView()` en prend l'intersection
+(commercant retenu en entier par l'espace -> `wsm`, sinon ses TPE de
+l'espace -> `wst` ; un TPE choisi -> ce seul TPE). `/api/filters` est lu
+sans le filtre (`noFilter`) pour garder les listes completes. Changer
+d'espace vide le filtre.
+
 **Espaces de travail.** Selections nommees de commercants et de TPE entre
 lesquelles l'utilisateur bascule (liste "Espace de travail" du rail, roue
 dentee pour creer / modifier / supprimer). L'espace actif voyage en
