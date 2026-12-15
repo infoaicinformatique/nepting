@@ -157,6 +157,10 @@ test('filtre commercant : liste par identifiant exact, sans commercant non decla
   assert.ok(filtre.transactions.length > 0);
   assert.ok(filtre.transactions.every(t => t.id_merchant === second));
   assert.ok(!filtre.transactions.some(t => t.uuid === 'f-m1'));
+  // Plusieurs commercants a la fois (filtre a cocher) : union des deux.
+  const deuxM = db.getTransactions({ merchant: MERCHANT + ',' + second, limit: 500 });
+  assert.ok(deuxM.transactions.some(t => t.uuid === 'f-m1') && deuxM.transactions.some(t => t.uuid === 'f-m2'));
+  assert.equal(deuxM.total, db.getTransactions({ merchant: MERCHANT }).total + filtre.total);
   // Combine au terminal : un TPE d'un autre commercant ne donne rien.
   assert.equal(db.getTransactions({ merchant: second, terminal: 'SN-M1' }).total, 0);
   db.deleteMerchant(ajout.lastInsertRowid);

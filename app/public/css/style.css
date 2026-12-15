@@ -632,6 +632,75 @@ th.amount,
   box-shadow: 0 0 0 3px var(--accent-wash);
 }
 
+/* Filtre a cocher (commercants) : un bouton qui a l'allure des listes
+   deroulantes voisines, et le menu du selecteur de colonnes. */
+.field .field-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.multi-picker { position: relative; }
+.multi-trigger {
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  padding: 6px 28px 6px 10px;
+  min-width: 132px;
+  max-width: 280px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  position: relative;
+}
+.multi-trigger::after {
+  content: '';
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--text-muted);
+  border-bottom: 1.5px solid var(--text-muted);
+  transform: translateY(-70%) rotate(45deg);
+}
+.multi-trigger:hover { border-color: var(--border-strong); }
+.multi-trigger:focus-visible,
+.multi-trigger[aria-expanded="true"] {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash);
+}
+/* Double classe : la regle du selecteur de colonnes, plus bas, imposait
+   sinon sa largeur (260 px) et son ancrage a droite. */
+.column-chooser-dropdown.multi-dropdown { left: 0; right: auto; width: 320px; max-width: calc(100vw - 32px); }
+/* Les cases vivent dans un .field : on annule le style des titres de champ
+   (majuscules) et la largeur minimale des champs de saisie, qui poussait
+   la case au milieu de la ligne. */
+.multi-dropdown .cc-item {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.multi-dropdown .cc-item input {
+  min-width: 0;
+  width: auto;
+  padding: 0;
+  margin: 0;
+  flex: none;
+  box-shadow: none;
+}
+.multi-dropdown .cc-item span { overflow-wrap: anywhere; }
+.multi-dropdown .cc-item small { color: var(--text-dim); margin-left: 4px; }
+
 .toolbar-actions {
   margin-left: auto;
   display: flex;
@@ -1399,6 +1468,11 @@ tbody tr.sess-app-row td {
   }
   .toolbar-actions { margin-left: 0; width: 100%; flex-wrap: wrap; }
   .live-indicator { display: none; }
+  /* Sur telephone, le menu des commercants sortait de l'ecran a droite :
+     le champ prend toute la largeur de la barre, et son menu avec lui. */
+  .multi-picker { flex: 1 1 100%; }
+  .multi-trigger { max-width: none; width: 100%; }
+  .column-chooser-dropdown.multi-dropdown { right: 0; width: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {

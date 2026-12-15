@@ -593,7 +593,7 @@ const App = (() => {
     // Un TPE ou un commercant choisi dans le filtre peut ne pas appartenir au
     // nouvel espace : la liste serait vide sans raison apparente.
     document.getElementById('filterTerminal').value = '';
-    document.getElementById('filterMerchant').value = '';
+    setMerchantSelection([]);
     const tab = document.querySelector('.tab.active').dataset.tab;
     const loads = [loadStats(), loadFilters(), loadTransactions()];
     if (tab === 'sessions') loads.push(loadSessions());
@@ -2044,7 +2044,7 @@ const App = (() => {
     const data = await api('/api/filters');
     // Les listes sont rechargees a chaque changement d'espace de travail :
     // on repart de la seule option "Tous" (sinon les valeurs s'empilent).
-    ['filterType', 'filterScheme', 'filterMerchant', 'filterTerminal'].forEach(id => {
+    ['filterType', 'filterScheme', 'filterTerminal'].forEach(id => {
       const sel = document.getElementById(id);
       while (sel.options.length > 1) sel.remove(1);
     });
@@ -2060,30 +2060,90 @@ const App = (() => {
       opt.value = s; opt.textContent = s;
       schemeSelect.appendChild(opt);
     });
-    const merchantSelect = document.getElementById('filterMerchant');
-    (data.merchants || []).forEach(m => {
-      const opt = document.createElement('option');
-      opt.value = m.id_merchant;
-      // L'identifiant (17 chiffres) est ce que l'on cherche, le nom ce que
-      // l'on reconnait : les deux, nom d'abord.
-      const name = m.label || m.merchant;
-      opt.textContent = name ? name + ' · ' + m.id_merchant : m.id_merchant;
-      merchantSelect.appendChild(opt);
-    });
+    filterMerchants = data.merchants || [];
     filterTerminals = data.terminals;
+    // Une coche sur un commercant sorti de la liste (autre espace de
+    // travail) filtrerait sur du vide : on ne garde que les presents.
+    const known = new Set(filterMerchants.map(m => String(m.id_merchant)));
+    setMerchantSelection(selectedMerchants().filter(id => known.has(id)));
+  }
+
+  // --- Filtre Commercant a cocher ---
+  // Avant : une liste deroulante a choix unique ; desormais plusieurs
+  // commercants a la fois. Les identifiants coches vivent dans le champ
+  // cache #filterMerchant (separes par des virgules), lu par
+  // getFilterParams() et les puces comme n'importe quel autre filtre.
+  let filterMerchants = [];
+
+  function merchantName(m) {
+    // L'identifiant (17 chiffres) est ce que l'on cherche, le nom ce que
+    // l'on reconnait : les deux, nom d'abord.
+    const name = m.label || m.merchant;
+    return name ? name + ' · ' + m.id_merchant : String(m.id_merchant);
+  }
+
+  function selectedMerchants() {
+    return document.getElementById('filterMerchant').value.split(',').filter(Boolean);
+  }
+
+  // Libelle court d'une selection : le commercant seul, ou leur nombre.
+  function merchantSelectionLabel(ids) {
+    if (ids.length === 0) return 'Tous';
+    if (ids.length === 1) {
+      const m = filterMerchants.find(x => String(x.id_merchant) === ids[0]);
+      return m ? merchantName(m) : ids[0];
+    }
+    return ids.length + ' commer\u00e7ants';
+  }
+
+  function setMerchantSelection(ids) {
+    document.getElementById('filterMerchant').value = ids.join(',');
+    renderMerchantPicker();
     fillTerminalFilter();
   }
 
-  // Liste des TPE du filtre, restreinte au commercant choisi : proposer un
-  // terminal d'un autre commercant ne pourrait donner qu'une liste vide.
+  function renderMerchantPicker() {
+    const ids = selectedMerchants();
+    const btn = document.getElementById('filterMerchantBtn');
+    btn.textContent = merchantSelectionLabel(ids);
+    btn.title = ids.length > 1
+      ? ids.map(id => { const m = filterMerchants.find(x => String(x.id_merchant) === id); return m ? merchantName(m) : id; }).join('\n')
+      : '';
+    const list = document.getElementById('filterMerchantList');
+    list.innerHTML = filterMerchants.length === 0
+      ? '<div class="cc-section-label">Aucun commer\u00e7ant</div>'
+      : filterMerchants.map(m => {
+        const id = String(m.id_merchant);
+        const name = m.label || m.merchant;
+        return `<label class="cc-item"><input type="checkbox" value="${esc(id)}"${ids.includes(id) ? ' checked' : ''}>` +
+          `<span>${name ? esc(name) + '<small>' + esc(id) + '</small>' : esc(id)}</span></label>`;
+      }).join('');
+  }
+
+  function toggleMerchantPicker() {
+    const menu = document.getElementById('filterMerchantMenu');
+    const open = !menu.classList.contains('open');
+    menu.classList.toggle('open', open);
+    document.getElementById('filterMerchantBtn').setAttribute('aria-expanded', String(open));
+  }
+
+  function closeMerchantPicker() {
+    const menu = document.getElementById('filterMerchantMenu');
+    if (!menu || !menu.classList.contains('open')) return;
+    menu.classList.remove('open');
+    document.getElementById('filterMerchantBtn').setAttribute('aria-expanded', 'false');
+  }
+
+  // Liste des TPE du filtre, restreinte aux commercants coches : proposer
+  // un terminal d'un autre commercant ne pourrait donner qu'une liste vide.
   let filterTerminals = [];
   function fillTerminalFilter() {
     const termSelect = document.getElementById('filterTerminal');
-    const merchant = document.getElementById('filterMerchant').value;
+    const merchants = selectedMerchants();
     const current = termSelect.value;
     while (termSelect.options.length > 1) termSelect.remove(1);
     filterTerminals
-      .filter(t => !merchant || String(t.id_merchant) === merchant)
+      .filter(t => merchants.length === 0 || merchants.includes(String(t.id_merchant)))
       .forEach(t => {
         const opt = document.createElement('option');
         opt.value = t.serial_number;
@@ -2143,7 +2203,8 @@ const App = (() => {
     if (id === 'filterStatus') {
       return value === 'ACCEPTED' ? 'Acceptees' : value === 'REFUSED' ? 'Refusees' : value;
     }
-    if (id === 'filterTerminal' || id === 'filterMerchant') {
+    if (id === 'filterMerchant') return merchantSelectionLabel(value.split(',').filter(Boolean));
+    if (id === 'filterTerminal') {
       const opt = document.querySelector(`#${id} option[value="${CSS.escape(value)}"]`);
       return opt ? opt.textContent : value;
     }
@@ -2181,8 +2242,8 @@ const App = (() => {
   function clearFilter(id) {
     const el = document.getElementById(id);
     if (!el || !(id in FILTER_LABELS)) return;
-    el.value = '';
-    if (id === 'filterMerchant') fillTerminalFilter();
+    if (id === 'filterMerchant') setMerchantSelection([]);
+    else el.value = '';
     applyFilters();
   }
 
@@ -2195,8 +2256,7 @@ const App = (() => {
     document.getElementById('filterStatus').value = '';
     document.getElementById('filterType').value = '';
     document.getElementById('filterScheme').value = '';
-    document.getElementById('filterMerchant').value = '';
-    fillTerminalFilter();
+    setMerchantSelection([]);
     document.getElementById('filterTerminal').value = '';
     document.getElementById('filterDateFrom').value = '';
     document.getElementById('filterDateTo').value = '';
@@ -3165,6 +3225,7 @@ const App = (() => {
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeColumnChooser();
+        closeMerchantPicker();
         closeModal();
       }
     });
@@ -3174,7 +3235,13 @@ const App = (() => {
     document.getElementById('filterSearch').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') applyFilters();
     });
-    document.getElementById('filterMerchant').addEventListener('change', fillTerminalFilter);
+    document.getElementById('filterMerchantList').addEventListener('change', () => {
+      setMerchantSelection([...document.querySelectorAll('#filterMerchantList input:checked')].map(i => i.value));
+    });
+    document.addEventListener('click', (e) => {
+      const picker = document.getElementById('filterMerchantPicker');
+      if (picker && !picker.contains(e.target)) closeMerchantPicker();
+    });
     document.addEventListener('click', (e) => {
       const wrapper = document.getElementById('columnChooserWrapper');
       if (wrapper && !wrapper.contains(e.target)) {
@@ -3195,6 +3262,8 @@ const App = (() => {
     clearFilter: (el) => clearFilter(el.dataset.filter),
     resetColumns: () => resetColumns(),
     toggleColumnChooser: () => toggleColumnChooser(),
+    toggleMerchantPicker: () => toggleMerchantPicker(),
+    clearMerchantPicker: () => setMerchantSelection([]),
     toggleTheme: () => toggleTheme(),
     toggleSessSplit: () => toggleSessSplit(),
     exportCSV: () => exportCSV(),
