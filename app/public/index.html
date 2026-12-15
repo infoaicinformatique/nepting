@@ -101,6 +101,32 @@
         <h1 id="pageTitle">Transactions</h1>
       </div>
       <span class="ws-badge" id="wsBadge" hidden></span>
+      <!-- Filtre global Commercant / Terminal : avant, il ne valait que pour
+           la liste des transactions ; desormais il s'applique a toutes les
+           pages de suivi (tuiles, Transactions, Remises, Statistiques,
+           Ventilations) et reste visible dans cette barre. Plusieurs
+           commercants a la fois ; la valeur (identifiants separes par des
+           virgules) vit dans le champ cache. -->
+      <div class="scope-filters" id="scopeFilters" role="group" aria-label="Filtre commer&ccedil;ant et terminal">
+        <div class="field multi-picker" id="filterMerchantPicker">
+          <span class="field-label" id="filterMerchantLabel">Commer&ccedil;ant</span>
+          <input type="hidden" id="filterMerchant" value="">
+          <button type="button" class="multi-trigger" id="filterMerchantBtn" data-action="toggleMerchantPicker"
+                  aria-haspopup="true" aria-expanded="false" aria-labelledby="filterMerchantLabel filterMerchantBtn">Tous</button>
+          <div class="column-chooser-dropdown multi-dropdown" id="filterMerchantMenu">
+            <div class="cc-header">Commer&ccedil;ants</div>
+            <div class="cc-list" id="filterMerchantList"></div>
+            <div class="cc-footer">
+              <button type="button" class="btn btn-small" data-action="clearMerchantPicker">Tout d&eacute;cocher</button>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <label for="filterTerminal">Terminal</label>
+          <select id="filterTerminal"><option value="">Tous</option></select>
+        </div>
+        <button type="button" class="btn btn-small scope-clear" id="scopeClear" data-action="clearScopeFilter" hidden>&times; Effacer le filtre</button>
+      </div>
     </header>
 
     <main class="page">
@@ -129,26 +155,6 @@
           <div class="field">
             <label for="filterScheme">R&eacute;seau</label>
             <select id="filterScheme"><option value="">Tous</option></select>
-          </div>
-          <!-- Filtre a cocher : plusieurs commercants a la fois. La valeur
-               (identifiants separes par des virgules) vit dans le champ
-               cache, comme celle des autres filtres. -->
-          <div class="field multi-picker" id="filterMerchantPicker">
-            <span class="field-label" id="filterMerchantLabel">Commer&ccedil;ant</span>
-            <input type="hidden" id="filterMerchant" value="">
-            <button type="button" class="multi-trigger" id="filterMerchantBtn" data-action="toggleMerchantPicker"
-                    aria-haspopup="true" aria-expanded="false" aria-labelledby="filterMerchantLabel filterMerchantBtn">Tous</button>
-            <div class="column-chooser-dropdown multi-dropdown" id="filterMerchantMenu">
-              <div class="cc-header">Commer&ccedil;ants</div>
-              <div class="cc-list" id="filterMerchantList"></div>
-              <div class="cc-footer">
-                <button type="button" class="btn btn-small" data-action="clearMerchantPicker">Tout d&eacute;cocher</button>
-              </div>
-            </div>
-          </div>
-          <div class="field">
-            <label for="filterTerminal">Terminal</label>
-            <select id="filterTerminal"><option value="">Tous</option></select>
           </div>
           <div class="field">
             <label for="filterDateFrom">Date d&eacute;but</label>

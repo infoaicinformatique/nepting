@@ -722,11 +722,42 @@ setTimeout(() => {
                           check('multi : "Tous les contrats" vide la selection',
                             $$('#bdBy .seg-btn[aria-pressed="true"]').map(b => b.dataset.by).join(',') === 'contract');
 
+                        // --- Filtre global Commercant / Terminal (barre du haut) ---
+                        // Il s'applique a toutes les pages de suivi via ?wsm= / ?wst=,
+                        // et non plus a la seule liste des transactions.
+                        check('filtre global dans la barre du haut',
+                          !!$('.topbar #scopeFilters #filterMerchantBtn') && !!$('.topbar #scopeFilters #filterTerminal')
+                            && !$('#filtersBar #filterMerchantBtn'));
+                        $('.tab[data-tab="stats"]').click();
+                        fetched.length = 0;
+                        const gBox = $$('#filterMerchantList input').find(b => b.value === '72156629945503929');
+                        gBox.checked = true;
+                        gBox.dispatchEvent(new window.Event('change', { bubbles: true }));
+                        check('filtre global actif : bouton Effacer et mise en evidence',
+                          !$('#scopeClear').hidden && $('#filterMerchantBtn').classList.contains('has-value'));
+                        setTimeout(() => {
+                          const gUrls = fetched.filter(u => /^\/api\/(stats|transactions)/.test(u));
+                          const filtered = u => /wsm=72156629945503929/.test(u) || /wst=SN1(&|$)/.test(u);
+                          check('filtre global : tuiles, transactions et statistiques filtrees',
+                            gUrls.some(u => u.startsWith('/api/stats?')) && gUrls.some(u => u.startsWith('/api/transactions?'))
+                              && gUrls.some(u => u.startsWith('/api/stats/daily')) && gUrls.every(filtered), gUrls.join(' | '));
+                          check('filtre global : la liste des filtres reste complete',
+                            fetched.filter(u => u.startsWith('/api/filters')).every(u => !/72156629945503929/.test(u)));
+                          $('.tab[data-tab="settings"]').click();
+                          check('filtre global masque sur Configuration', $('#scopeFilters').hidden);
+                          $('.tab[data-tab="transactions"]').click();
+                          check('filtre global visible sur Transactions', !$('#scopeFilters').hidden);
+                          $('[data-action="clearScopeFilter"]').click();
+                          check('Effacer le filtre : plus rien de coche',
+                            $('#filterMerchant').value === '' && $('#scopeClear').hidden
+                              && !$('#filterMerchantBtn').classList.contains('has-value'));
+
                         check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
 
                         timers.forEach(t => window.clearInterval(t));
                         console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
                         process.exit(fail === 0 ? 0 : 1);
+                        }, 400);
                         }, 300);
                         }, 300);
                         }, 300);
