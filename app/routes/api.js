@@ -506,6 +506,34 @@ dashboardRouter.put('/contract-merges', (req, res) => {
   res.json({ merges });
 });
 
+// --- Preferences d'affichage (dashboard autonome ; Nextcloud a les siennes) ---
+
+dashboardRouter.get('/view-preferences', (req, res) => {
+  res.json(db.getViewPreferences());
+});
+
+dashboardRouter.put('/view-preferences', (req, res) => {
+  let prefs;
+  try { prefs = workspaces.normalizePreferences(req.body); } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  db.setViewPreferences(prefs);
+  res.json(prefs);
+});
+
+// Fiche d'un TPE (numero de serie) : identite, 30 derniers jours,
+// dernieres transactions et remises. Hors perimetre = introuvable.
+dashboardRouter.get('/terminals/:serial', (req, res) => {
+  try {
+    const detail = db.getTerminalDetail(String(req.params.serial));
+    if (!detail) return res.status(404).json({ error: 'Terminal introuvable' });
+    res.json(detail);
+  } catch (err) {
+    logger.error('GET terminal failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
 dashboardRouter.get('/merchants/:merchantId/info', (req, res) => {
   try {
     // Hors perimetre (commercant non declare, ou non attribue a l'utilisateur

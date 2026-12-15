@@ -118,7 +118,7 @@ const ROUTES = {
     { scheme: 'MASTERCARD', count: 12, amount: 38450 }
   ],
   '/api/stats/terminals': [
-    { serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '008', count: 34, amount: 90000, last_transaction: '20260902120000' },
+    { serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '008', id_merchant: '72156629945503929', count: 34, amount: 90000, last_transaction: '20260902120000' },
     { serial_number: 'SN2', model: 'Saturn1000F2', pos_alias: 'Terrasse', count: 18, amount: 50000, last_transaction: '20260902061200' }
   ],
   '/api/merchants': [{ id: 1, merchant_id: '24*****06', label: 'Brasserie du Port' }],
@@ -134,6 +134,19 @@ const ROUTES = {
   },
   // Fusion des deux contrats de la ventilation ci-dessus.
   '/api/contract-merges': { merges: [{ name: 'Cartes', contracts: ['CB/SANS_CONTACT', '<b>AMEX'] }] },
+  // Preferences d'affichage vides : le parcours part d'un filtre vierge.
+  '/api/view-preferences': {},
+  // Fiche terminal, avec des valeurs a echapper.
+  '/api/terminals/SN1': {
+    serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '008', id_merchant: '72156629945503929',
+    merchant: '<i>BRASSERIE', label: 'Brasserie <b>du Port</b>', application_name: 'Payment',
+    first_transaction: '20261101090000', last_transaction: '20261209190000', tx_count: 34,
+    last30: { count: 10, accepted: 9, refused: 1, net: 12345, active_days: 4 },
+    transactions: [{ uuid: 'u-1', transaction_id: '1', date_time: '20261209190000', amount: 1200,
+      transaction_type: '<s>DEBIT', transaction_status: 'ACCEPTED', scheme: 'CB', input_mode: 'EMV_CONTACTLESS' }],
+    sessions: [{ id: 7, session_number: 12, session_date_time: '20261208230000', nb_trs: 3, total_amount_debit: 5000,
+      total_amount_refund: 0, status: 'UPLOADED', reconciliation: { status: 'ecart', debit_gap: 800, refund_gap: 0 } }]
+  },
   '/api/workspaces': { workspaces: [{ id: 1, name: 'Terrasse', merchants: [], terminals: ['SN2'] }] },
   '/api/monitoring': {
     health: { status: 'degraded', checks: { database: 'ok', disk: 'ok', backup: 'failed' } },
@@ -224,7 +237,12 @@ window.Chart = function (canvas, config) {
   this.destroy = function () {};
 };
 
-window.fetch = (url) => respond(url);
+// Ecritures (PUT des preferences...) : retenues avec leur corps.
+const sent = [];
+window.fetch = (url, opts) => {
+  if (opts && opts.method && opts.method !== 'GET') sent.push({ url: String(url), method: opts.method, body: opts.body });
+  return respond(url);
+};
 
 // Telechargements (exports CSV/PDF) : on retient les fichiers produits.
 const downloads = [];
@@ -304,7 +322,7 @@ setTimeout(() => {
   // NLPA entre parentheses apres le nom du TPE, dans la liste et le filtre.
   check('colonne Terminal : NLPA entre parentheses', /Comptoir \(008\)/.test($('#txBody').textContent));
   check('filtre Terminal : NLPA puis numero de serie, echappe',
-    [...$('#filterTerminal').options].some(o => o.textContent === 'Comptoir (<s>008) · SN1'),
+    [...$('#filterTerminal').options].some(o => o.textContent === 'Comptoir (<s>008) · SN1 · ID 72156629945503929'),
     [...$('#filterTerminal').options].map(o => o.textContent).join(' | '));
   // Filtre Commercant a cocher : nom (ou libelle de Configuration) puis
   // identifiant exact, plusieurs commercants a la fois, et liste des TPE
@@ -752,12 +770,52 @@ setTimeout(() => {
                             $('#filterMerchant').value === '' && $('#scopeClear').hidden
                               && !$('#filterMerchantBtn').classList.contains('has-value'));
 
+                        }, 400);
+
+                        // --- Preferences d'affichage : enregistrees sans action de l'utilisateur ---
+                        setTimeout(() => {
+                          const puts = sent.filter(r => r.url.endsWith('/api/view-preferences') && r.method === 'PUT');
+                          const lastPut = puts.length ? JSON.parse(puts[puts.length - 1].body) : null;
+                          check('preferences : filtre enregistre automatiquement (PUT)',
+                            !!lastPut && Array.isArray(lastPut.merchants) && lastPut.merchants.length === 0 && lastPut.terminal === '',
+                            puts.map(r => r.body).join(' | '));
+                          check('preferences : un seul enregistrement par rafale de changements', puts.length <= 2, puts.length);
+
+                        // --- Fiche terminal ---
+                          const term = $('#filterTerminal');
+                          check('bouton Fiche masque sans TPE choisi', $('#scopeTerminalInfo').hidden);
+                          term.value = 'SN1';
+                          term.dispatchEvent(new window.Event('change', { bubbles: true }));
+                          check('bouton Fiche visible avec un TPE choisi', !$('#scopeTerminalInfo').hidden);
+                          $('#scopeTerminalInfo').click();
+                        setTimeout(() => {
+                          const body = $('#modalBody');
+                          check('fiche TPE : titre et commercant',
+                            /Fiche TPE - Comptoir/.test($('#modalTitle').textContent)
+                              && /Brasserie <b>du Port<\/b> · 72156629945503929/.test(body.textContent) && !body.querySelector('b'),
+                            $('#modalTitle').textContent);
+                          check('fiche TPE : transactions et remises cliquables, valeurs echappees',
+                            !!body.querySelector('tr[data-action="txDetail"][data-uuid="u-1"]')
+                              && !!body.querySelector('tr[data-action="sessionDetail"][data-id="7"]')
+                              && !body.querySelector('s') && /Ecart/.test(body.textContent));
+                          window.document.querySelector('[data-action="closeModal"]').click();
+                          term.value = '';
+                          term.dispatchEvent(new window.Event('change', { bubbles: true }));
+                          $('.tab[data-tab="stats"]').click();
+                        setTimeout(() => {
+                          const link = $('#tableTerminals .link-btn[data-serial="SN1"]');
+                          const cells = link ? [...link.closest('tr').cells].map(c => c.textContent) : [];
+                          check('tableau Terminaux : nom cliquable, commercant en fin de ligne',
+                            !!link && cells[cells.length - 1] === '72156629945503929', cells.join(' | '));
+
                         check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
 
                         timers.forEach(t => window.clearInterval(t));
                         console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
                         process.exit(fail === 0 ? 0 : 1);
-                        }, 400);
+                        }, 500);
+                        }, 300);
+                        }, 800);
                         }, 300);
                         }, 300);
                         }, 300);

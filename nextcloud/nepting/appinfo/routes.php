@@ -16,6 +16,9 @@ return [
 		// Fusions de contrats de la rubrique Ventilations (preferences aussi).
 		['name' => 'workspace#merges', 'url' => '/contract-merges', 'verb' => 'GET'],
 		['name' => 'workspace#saveMerges', 'url' => '/contract-merges', 'verb' => 'PUT'],
+		// Filtre global et espace actif retrouves a la connexion (preferences).
+		['name' => 'workspace#preferences', 'url' => '/view-preferences', 'verb' => 'GET'],
+		['name' => 'workspace#savePreferences', 'url' => '/view-preferences', 'verb' => 'PUT'],
 		['name' => 'admin#merchants', 'url' => '/admin/merchants', 'verb' => 'GET'],
 		['name' => 'admin#users', 'url' => '/admin/users', 'verb' => 'GET'],
 		['name' => 'admin#save', 'url' => '/admin/settings', 'verb' => 'POST'],

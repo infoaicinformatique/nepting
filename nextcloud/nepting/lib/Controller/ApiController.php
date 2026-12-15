@@ -29,6 +29,7 @@ class ApiController extends Controller {
 		'#^stats(/(daily|schemes|terminals|breakdown(/transactions)?))?$#',
 		'#^filters$#',
 		'#^merchants(/[^/]+/info)?$#',
+		'#^terminals/[^/]+$#',
 	];
 
 	public function __construct(

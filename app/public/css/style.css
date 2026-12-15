@@ -438,6 +438,9 @@ th.amount,
   color: var(--text);
 }
 .error-bar[hidden] { display: none; }
+/* .btn impose display:inline-flex, qui l'emportait sur l'attribut hidden :
+   le bouton "Effacer le filtre" restait affiche sans filtre actif. */
+.btn[hidden] { display: none; }
 
 .anomaly-bar {
   background: var(--warning-wash);
@@ -1459,21 +1462,29 @@ tbody tr.sess-app-row td {
     height: auto;
     flex-direction: row;
     align-items: center;
-    gap: var(--s4);
-    overflow-x: auto;
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
-  .rail::-webkit-scrollbar { display: none; }
   .rail-nav { flex-direction: row; }
   .rail-label,
   .brand-sub,
   .rail-count { display: none; }
   .rail-foot { margin-top: 0; flex-direction: row; align-items: center; }
   .ws-row { padding: 0; margin-top: 0; }
-  .ws-row select { min-width: 150px; }
   .ws-badge { display: none; }
   .topbar, .page { padding-left: var(--s4); padding-right: var(--s4); }
+  /* Avant, la barre laterale devenue bandeau horizontal comprimait ses blocs
+     les uns sur les autres (selecteur d'espace, onglets et boutons Theme /
+     Deconnexion superposes). Desormais : marque et boutons sur une ligne,
+     espace de travail en dessous, puis les onglets qui passent a la ligne. */
+  .rail { flex-wrap: wrap; overflow-x: visible; gap: var(--s3); padding: var(--s3) var(--s4); }
+  .rail > * { flex: none; }
+  .rail-foot { order: 1; margin-left: auto; }
+  .rail .ws-switch { order: 2; flex: 1 1 100%; }
+  .rail .ws-row select { flex: 1; min-width: 0; }
+  .rail-group:not(.ws-switch) { order: 3; flex: 1 1 100%; }
+  .rail-nav { flex-wrap: wrap; }
+  .rail-nav .tab { width: auto; white-space: nowrap; }
 }
 
 @media (max-width: 560px) {
@@ -1570,3 +1581,13 @@ tr.notif-issue td:first-child { box-shadow: inset 3px 0 0 var(--critical); }
 .health-item .label { font-size: 11.5px; color: var(--text-dim); margin-bottom: 4px; }
 .monitoring-section + .monitoring-section { margin-top: var(--s4); }
 .monitoring-section h3 { font-size: 13px; font-weight: 600; margin-bottom: var(--s2); }
+
+/* Fiche terminal : nom de TPE cliquable dans le tableau Terminaux, lignes
+   de transactions et de remises qui ouvrent leur detail. */
+.link-btn {
+  background: none; border: 0; padding: 0; font: inherit; color: var(--accent);
+  cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 2px;
+}
+.link-btn:hover { text-decoration-thickness: 2px; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--bg-hover, rgba(127,127,127,.08)); }

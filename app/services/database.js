@@ -920,6 +920,8 @@ function getStatsTerminals() {
       COALESCE(pos_alias, '') as pos_alias,
       -- NLPA lu sur le ticket : distingue des TPE de meme modele.
       MAX(nlpa) as nlpa,
+      -- Commercant du TPE, affiche en fin de ligne du tableau Terminaux.
+      MAX(id_merchant) as id_merchant,
       COUNT(*) as count,
       SUM(${NET_AMOUNT}) as amount,
       MAX(date_time) as last_transaction
@@ -927,6 +929,58 @@ function getStatsTerminals() {
     GROUP BY serial_number
     ORDER BY count DESC
   `).all();
+}
+
+// --- Fiche terminal ---
+// Tout ce qui concerne un TPE sur une page : identite, activite des 30
+// derniers jours, dernieres transactions et dernieres remises. Avant, il
+// fallait croiser la liste des transactions filtree, le tableau Terminaux
+// des statistiques et l'onglet Remises. null si le TPE est hors perimetre.
+function getTerminalDetail(serial, now = new Date()) {
+  const info = q(`
+    SELECT serial_number, MAX(model) AS model, MAX(pos_alias) AS pos_alias, MAX(nlpa) AS nlpa,
+           MAX(id_merchant) AS id_merchant, MAX(merchant) AS merchant,
+           MAX(application_name) AS application_name,
+           MIN(date_time) AS first_transaction, MAX(date_time) AS last_transaction,
+           COUNT(*) AS tx_count
+    FROM visible_transactions WHERE serial_number = @serial GROUP BY serial_number
+  `).get({ serial });
+  if (!info) return null;
+  info.label = q(`SELECT m.label FROM merchants m WHERE m.id =
+    (SELECT merchant_row FROM visible_merchant_keys WHERE merchant_key = @key LIMIT 1)`)
+    .get({ key: info.id_merchant || '' })?.label || null;
+
+  const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+  const last30 = q(`
+    SELECT COUNT(*) AS count,
+           SUM(CASE WHEN transaction_status = 'ACCEPTED' THEN 1 ELSE 0 END) AS accepted,
+           SUM(CASE WHEN transaction_status = 'REFUSED' THEN 1 ELSE 0 END) AS refused,
+           COALESCE(SUM(${NET_AMOUNT}), 0) AS net,
+           COUNT(DISTINCT substr(date_time, 1, 8)) AS active_days
+    FROM visible_transactions WHERE serial_number = @serial AND date_time >= @since
+  `).get({ serial, since: localDayPrefix(since) + '000000' });
+
+  const transactions = q(`
+    SELECT t.uuid, ${TX_EXACT_IDS}, t.date_time, t.amount, t.transaction_type, t.transaction_status,
+           t.transaction_detailed_status, t.scheme, t.input_mode, t.mean_of_payment
+    FROM visible_transactions t WHERE t.serial_number = @serial
+    ORDER BY t.date_time DESC LIMIT 20
+  `).all({ serial });
+
+  // Remises : l'ISN designe le TPE par son NLSA, rapproche du numero de
+  // serie ou de l'alias (meme regle que buildSessionTerminalClause).
+  const terms = [serial, info.pos_alias].filter(Boolean);
+  const sessions = q(`
+    SELECT s.*, ${SESSION_EXACT_IDS} FROM visible_sessions s
+    WHERE s.terminal_identification IN (SELECT value FROM json_each(@terms))
+    ORDER BY s.session_date_time DESC, s.id DESC LIMIT 10
+  `).all({ terms: JSON.stringify(terms) }).map(s => ({
+    id: s.id, session_number: s.session_number, session_date_time: s.session_date_time,
+    nb_trs: s.nb_trs, total_amount_debit: s.total_amount_debit, total_amount_refund: s.total_amount_refund,
+    status: s.status, reconciliation: reconcileSession(s)
+  }));
+
+  return { ...info, last30, transactions, sessions };
 }
 
 // --- Ventilations ---
@@ -1172,6 +1226,80 @@ function lastAcceptedNotificationMillis() {
   return sqliteUtcToMillis(row && row.last);
 }
 
+// --- Surveillance des remises et des TPE (services/monitoring.js) ---
+
+// TPE dont des transactions acceptees ne sont couvertes par aucune remise.
+// Seuls les TPE ayant deja envoye au moins une remise sont surveilles : un
+// TPE dont l'ISN n'est pas active chez Nepting n'en enverra jamais, il
+// sonnerait en permanence. Couverture d'un TPE = fin de sa derniere remise
+// (derniere transaction remise, sinon toute la journee de la remise, comme
+// buildSessionTimeRange). `cutoff` (AAAAMMJJHHMMSS, heure locale) : seules
+// les transactions anterieures comptent, celles du jour n'ont pas encore eu
+// le temps d'etre remises.
+function terminalsMissingSession(cutoff) {
+  return q(`
+    WITH cov AS (
+      SELECT terminal_identification AS term,
+             MAX(COALESCE(last_transaction_time, substr(session_date_time, 1, 8) || '235959')) AS covered_to
+      FROM visible_sessions
+      WHERE terminal_identification IS NOT NULL
+      GROUP BY terminal_identification
+    )
+    SELECT cov.term AS term, cov.covered_to AS covered_to,
+           MAX(t.serial_number) AS serial_number, MAX(t.pos_alias) AS pos_alias, MAX(t.nlpa) AS nlpa,
+           COUNT(*) AS tx_count, MIN(t.date_time) AS first_tx,
+           COALESCE(SUM(${DEBIT_AMOUNT}), 0) AS debit
+    FROM cov JOIN visible_transactions t ON (t.serial_number = cov.term OR t.pos_alias = cov.term)
+    WHERE t.transaction_status = 'ACCEPTED'
+      AND NOT ${IS_NON_FINANCIAL}
+      AND t.date_time > cov.covered_to
+      AND t.date_time < @cutoff
+    GROUP BY cov.term
+    ORDER BY cov.term
+  `).all({ cutoff });
+}
+
+// Remises recues ces `days` derniers jours dont les totaux ne correspondent
+// pas aux transactions recues (rapprochement Ecart / Sans IPN). Avant, seul
+// le badge de l'onglet Remises le signalait : il fallait aller le voir.
+function recentSessionIssues(days = 3) {
+  return q(`
+    SELECT * FROM visible_sessions
+    WHERE created_at >= datetime('now', @since)
+    ORDER BY session_date_time DESC, id DESC LIMIT 200
+  `).all({ since: `-${Math.max(1, Math.floor(days))} days` })
+    .map(s => ({ session: s, reconciliation: reconcileSession(s) }))
+    // "Sans IPN" d'un TPE dont aucune transaction n'est connue : c'est le
+    // rapprochement NLSA -> numero de serie / alias qui echoue, pas des IPN
+    // perdues. Sans ce garde-fou, chaque remise enverrait une alerte.
+    .filter(r => r.reconciliation.status === 'ecart' ||
+      (r.reconciliation.status === 'absent' && terminalKnown(r.session.terminal_identification)))
+    .map(({ session: s, reconciliation }) => ({
+      id: s.id, session_number: s.session_number, terminal_identification: s.terminal_identification,
+      session_date_time: s.session_date_time, reconciliation
+    }));
+}
+
+function terminalKnown(termId) {
+  if (!termId) return false;
+  const term = buildSessionTerminalClause(termId);
+  return !!q(`SELECT 1 FROM visible_transactions WHERE ${term.clause} LIMIT 1`).get(term.params);
+}
+
+// Derniere transaction de chaque TPE actif ces `days` derniers jours : les
+// TPE retires du service ne sont plus surveilles au-dela.
+function terminalsLastActivity(days = 14, now = new Date()) {
+  const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
+  return q(`
+    SELECT serial_number, MAX(pos_alias) AS pos_alias, MAX(model) AS model, MAX(nlpa) AS nlpa,
+           MAX(date_time) AS last_transaction
+    FROM visible_transactions
+    WHERE serial_number IS NOT NULL AND date_time >= @since
+    GROUP BY serial_number
+    ORDER BY serial_number
+  `).all({ since: localDayPrefix(since) + '000000' });
+}
+
 // Notifications en erreur (5xx : cle refusee, exception d'ingestion) recues
 // dans les `seconds` dernieres secondes.
 // rejected : refus de cle API (apiKeyAuth), comptes a part. Avant, ils se
@@ -1352,6 +1480,22 @@ function setSetting(key, value) {
   setSettingStmt.run(key, value);
 }
 
+// Filtre global Commercant / Terminal et espace de travail du dashboard
+// autonome, retrouves a chaque connexion. Un seul compte en autonome : la
+// base tient lieu de preference utilisateur (Nextcloud a les siennes).
+function getViewPreferences() {
+  try {
+    const v = JSON.parse(getSetting('view_preferences') || '{}');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function setViewPreferences(prefs) {
+  setSetting('view_preferences', JSON.stringify(prefs));
+}
+
 // Reprise unique du NLPA sur les transactions recues avant la colonne
 // nlpa : le ticket est deja en base. Marquee dans app_settings pour ne pas
 // relire tous les tickets a chaque demarrage ; la marque change de nom
@@ -1489,6 +1633,12 @@ module.exports = {
   deleteMerchant,
   getMerchantInfo,
   lastAcceptedNotificationMillis,
+  terminalsMissingSession,
+  recentSessionIssues,
+  terminalsLastActivity,
+  getTerminalDetail,
+  getViewPreferences,
+  setViewPreferences,
   recentIngestErrors,
   sqliteUtcToMillis,
   ping,
