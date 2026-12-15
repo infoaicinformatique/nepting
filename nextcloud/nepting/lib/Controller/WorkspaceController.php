@@ -198,7 +198,7 @@ class WorkspaceController extends Controller {
 	// Filtre global Commercant / Terminal et espace de travail, retrouves a
 	// chaque connexion de l'utilisateur, quel que soit son poste. Meme
 	// contrat que GET/PUT /api/view-preferences du dashboard autonome :
-	// {workspace, merchants: [...], terminal}. Aucun droit : le client
+	// {workspace, merchants: [...], terminals: [...]}. Aucun droit : le client
 	// ignore ce qui est sorti du perimetre, le backoffice filtre de toute facon.
 
 	#[NoAdminRequired]
@@ -215,10 +215,11 @@ class WorkspaceController extends Controller {
 	/**
 	 * @param mixed $workspace
 	 * @param mixed $merchants
-	 * @param mixed $terminal
+	 * @param mixed $terminals
+	 * @param mixed $terminal choix unique des versions avant 1.4.18
 	 */
 	#[NoAdminRequired]
-	public function savePreferences($workspace = '', $merchants = [], $terminal = ''): JSONResponse {
+	public function savePreferences($workspace = '', $merchants = [], $terminals = null, $terminal = ''): JSONResponse {
 		$user = $this->allowedUser();
 		if ($user === null) {
 			return $this->forbidden();
@@ -238,11 +239,20 @@ class WorkspaceController extends Controller {
 				return $this->error('Identifiant de commercant invalide');
 			}
 		}
-		$terminal = is_scalar($terminal) ? trim((string)$terminal) : '';
-		if ($terminal !== '' && preg_match(self::TERMINAL_RE, $terminal) !== 1) {
-			return $this->error('Identifiant de terminal invalide');
+		if (!is_array($terminals)) {
+			$terminals = is_scalar($terminal) && trim((string)$terminal) !== '' ? [$terminal] : [];
 		}
-		$prefs = ['workspace' => $workspace, 'merchants' => $list, 'terminal' => $terminal];
+		$tpes = array_values(array_unique(array_filter(
+			array_map(fn ($x) => is_scalar($x) ? trim((string)$x) : '', $terminals), fn ($x) => $x !== '')));
+		if (count($tpes) > self::MAX_ITEMS) {
+			return $this->error(self::MAX_ITEMS . ' elements maximum');
+		}
+		foreach ($tpes as $t) {
+			if (preg_match(self::TERMINAL_RE, $t) !== 1) {
+				return $this->error('Identifiant de terminal invalide');
+			}
+		}
+		$prefs = ['workspace' => $workspace, 'merchants' => $list, 'terminals' => $tpes];
 		$this->config->setUserValue($user->getUID(), Application::APP_ID, self::PREFS_KEY,
 			json_encode($prefs, JSON_UNESCAPED_UNICODE));
 		return new JSONResponse($prefs);

@@ -87,7 +87,7 @@ car ils s'authentifient par cle API et non par session.
 | GET/POST/DELETE | `/api/merchants`, `/api/merchants/:id` | commercants |
 | GET | `/api/merchants/:merchantId/info` | fiche commercant |
 | GET | `/api/terminals/:serial` | fiche terminal : identite et commercant, 30 derniers jours, 20 dernieres transactions, 10 dernieres remises avec rapprochement ; aussi dans l'API de service |
-| GET, PUT | `/api/view-preferences` | filtre global et espace actif retenus (`{workspace, merchants, terminal}`), session requise, hors API de service (Nextcloud : preferences de l'utilisateur, route `/view-preferences` de l'app) |
+| GET, PUT | `/api/view-preferences` | filtre global et espace actif retenus (`{workspace, merchants, terminals}`), session requise, hors API de service (Nextcloud : preferences de l'utilisateur, route `/view-preferences` de l'app) |
 | GET/POST | `/api/workspaces` | espaces de travail du dashboard autonome |
 | PUT/DELETE | `/api/workspaces/:id` | modification / suppression d'un espace |
 | GET | `/api/backups` | liste des sauvegardes (verification) |
@@ -112,17 +112,19 @@ valait que pour la liste des transactions ; desormais il passe par le meme
 Transactions, Remises, Statistiques, Ventilations et exports le suivent sans
 code serveur. Avec un espace actif, `scopeView()` en prend l'intersection
 (commercant retenu en entier par l'espace -> `wsm`, sinon ses TPE de
-l'espace -> `wst` ; un TPE choisi -> ce seul TPE). `/api/filters` est lu
+l'espace -> `wst` ; des TPE coches -> ces seuls TPE). `/api/filters` est lu
 sans le filtre (`noFilter`) pour garder les listes completes. Changer
 d'espace vide le filtre. Le filtre et l'espace actif sont enregistres
 automatiquement (PUT differe de 600 ms) pour l'utilisateur : `app_settings`
 (`view_preferences`) en autonome, preferences Nextcloud sinon. Au
 chargement, `restoreScopeFilter()` les reapplique apres `/api/filters`, en
 ignorant ce qui est sorti du perimetre ; rien n'est enregistre avant. Le
-liste des TPE du filtre est classee par enseigne (un groupe par enseigne,
-libelle de Configuration sinon nom Nepting) et chaque libelle se termine par
-l'enseigne, comme la derniere colonne du tableau Terminaux ; le bouton
-"Fiche" ouvre la fiche du TPE choisi (aussi depuis le tableau Terminaux et
+liste des TPE du filtre est a cocher (plusieurs TPE, comme les
+commercants), classee par enseigne (un intitule par enseigne, libelle de
+Configuration sinon nom Nepting), l'enseigne terminant aussi la derniere
+colonne du tableau Terminaux ; preferences `{workspace, merchants,
+terminals}` (l'ancien `terminal` unique reste accepte) ; le bouton
+"Fiche" (un seul TPE coche) ouvre la fiche du TPE (aussi depuis le tableau Terminaux et
 le detail d'une transaction).
 
 **Espaces de travail.** Selections nommees de commercants et de TPE entre

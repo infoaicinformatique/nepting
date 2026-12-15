@@ -114,9 +114,14 @@ function normalizePreferences(body) {
   if (merchants.length > MAX_ITEMS || !merchants.every(v => MERCHANT_RE.test(v))) {
     throw new Error('Identifiant de commercant invalide');
   }
-  const terminal = String(b.terminal == null ? '' : b.terminal).trim();
-  if (terminal && !TERMINAL_RE.test(terminal)) throw new Error('Identifiant de terminal invalide');
-  return { workspace, merchants, terminal };
+  // terminals : TPE coches (plusieurs depuis la 1.4.18) ; terminal : choix
+  // unique des versions precedentes, encore accepte.
+  const rawTerminals = Array.isArray(b.terminals) ? b.terminals : (b.terminal ? [b.terminal] : []);
+  const terminals = uniq(rawTerminals.map(x => String(x).trim()).filter(Boolean));
+  if (terminals.length > MAX_ITEMS || !terminals.every(v => TERMINAL_RE.test(v))) {
+    throw new Error('Identifiant de terminal invalide');
+  }
+  return { workspace, merchants, terminals };
 }
 
 module.exports = { parseViewQuery, normalizeWorkspace, normalizeMerges, normalizePreferences, MAX_WORKSPACES };

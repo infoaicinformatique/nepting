@@ -68,7 +68,8 @@ const ROUTES = {
     merchants: [{ id_merchant: '72156629945503929', merchant: 'SARL <b>CEASAR', label: null },
       { id_merchant: '111', merchant: 'Autre', label: 'Hailey DEV' }],
     terminals: [{ serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '<s>008',
-      id_merchant: '72156629945503929' }]
+      id_merchant: '72156629945503929' },
+      { serial_number: 'SN3', model: 'A920PRO', pos_alias: 'Bar', id_merchant: '72156629945503929' }]
   },
   '/api/transactions': {
     transactions: [tx('u1', 'ACCEPTED', 2680), tx('u2', 'REFUSED', 1290), tx('u3', 'ACCEPTED', 860)],
@@ -321,10 +322,13 @@ setTimeout(() => {
   check('montants alignes a droite', $$('#txBody td.amount').length >= 3);
   // NLPA entre parentheses apres le nom du TPE, dans la liste et le filtre.
   check('colonne Terminal : NLPA entre parentheses', /Comptoir \(008\)/.test($('#txBody').textContent));
-  check('filtre Terminal : NLPA puis numero de serie, echappe',
-    [...$('#filterTerminal').options].some(o => o.textContent === 'Comptoir (<s>008) · SN1 · ' + $('#filterTerminal optgroup').label)
-      && $$('#filterTerminal optgroup').length >= 1,
-    [...$('#filterTerminal').options].map(o => o.textContent).join(' | '));
+  // TPE a cocher, sous l'intitule de leur enseigne, tries par nom.
+  const termItems = $$('#filterTerminalList .cc-item').map(l => l.textContent);
+  check('filtre Terminal : cases groupees par enseigne, NLPA puis numero de serie, echappe',
+    $$('#filterTerminalList .cc-section-label').map(l => l.textContent).join('|') === 'SARL <b>CEASAR'
+      && termItems.join('|') === 'BarSN3|Comptoir (<s>008)SN1' && !$('#filterTerminalList b'),
+    termItems.join(' | '));
+  check('filtre Terminal : "Tous" sans coche', $('#filterTerminalBtn').textContent === 'Tous');
   // Filtre Commercant a cocher : nom (ou libelle de Configuration) puis
   // identifiant exact, plusieurs commercants a la fois, et liste des TPE
   // restreinte aux commercants coches.
@@ -343,13 +347,13 @@ setTimeout(() => {
     box.dispatchEvent(new window.Event('change', { bubbles: true }));
   };
   pick('111', true);
-  check('commercant sans TPE : filtre Terminal reduit a Tous', $('#filterTerminal').options.length === 1,
-    $('#filterTerminal').options.length + ' option(s)');
+  check('commercant sans TPE : aucun TPE a cocher', $$('#filterTerminalList input').length === 0,
+    $$('#filterTerminalList input').length + ' case(s)');
   check('un commercant coche : son nom sur le bouton', $('#filterMerchantBtn').textContent === 'Hailey DEV · 111');
   pick('72156629945503929', true);
   check('deux commercants coches : valeur jointe par virgule',
     $('#filterMerchant').value.split(',').sort().join(',') === '111,72156629945503929', $('#filterMerchant').value);
-  check('deux commercants coches : le TPE de l\'un reste propose', $('#filterTerminal').options.length === 2);
+  check('deux commercants coches : les TPE de l\'un restent proposes', $$('#filterTerminalList input').length === 2);
   check('deux commercants coches : leur nombre sur le bouton', /^2 commer/.test($('#filterMerchantBtn').textContent),
     $('#filterMerchantBtn').textContent);
   window.document.body.click();
@@ -745,7 +749,7 @@ setTimeout(() => {
                         // Il s'applique a toutes les pages de suivi via ?wsm= / ?wst=,
                         // et non plus a la seule liste des transactions.
                         check('filtre global dans la barre du haut',
-                          !!$('.topbar #scopeFilters #filterMerchantBtn') && !!$('.topbar #scopeFilters #filterTerminal')
+                          !!$('.topbar #scopeFilters #filterMerchantBtn') && !!$('.topbar #scopeFilters #filterTerminalBtn')
                             && !$('#filtersBar #filterMerchantBtn'));
                         $('.tab[data-tab="stats"]').click();
                         fetched.length = 0;
@@ -756,7 +760,7 @@ setTimeout(() => {
                           !$('#scopeClear').hidden && $('#filterMerchantBtn').classList.contains('has-value'));
                         setTimeout(() => {
                           const gUrls = fetched.filter(u => /^\/api\/(stats|transactions)/.test(u));
-                          const filtered = u => /wsm=72156629945503929/.test(u) || /wst=SN1(&|$)/.test(u);
+                          const filtered = u => /wsm=72156629945503929/.test(u) || /wst=SN1%2CSN3(&|$)/.test(u);
                           check('filtre global : tuiles, transactions et statistiques filtrees',
                             gUrls.some(u => u.startsWith('/api/stats?')) && gUrls.some(u => u.startsWith('/api/transactions?'))
                               && gUrls.some(u => u.startsWith('/api/stats/daily')) && gUrls.every(filtered), gUrls.join(' | '));
@@ -778,16 +782,32 @@ setTimeout(() => {
                           const puts = sent.filter(r => r.url.endsWith('/api/view-preferences') && r.method === 'PUT');
                           const lastPut = puts.length ? JSON.parse(puts[puts.length - 1].body) : null;
                           check('preferences : filtre enregistre automatiquement (PUT)',
-                            !!lastPut && Array.isArray(lastPut.merchants) && lastPut.merchants.length === 0 && lastPut.terminal === '',
+                            !!lastPut && Array.isArray(lastPut.merchants) && lastPut.merchants.length === 0
+                              && Array.isArray(lastPut.terminals) && lastPut.terminals.length === 0,
                             puts.map(r => r.body).join(' | '));
                           check('preferences : un seul enregistrement par rafale de changements', puts.length <= 2, puts.length);
 
                         // --- Fiche terminal ---
-                          const term = $('#filterTerminal');
+                          const tick = (sn, on) => {
+                            const box = $$('#filterTerminalList input').find(b => b.value === sn);
+                            box.checked = on;
+                            box.dispatchEvent(new window.Event('change', { bubbles: true }));
+                          };
                           check('bouton Fiche masque sans TPE choisi', $('#scopeTerminalInfo').hidden);
-                          term.value = 'SN1';
-                          term.dispatchEvent(new window.Event('change', { bubbles: true }));
-                          check('bouton Fiche visible avec un TPE choisi', !$('#scopeTerminalInfo').hidden);
+                          // Plusieurs TPE coches : un seul wst, nombre sur le bouton, pas de fiche.
+                          fetched.length = 0;
+                          tick('SN1', true);
+                          tick('SN3', true);
+                          check('deux TPE coches : nombre sur le bouton, fiche masquee',
+                            $('#filterTerminalBtn').textContent === '2 TPE' && $('#scopeTerminalInfo').hidden
+                              && $('#filterTerminalBtn').classList.contains('has-value'), $('#filterTerminalBtn').textContent);
+                        setTimeout(() => {
+                          const tUrls = fetched.filter(u => /^\/api\/(stats|transactions)/.test(u));
+                          check('deux TPE coches : lectures filtrees sur les deux',
+                            tUrls.length > 0 && tUrls.every(u => /wst=(SN1%2CSN3|SN3%2CSN1)(&|$)/.test(u)), tUrls.join(' | '));
+                          tick('SN3', false);
+                          check('bouton Fiche visible avec un seul TPE coche', !$('#scopeTerminalInfo').hidden
+                            && /Comptoir/.test($('#filterTerminalBtn').textContent), $('#filterTerminalBtn').textContent);
                           $('#scopeTerminalInfo').click();
                         setTimeout(() => {
                           const body = $('#modalBody');
@@ -800,8 +820,7 @@ setTimeout(() => {
                               && !!body.querySelector('tr[data-action="sessionDetail"][data-id="7"]')
                               && !body.querySelector('s') && /Ecart/.test(body.textContent));
                           window.document.querySelector('[data-action="closeModal"]').click();
-                          term.value = '';
-                          term.dispatchEvent(new window.Event('change', { bubbles: true }));
+                          tick('SN1', false);
                           $('.tab[data-tab="stats"]').click();
                         setTimeout(() => {
                           const link = $('#tableTerminals .link-btn[data-serial="SN1"]');
@@ -816,6 +835,7 @@ setTimeout(() => {
                         process.exit(fail === 0 ? 0 : 1);
                         }, 500);
                         }, 300);
+                        }, 400);
                         }, 800);
                         }, 300);
                         }, 300);
