@@ -2514,12 +2514,14 @@ const App = (() => {
       </td></tr>`;
     } else {
       tbody.innerHTML = data.transactions.map(tx => {
-        const cells = cols.map(col => {
+        const cells = cols.map((col, i) => {
           const attrs = [];
           if (col.className) attrs.push(`class="${col.className}"`);
           if (col.style) attrs.push(`style="${col.style}"`);
           if (col.titleFn) attrs.push(`title="${esc(col.titleFn(tx))}"`);
-          return `<td ${attrs.join(' ')}>${col.render(tx)}</td>`;
+          // Marqueur de remarque dans la premiere colonne affichee, quelle
+          // qu'elle soit (la colonne Date peut etre masquee).
+          return `<td ${attrs.join(' ')}>${col.render(tx)}${i === 0 ? noteFlag(tx.note_count) : ''}</td>`;
         }).join('');
         // Le lisere de severite rend le refus visible sans avoir a parcourir
         // la ligne jusqu'a la colonne Statut.
@@ -2559,6 +2561,8 @@ const App = (() => {
     // cliquant une transaction (justificatif). Avant, il etait relegue sous
     // six blocs techniques et ne pouvait pas etre enregistre.
     html += merchantTicketSection(tx);
+    html += `<div class="detail-section notes-section" id="txNotes" data-uuid="${esc(tx.uuid)}">${notesHtml(tx.uuid, tx.notes || [])}</div>`;
+    detailNotes = { uuid: tx.uuid, notes: tx.notes || [] };
 
     html += `<div class="detail-section">
       <h4>Transaction</h4>
@@ -2650,6 +2654,80 @@ const App = (() => {
     const print = body.querySelector('[data-ticket-action="print"]');
     if (print) print.addEventListener('click', () => printTicket(tx, print));
     document.getElementById('modalOverlay').classList.add('active');
+  }
+
+  // --- Remarques sur une transaction ---
+  // Ecrites depuis le detail, signees par l'utilisateur authentifie (compte
+  // Nextcloud, ou compte du dashboard autonome) : l'auteur est pose par le
+  // serveur, jamais par ce client. Seul l'auteur voit le bouton Supprimer
+  // ("mine"), le serveur le verifie de son cote.
+  const NOTE_MAX_LENGTH = 2000;
+  let detailNotes = null;
+
+  function noteFlag(count) {
+    const n = Number(count) || 0;
+    if (n <= 0) return '';
+    const label = n + ' remarque' + (n > 1 ? 's' : '');
+    return ` <span class="note-flag" title="${label}" aria-label="${label}">&#128172;${n > 1 ? ' ' + n : ''}</span>`;
+  }
+
+  function notesHtml(uuid, notes) {
+    const list = notes.length
+      ? '<ul class="note-list">' + notes.map(n => `<li class="note">
+          <div class="note-meta"><strong>${esc(n.author || '?')}</strong><span>${esc(formatUtc(n.created_at))}</span>${n.mine
+            ? `<button type="button" class="link-btn note-delete" data-action="deleteNote" data-id="${esc(String(n.id))}">Supprimer</button>` : ''}</div>
+          <div class="note-body">${esc(n.body)}</div>
+        </li>`).join('') + '</ul>'
+      : '<p class="note-empty">Aucune remarque pour cette transaction.</p>';
+    return `<h4>Remarques${notes.length ? ' (' + notes.length + ')' : ''}</h4>
+      ${list}
+      <div class="note-form">
+        <label class="sr-only" for="noteInput">Nouvelle remarque</label>
+        <textarea id="noteInput" rows="2" maxlength="${NOTE_MAX_LENGTH}" placeholder="Ajouter une remarque…" title="Visible par les utilisateurs ayant accès à cette transaction"></textarea>
+        <button type="button" class="btn btn-small btn-primary" data-action="addNote">Ajouter la remarque</button>
+      </div>`;
+  }
+
+  function refreshNotes() {
+    if (!detailNotes) return;
+    const box = document.getElementById('txNotes');
+    if (box && box.dataset.uuid === detailNotes.uuid) box.innerHTML = notesHtml(detailNotes.uuid, detailNotes.notes);
+    // Le marqueur de la ligne suit sans recharger la liste.
+    document.querySelectorAll('#txBody tr[data-tx-uuid]').forEach(tr => {
+      if (tr.dataset.txUuid !== detailNotes.uuid) return;
+      const cell = tr.querySelector('td');
+      if (!cell) return;
+      const old = cell.querySelector('.note-flag');
+      if (old) old.remove();
+      cell.insertAdjacentHTML('beforeend', noteFlag(detailNotes.notes.length));
+    });
+  }
+
+  function notesPath(uuid) {
+    return '/api/transactions/' + encodeURIComponent(uuid) + '/notes';
+  }
+
+  async function addNote() {
+    const input = document.getElementById('noteInput');
+    if (!detailNotes || !input) return;
+    const body = input.value.trim();
+    if (!body) { input.focus(); return; }
+    const target = detailNotes;
+    await guard('Ajout de la remarque', async () => {
+      const note = await apiSend(notesPath(target.uuid), 'POST', { body });
+      if (note && note.id) target.notes.push(note);
+      if (target === detailNotes) refreshNotes();
+    });
+  }
+
+  async function deleteNote(id) {
+    if (!detailNotes || !window.confirm('Supprimer cette remarque ?')) return;
+    const target = detailNotes;
+    await guard('Suppression de la remarque', async () => {
+      await apiSend(notesPath(target.uuid) + '/' + encodeURIComponent(id), 'DELETE');
+      target.notes = target.notes.filter(n => String(n.id) !== String(id));
+      if (target === detailNotes) refreshNotes();
+    });
   }
 
   // --- Ticket commercant : affichage, enregistrement, impression ---
@@ -3486,6 +3564,8 @@ const App = (() => {
     toggleTerminalPicker: () => toggleTerminalPicker(),
     clearTerminalPicker: () => { setTerminalSelection([]); onScopeFilterChange(); },
     txDetail: (el) => showDetail(el.dataset.uuid),
+    addNote: () => addNote(),
+    deleteNote: (el) => deleteNote(el.dataset.id),
     sessionDetail: (el) => showSessionDetail(Number(el.dataset.id)),
     toggleChartTable: (el) => toggleChartTable(el),
     exportBreakdown: () => exportBreakdown(),
