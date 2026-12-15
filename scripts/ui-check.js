@@ -65,7 +65,10 @@ const ROUTES = {
   '/api/filters': {
     types: ['DEBIT', 'REFUND'],
     schemes: ['CB', 'VISA'],
-    terminals: [{ serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '<s>008' }]
+    merchants: [{ id_merchant: '72156629945503929', merchant: 'SARL <b>CEASAR', label: null },
+      { id_merchant: '111', merchant: 'Autre', label: 'Hailey DEV' }],
+    terminals: [{ serial_number: 'SN1', model: 'Saturn1000F2', pos_alias: 'Comptoir', nlpa: '<s>008',
+      id_merchant: '72156629945503929' }]
   },
   '/api/transactions': {
     transactions: [tx('u1', 'ACCEPTED', 2680), tx('u2', 'REFUSED', 1290), tx('u3', 'ACCEPTED', 860)],
@@ -303,6 +306,21 @@ setTimeout(() => {
   check('filtre Terminal : NLPA puis numero de serie, echappe',
     [...$('#filterTerminal').options].some(o => o.textContent === 'Comptoir (<s>008) · SN1'),
     [...$('#filterTerminal').options].map(o => o.textContent).join(' | '));
+  // Filtre Commercant : nom (ou libelle de Configuration) puis identifiant
+  // exact, et liste des TPE restreinte au commercant choisi.
+  const merchantOpts = [...$('#filterMerchant').options].map(o => o.textContent);
+  check('filtre Commercant : nom puis identifiant, echappe',
+    merchantOpts.includes('SARL <b>CEASAR · 72156629945503929') && merchantOpts.includes('Hailey DEV · 111'),
+    merchantOpts.join(' | '));
+  $('#filterMerchant').value = '111';
+  $('#filterMerchant').dispatchEvent(new window.Event('change'));
+  check('commercant sans TPE : filtre Terminal reduit a Tous', $('#filterTerminal').options.length === 1,
+    $('#filterTerminal').options.length + ' option(s)');
+  $('#filterMerchant').value = '72156629945503929';
+  $('#filterMerchant').dispatchEvent(new window.Event('change'));
+  check('commercant du TPE : le TPE reste propose', $('#filterTerminal').options.length === 2);
+  $('#filterMerchant').value = '';
+  $('#filterMerchant').dispatchEvent(new window.Event('change'));
 
   // --- 5. Puces de filtres ---
   check('aucune puce sans filtre actif', $('#filterChips').hidden);

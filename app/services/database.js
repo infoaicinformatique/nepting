@@ -573,13 +573,16 @@ function escapeLike(value) {
   return String(value).replace(/[\\%_]/g, ch => '\\' + ch);
 }
 
-function buildTransactionFilters({ status, type, scheme, terminal, dateFrom, dateTo, search }) {
+function buildTransactionFilters({ status, type, scheme, merchant, terminal, dateFrom, dateTo, search }) {
   const where = [];
   const params = {};
 
   if (status) { where.push('t.transaction_status = @status'); params.status = status; }
   if (type) { where.push('t.transaction_type = @type'); params.type = type; }
   if (scheme) { where.push('t.scheme = @scheme'); params.scheme = scheme; }
+  // id_merchant est stocke en texte (identifiants au-dela de 2^53) : la
+  // comparaison se fait donc sur la chaine exacte recue du filtre.
+  if (merchant) { where.push('t.id_merchant = @merchant'); params.merchant = String(merchant); }
   if (terminal) { where.push('t.serial_number = @terminal'); params.terminal = terminal; }
   if (dateFrom) { where.push('t.date_time >= @dateFrom'); params.dateFrom = dateFrom; }
   if (dateTo) { where.push('t.date_time <= @dateTo'); params.dateTo = dateTo; }
@@ -614,8 +617,8 @@ const SESSION_LOOKUP = `
     LIMIT 1
   )`;
 
-function getTransactions({ page = 1, limit = 50, status, type, scheme, terminal, dateFrom, dateTo, search, sortBy, sortDir = 'desc' } = {}) {
-  const { clause, params } = buildTransactionFilters({ status, type, scheme, terminal, dateFrom, dateTo, search });
+function getTransactions({ page = 1, limit = 50, status, type, scheme, merchant, terminal, dateFrom, dateTo, search, sortBy, sortDir = 'desc' } = {}) {
+  const { clause, params } = buildTransactionFilters({ status, type, scheme, merchant, terminal, dateFrom, dateTo, search });
   const offset = (page - 1) * limit;
 
   const sortColumn = ALLOWED_SORT_COLUMNS[sortBy] || 'date_time';
@@ -1090,9 +1093,23 @@ function getFilterOptions() {
     GROUP BY serial_number
     ORDER BY serial_number
   `).all();
+  // Filtre Commercant de la page Transactions : on part des commercants qui
+  // ont effectivement des transactions visibles (un commercant declare sans
+  // activite donnerait une liste vide). Le libelle saisi en Configuration
+  // prime sur le nom lu dans la notification.
+  const merchants = db.prepare(`
+    SELECT t.id_merchant AS id_merchant, MAX(t.merchant) AS merchant,
+           (SELECT m.label FROM merchants m WHERE m.id =
+             (SELECT merchant_row FROM visible_merchant_keys v WHERE v.merchant_key = t.id_merchant LIMIT 1)) AS label
+    FROM visible_transactions t
+    WHERE t.id_merchant IS NOT NULL AND t.id_merchant <> ''
+    GROUP BY t.id_merchant
+    ORDER BY COALESCE(label, MAX(t.merchant), t.id_merchant)
+  `).all();
   return {
     types: types.map(r => r.transaction_type),
     schemes: schemes.map(r => r.scheme),
+    merchants: merchants.map(r => ({ id_merchant: r.id_merchant, merchant: r.merchant, label: r.label })),
     // id_merchant / merchant : regroupement par commercant dans l'editeur
     // d'espaces de travail ; nlpa (lu sur le ticket) : affiche a cote du
     // numero de serie pour reconnaitre un TPE, comme dans la Ventilation.

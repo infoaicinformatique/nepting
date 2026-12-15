@@ -71,7 +71,7 @@ car ils s'authentifient par cle API et non par session.
 
 | Methode | Route | Role |
 |---|---|---|
-| GET | `/api/transactions` | liste filtree + paginee |
+| GET | `/api/transactions` | liste filtree + paginee (`status`, `type`, `scheme`, `merchant` = id_merchant exact, `terminal`, `dateFrom`/`dateTo`, `search`) |
 | GET | `/api/transactions/export` | export CSV (plafonne par `EXPORT_MAX_ROWS`) |
 | GET | `/api/transactions/:uuid` | detail |
 | GET | `/api/sessions`, `/api/sessions/:id`, `/api/sessions/:id/transactions` | sessions |
@@ -80,7 +80,7 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ[HHMM]&to=AAAAMMJJ[HHMM][&split=contract][&sub=terminal]` | ventilation d'une periode (rubrique Ventilations), bornes incluses au jour ou a la minute ; `sub=terminal` (avec `by=merchant`) : second niveau commercant > TPE, lignes avec `sub_key`/`sub_label`/`sub_detail` |
 | GET | `/api/stats/breakdown/transactions?by=...&from=...&to=...[&key=...][&sub=terminal&subkey=...][&contracts=["CB/CONTACT",...]]` | transactions d'une ligne de ventilation (500 plus recentes + sommes de toute la selection ; `&limit=` jusqu'a 10 000 pour les exports) ; aussi dans l'API de service |
 | GET, PUT | `/api/contract-merges` | fusions de contrats de la rubrique Ventilations (`{merges:[{name, contracts}]}`), session requise, hors API de service |
-| GET | `/api/filters` | valeurs disponibles pour les filtres |
+| GET | `/api/filters` | valeurs disponibles pour les filtres (types, reseaux, commercants avec libelle de Configuration, terminaux avec leur commercant) |
 | GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
 | GET | `/api/notifications/:id` | detail, corps recu compris (sans `apitoken`) |
 | POST | `/api/replay/:id` | **re-ingere localement** une notification du journal |
