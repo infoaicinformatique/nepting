@@ -86,6 +86,8 @@ car ils s'authentifient par cle API et non par session.
 | POST | `/api/replay/:id` | **re-ingere localement** une notification du journal |
 | GET/POST/DELETE | `/api/merchants`, `/api/merchants/:id` | commercants |
 | GET | `/api/merchants/:merchantId/info` | fiche commercant |
+| GET | `/api/terminals/:serial` | fiche terminal : identite et commercant, 30 derniers jours, 20 dernieres transactions, 10 dernieres remises avec rapprochement ; aussi dans l'API de service |
+| GET, PUT | `/api/view-preferences` | filtre global et espace actif retenus (`{workspace, merchants, terminal}`), session requise, hors API de service (Nextcloud : preferences de l'utilisateur, route `/view-preferences` de l'app) |
 | GET/POST | `/api/workspaces` | espaces de travail du dashboard autonome |
 | PUT/DELETE | `/api/workspaces/:id` | modification / suppression d'un espace |
 | GET | `/api/backups` | liste des sauvegardes (verification) |
@@ -94,7 +96,7 @@ car ils s'authentifient par cle API et non par session.
 
 **Service Nextcloud** (`Authorization: Bearer <NEXTCLOUD_API_KEY>`, GET
 uniquement, liste blanche `SERVICE_PATHS` de server.js : transactions, export,
-sessions, stats, filters, merchants et fiche commercant). L'en-tete
+sessions, stats, filters, merchants, fiche commercant et fiche terminal). L'en-tete
 `X-Nepting-Merchants` fixe le perimetre de la requete : `*` = tous les
 commercants declares, liste separee par des virgules, vide = aucun.
 `X-Nepting-User` sert aux logs. Cle invalide : 401 ; methode ou route hors
@@ -112,7 +114,14 @@ code serveur. Avec un espace actif, `scopeView()` en prend l'intersection
 (commercant retenu en entier par l'espace -> `wsm`, sinon ses TPE de
 l'espace -> `wst` ; un TPE choisi -> ce seul TPE). `/api/filters` est lu
 sans le filtre (`noFilter`) pour garder les listes completes. Changer
-d'espace vide le filtre.
+d'espace vide le filtre. Le filtre et l'espace actif sont enregistres
+automatiquement (PUT differe de 600 ms) pour l'utilisateur : `app_settings`
+(`view_preferences`) en autonome, preferences Nextcloud sinon. Au
+chargement, `restoreScopeFilter()` les reapplique apres `/api/filters`, en
+ignorant ce qui est sorti du perimetre ; rien n'est enregistre avant. Le
+libelle des TPE du filtre se termine par l'ID commercant ; le bouton
+"Fiche" ouvre la fiche du TPE choisi (aussi depuis le tableau Terminaux et
+le detail d'une transaction).
 
 **Espaces de travail.** Selections nommees de commercants et de TPE entre
 lesquelles l'utilisateur bascule (liste "Espace de travail" du rail, roue
@@ -338,6 +347,14 @@ explicitement.
 | `silence` | aucune notification acceptee depuis `ALERT_SILENCE_HOURS` dans la plage d'activite (compte depuis l'ouverture du jour) |
 | `backup` | derniere sauvegarde en echec, vieille de plus de 26 h, ou absente apres 1 h de fonctionnement |
 | `disk` | espace libre sous `ALERT_DISK_MIN_FREE_MB` |
+| `remise_manquante:<NLSA>` | apres `ALERT_SESSION_HOUR` (9 h), un TPE a des ventes acceptees de la veille ou avant, posterieures a la fin de sa derniere remise ; seuls les TPE ayant deja envoye une remise sont surveilles (`terminalsMissingSession`) |
+| `remise_ecart:<id>` | remise recue ces 3 derniers jours en Ecart ou Sans IPN (`recentSessionIssues`) ; un "Sans IPN" dont le NLSA ne correspond a aucune transaction connue est ignore (rapprochement NLSA impossible, pas d'IPN perdue) |
+| `tpe_silence:<serie>` | TPE actif ces 14 jours sans transaction depuis `ALERT_TERMINAL_SILENCE_HOURS` pendant la plage d'activite ; 0 = desactivee |
+
+Les alertes par TPE ou par remise ont une cle par objet et un titre qui le
+nomme : un deuxieme TPE en defaut envoie son propre message. Elles se levent
+quand la cle disparait de l'evaluation ; une requete en echec garde les
+alertes de sa famille en l'etat (`carry`).
 
 Seuls les changements d'etat partent (declenchement, puis retour a la
 normale), en POST JSON vers `ALERT_WEBHOOK_URL`. Un envoi en echec est retente
@@ -394,6 +411,8 @@ modele et doit rester synchronise avec ce tableau.
 | `ALERT_SILENCE_HOURS` | 0 | alerte apres N h sans notification acceptee ; 0 = desactivee |
 | `ALERT_ACTIVE_HOURS`, `ALERT_ACTIVE_DAYS` | 8-20, 1-6 | plage ou le silence est mesure (0 = dimanche) |
 | `ALERT_DISK_MIN_FREE_MB` | 500 | seuil d'espace libre du volume de donnees |
+| `ALERT_SESSION_HOUR` | 9 | heure locale a partir de laquelle les ventes de la veille doivent etre remises |
+| `ALERT_TERMINAL_SILENCE_HOURS` | 0 | alerte par TPE sans transaction depuis N h (plage d'activite) ; 0 = desactivee |
 | `NEXTCLOUD_API_KEY` | - | cle de l'API de service lue par l'app Nextcloud ; vide = API desactivee |
 
 ## Deploiement
@@ -537,10 +556,15 @@ fiche d'un commercant hors perimetre (404), reglages admin, theme sombre.
 - **Webhook d'alertes non branche.** `ALERT_WEBHOOK_URL` reste vide : les
   alertes partent par e-mail via l'app Nextcloud (voir Surveillance). Un relais
   n8n (WhatsApp, Teams) reste possible en plus.
-- **Alerte de silence desactivee** (`ALERT_SILENCE_HOURS=0`) : avec une
-  activite TPE encore irreguliere (10 notifications de septembre a novembre
-  2026), elle sonnerait en permanence. A activer quand les TPE seront en
-  service regulier.
+- **Alertes de silence desactivees** (`ALERT_SILENCE_HOURS=0`,
+  `ALERT_TERMINAL_SILENCE_HOURS=0`) : avec une activite TPE encore
+  irreguliere, elles sonneraient en permanence. A activer quand les TPE
+  seront en service regulier (par TPE : 3 a 4 h conseillees).
+- **Rapprochement remise / TPE par NLSA a confirmer** : aucune vraie ISN
+  recue a ce jour (activation demandee a Nepting en decembre 2026). Si le
+  `terminalIdentification` ne correspond ni au numero de serie ni a l'alias,
+  les badges Ecart / Sans IPN et l'alerte remise manquante ne pourront pas
+  rapprocher : a verifier sur les premieres remises.
 - **Couverture de tests partielle.** `app/test` couvre les regles critiques de
   database.js, precise-json.js et monitoring.js ; server.js (auth, sessions,
   rate limit) reste couvert par `smoke-test.sh` seulement.

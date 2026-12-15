@@ -57,6 +57,15 @@ const config = {
   activeHours: parseHourRange(process.env.ALERT_ACTIVE_HOURS),
   activeDays: parseDays(process.env.ALERT_ACTIVE_DAYS),
   diskMinFreeMb: Math.max(0, intEnv('ALERT_DISK_MIN_FREE_MB', 500)),
+  // Remise manquante : a partir de cette heure (locale), les transactions
+  // acceptees de la veille doivent etre couvertes par une remise (la
+  // telecollecte des TPE a lieu la nuit).
+  sessionHour: Math.min(23, Math.max(0, intEnv('ALERT_SESSION_HOUR', 9))),
+  // Remise en ecart : remises recues ces N derniers jours.
+  sessionGapDays: 3,
+  // Silence par TPE, pendant la plage d'activite ; 0 = desactive. Distinct
+  // de ALERT_SILENCE_HOURS (plus aucune notification, tous TPE confondus).
+  terminalSilenceHours: Math.max(0, intEnv('ALERT_TERMINAL_SILENCE_HOURS', 0)),
   // Sauvegarde quotidienne : au-dela de 26 h, celle du jour a ete manquee.
   backupMaxAgeHours: 26
 };
@@ -140,12 +149,42 @@ const ALERT_TITLES = {
   ingestion: 'Notifications Nepting en erreur',
   silence: 'Aucune notification recue',
   backup: 'Sauvegarde en defaut',
-  disk: 'Espace disque faible'
+  disk: 'Espace disque faible',
+  remise_manquante: 'Remise manquante',
+  remise_ecart: 'Remise en ecart',
+  tpe_silence: 'TPE silencieux'
 };
+
+// Alertes par TPE ou par remise : une cle par objet ("remise_manquante:SN1"),
+// pour qu'un deuxieme TPE en defaut envoie son propre message au lieu de se
+// fondre dans l'alerte deja ouverte du premier.
+function alertTitle(key, alert) {
+  return (alert && alert.title) || ALERT_TITLES[key] || ALERT_TITLES[key.split(':')[0]] || key;
+}
+
+function euros(cents) {
+  return (Number(cents || 0) / 100).toFixed(2).replace('.', ',') + ' EUR';
+}
+
+// AAAAMMJJHHMMSS (heure locale du TPE) -> JJ/MM/AAAA HH:MM
+function neptingDate(dt) {
+  const v = String(dt || '');
+  if (v.length < 8) return v || '?';
+  return `${v.slice(6, 8)}/${v.slice(4, 6)}/${v.slice(0, 4)}` + (v.length >= 12 ? ` ${v.slice(8, 10)}:${v.slice(10, 12)}` : '');
+}
+
+function terminalLabel(t) {
+  const name = t.pos_alias || t.serial_number || t.term;
+  const serial = t.serial_number && t.serial_number !== name ? ' ' + t.serial_number : '';
+  return name + serial + (t.nlpa ? ` (${t.nlpa})` : '');
+}
 
 // Derniere evaluation (pour le dashboard) et dernier etat effectivement notifie.
 let current = new Map();
 const notified = new Map();
+// Titre envoye au declenchement, repris au retour a la normale d'une alerte
+// par TPE ou par remise (il nomme le TPE).
+const sentTitles = new Map();
 const startedAt = Date.now();
 
 function evaluate(now = Date.now()) {
@@ -201,6 +240,78 @@ function evaluate(now = Date.now()) {
     }
   } catch (err) { /* idem */ }
 
+  // Une requete en echec ne doit pas faire croire a un retour a la normale :
+  // les alertes de sa famille restent en l'etat.
+  const carry = prefix => {
+    for (const [key, a] of current) if (key.startsWith(prefix)) results.set(key, a);
+  };
+
+  try {
+    const d = new Date(now);
+    const day = d.getHours() >= config.sessionHour ? d : new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+    db.terminalsMissingSession(db.localDayPrefix(day) + '000000').forEach(r => {
+      const label = terminalLabel(r);
+      results.set('remise_manquante:' + r.term, {
+        firing: true, level: 'warning', title: `Remise manquante (${label})`,
+        message: `TPE ${label} : ${r.tx_count} transaction(s) acceptee(s) depuis le ${neptingDate(r.first_tx)} ` +
+          `(${euros(r.debit)} encaisses) sans remise recue ; derniere remise couvrant jusqu'au ` +
+          `${neptingDate(r.covered_to)}. Verifier la telecollecte du TPE, puis demander a Nepting le rejeu ` +
+          'de la notification de fin de session.'
+      });
+    });
+  } catch (err) {
+    logger.error('Surveillance des remises en echec', { error: err.message });
+    carry('remise_manquante:');
+  }
+
+  try {
+    db.recentSessionIssues(config.sessionGapDays).forEach(r => {
+      const rc = r.reconciliation;
+      const detail = rc.status === 'absent'
+        ? 'aucune transaction recue pour cette remise'
+        : [rc.debit_gap ? `ecart de ${euros(rc.debit_gap)} sur les encaissements` : '',
+          rc.refund_gap ? `ecart de ${euros(rc.refund_gap)} sur les remboursements` : '']
+          .filter(Boolean).join(', ');
+      results.set('remise_ecart:' + r.id, {
+        firing: true, level: 'warning',
+        title: `Remise en ecart (TPE ${r.terminal_identification}, remise ${r.session_number})`,
+        message: `Remise ${r.session_number} du TPE ${r.terminal_identification} du ` +
+          `${neptingDate(r.session_date_time)} : ${detail} (${rc.tx_count} transaction(s) recue(s)). ` +
+          'Des notifications de transaction manquent : voir le journal, puis demander a Nepting leur rejeu.'
+      });
+    });
+  } catch (err) {
+    logger.error('Rapprochement des remises en echec', { error: err.message });
+    carry('remise_ecart:');
+  }
+
+  if (config.terminalSilenceHours) {
+    try {
+      let outside = false;
+      db.terminalsLastActivity(14, new Date(now)).forEach(t => {
+        const st = silenceStatus({
+          lastMs: db.neptingToMillis(t.last_transaction), now,
+          hours: config.terminalSilenceHours, activeHours: config.activeHours, activeDays: config.activeDays
+        });
+        if (!st) { outside = true; return; }
+        if (!st.silent) return;
+        const label = terminalLabel(t);
+        results.set('tpe_silence:' + t.serial_number, {
+          firing: true, level: 'warning', title: `TPE silencieux (${label})`,
+          message: `TPE ${label} : aucune transaction depuis le ${neptingDate(t.last_transaction)}, ` +
+            `soit plus de ${config.terminalSilenceHours} h pendant la plage d'activite. ` +
+            'Verifier que le TPE est allume et connecte.'
+        });
+      });
+      // Hors plage d'activite : rien n'est mesure, l'etat reste inchange
+      // (meme regle que l'alerte de silence globale).
+      if (outside) carry('tpe_silence:');
+    } catch (err) {
+      logger.error('Surveillance des TPE en echec', { error: err.message });
+      carry('tpe_silence:');
+    }
+  }
+
   const b = backupState();
   if (b.state === 'failed') {
     results.set('backup', { firing: true, level: 'critical', message: `Derniere sauvegarde en echec : ${b.detail}` });
@@ -229,7 +340,7 @@ function evaluate(now = Date.now()) {
 
 async function send(key, alert) {
   const state = alert.firing ? 'firing' : 'resolved';
-  const title = ALERT_TITLES[key] || key;
+  const title = alertTitle(key, alert);
   const text = alert.firing
     ? `[Nepting] ${title} : ${alert.message}`
     : `[Nepting] Retour a la normale : ${title}`;
@@ -266,7 +377,19 @@ async function tick() {
   for (const [key, alert] of results) {
     const was = notified.get(key) || false;
     if (alert.firing === was) continue;
-    if (await send(key, alert)) notified.set(key, alert.firing);
+    if (await send(key, alert)) {
+      notified.set(key, alert.firing);
+      if (alert.firing) sentTitles.set(key, alertTitle(key, alert));
+    }
+  }
+  // Alertes par TPE ou par remise : la cle disparait au retour a la normale
+  // au lieu de passer a firing:false.
+  for (const [key, was] of notified) {
+    if (!was || results.has(key)) continue;
+    if (await send(key, { firing: false, title: sentTitles.get(key) || alertTitle(key) })) {
+      notified.delete(key);
+      sentTitles.delete(key);
+    }
   }
 }
 
@@ -274,7 +397,7 @@ async function tick() {
 function activeAlerts() {
   return Array.from(current.entries())
     .filter(([, a]) => a.firing)
-    .map(([key, a]) => ({ key, level: a.level, title: ALERT_TITLES[key] || key, message: a.message }));
+    .map(([key, a]) => ({ key, level: a.level, title: alertTitle(key, a), message: a.message }));
 }
 
 function publicConfig() {
@@ -284,7 +407,9 @@ function publicConfig() {
     silenceHours: config.silenceHours,
     activeHours: config.activeHours,
     activeDays: Array.from(config.activeDays).sort(),
-    diskMinFreeMb: config.diskMinFreeMb
+    diskMinFreeMb: config.diskMinFreeMb,
+    sessionHour: config.sessionHour,
+    terminalSilenceHours: config.terminalSilenceHours
   };
 }
 

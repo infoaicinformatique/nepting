@@ -25,6 +25,8 @@ use OCP\IUserSession;
 class WorkspaceController extends Controller {
 	private const KEY = 'workspaces';
 	private const MERGES_KEY = 'contract_merges';
+	private const PREFS_KEY = 'view_preferences';
+	private const WS_ID_RE = '/^[0-9A-Za-z_-]{0,64}$/';
 	private const MAX_WORKSPACES = 50;
 	private const MAX_ITEMS = 200;
 	private const MAX_NAME = 60;
@@ -190,6 +192,60 @@ class WorkspaceController extends Controller {
 			$out[] = ['name' => $name, 'contracts' => $items];
 		}
 		return $out;
+	}
+
+	// --- Preferences d'affichage ---
+	// Filtre global Commercant / Terminal et espace de travail, retrouves a
+	// chaque connexion de l'utilisateur, quel que soit son poste. Meme
+	// contrat que GET/PUT /api/view-preferences du dashboard autonome :
+	// {workspace, merchants: [...], terminal}. Aucun droit : le client
+	// ignore ce qui est sorti du perimetre, le backoffice filtre de toute facon.
+
+	#[NoAdminRequired]
+	public function preferences(): JSONResponse {
+		$user = $this->allowedUser();
+		if ($user === null) {
+			return $this->forbidden();
+		}
+		$raw = $this->config->getUserValue($user->getUID(), Application::APP_ID, self::PREFS_KEY, '{}');
+		$prefs = json_decode($raw, true);
+		return new JSONResponse(is_array($prefs) && $prefs !== [] ? $prefs : new \stdClass());
+	}
+
+	/**
+	 * @param mixed $workspace
+	 * @param mixed $merchants
+	 * @param mixed $terminal
+	 */
+	#[NoAdminRequired]
+	public function savePreferences($workspace = '', $merchants = [], $terminal = ''): JSONResponse {
+		$user = $this->allowedUser();
+		if ($user === null) {
+			return $this->forbidden();
+		}
+		$workspace = is_scalar($workspace) ? trim((string)$workspace) : '';
+		if (preg_match(self::WS_ID_RE, $workspace) !== 1) {
+			return $this->error('Espace de travail invalide');
+		}
+		$list = is_array($merchants) ? $merchants : [];
+		$list = array_values(array_unique(array_filter(
+			array_map(fn ($x) => is_scalar($x) ? trim((string)$x) : '', $list), fn ($x) => $x !== '')));
+		if (count($list) > self::MAX_ITEMS) {
+			return $this->error(self::MAX_ITEMS . ' elements maximum');
+		}
+		foreach ($list as $m) {
+			if (preg_match(self::MERCHANT_RE, $m) !== 1) {
+				return $this->error('Identifiant de commercant invalide');
+			}
+		}
+		$terminal = is_scalar($terminal) ? trim((string)$terminal) : '';
+		if ($terminal !== '' && preg_match(self::TERMINAL_RE, $terminal) !== 1) {
+			return $this->error('Identifiant de terminal invalide');
+		}
+		$prefs = ['workspace' => $workspace, 'merchants' => $list, 'terminal' => $terminal];
+		$this->config->setUserValue($user->getUID(), Application::APP_ID, self::PREFS_KEY,
+			json_encode($prefs, JSON_UNESCAPED_UNICODE));
+		return new JSONResponse($prefs);
 	}
 
 	private function allowedUser(): ?IUser {

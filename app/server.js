@@ -298,6 +298,7 @@ const SERVICE_PATHS = [
   /^\/stats(\/(daily|schemes|terminals|breakdown(\/transactions)?))?$/,
   /^\/filters$/,
   /^\/merchants(\/[^/]+\/info)?$/,
+  /^\/terminals\/[^/]+$/,
   // Alertes de surveillance, pour la tache d'alerte par e-mail de l'app
   // Nextcloud (pas relayee aux utilisateurs : absente d'ApiController.php).
   /^\/monitoring\/alerts$/

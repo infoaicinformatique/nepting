@@ -572,6 +572,8 @@ const App = (() => {
     document.getElementById('filterMerchantBtn').classList.toggle('has-value', selectedMerchants().length > 0);
     term.classList.toggle('has-value', !!term.value);
     document.getElementById('scopeClear').hidden = !scopeFilterActive();
+    const info = document.getElementById('scopeTerminalInfo');
+    if (info) info.hidden = !term.value;
   }
 
   // Un changement du filtre global recharge tout ce qui est affiche, comme un
@@ -581,6 +583,7 @@ const App = (() => {
   let scopeReloadTimer = null;
   function onScopeFilterChange() {
     renderScopeFilter();
+    saveViewPreferences();
     clearTimeout(scopeReloadTimer);
     scopeReloadTimer = setTimeout(async () => {
       currentPage = 1;
@@ -600,6 +603,52 @@ const App = (() => {
     document.getElementById('filterTerminal').value = '';
     setMerchantSelection([]);
     onScopeFilterChange();
+  }
+
+  // --- Preferences d'affichage ---
+  // Filtre global et espace actif enregistres automatiquement pour
+  // l'utilisateur (base du backoffice en autonome, preferences Nextcloud
+  // sinon) et retrouves a sa connexion suivante, sur n'importe quel poste.
+  // Avant, le filtre etait perdu a chaque rechargement de la page.
+  const PREFS_URL = IN_NEXTCLOUD ? (HOST.prefsUrl || '') : '/api/view-preferences';
+  let viewPrefs = null;
+  // Rien n'est enregistre avant la restauration : le premier rendu (filtre
+  // vide) ecraserait sinon les preferences avant de les avoir appliquees.
+  let viewPrefsReady = false;
+  let viewPrefsTimer = null;
+
+  async function loadViewPreferences() {
+    if (!PREFS_URL) return;
+    const data = await api(PREFS_URL, { noWorkspace: true });
+    viewPrefs = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+  }
+
+  // Reapplique le filtre enregistre, une fois les listes chargees : un
+  // commercant ou un TPE sorti du perimetre (ou de l'espace) est ignore.
+  function restoreScopeFilter() {
+    const p = viewPrefs || {};
+    const known = new Set(filterMerchants.map(m => String(m.id_merchant)));
+    const merchants = (Array.isArray(p.merchants) ? p.merchants : []).map(String).filter(id => known.has(id));
+    if (merchants.length) setMerchantSelection(merchants);
+    const term = document.getElementById('filterTerminal');
+    if (p.terminal && [...term.options].some(o => o.value === String(p.terminal))) term.value = String(p.terminal);
+    renderScopeFilter();
+    viewPrefsReady = true;
+  }
+
+  function saveViewPreferences() {
+    if (!PREFS_URL || !viewPrefsReady) return;
+    clearTimeout(viewPrefsTimer);
+    viewPrefsTimer = setTimeout(() => {
+      const prefs = {
+        workspace: activeWorkspace ? String(activeWorkspace.id) : '',
+        merchants: selectedMerchants(),
+        terminal: document.getElementById('filterTerminal').value
+      };
+      viewPrefs = prefs;
+      // Echec silencieux : le filtre reste applique pour la page en cours.
+      apiSend(PREFS_URL, 'PUT', prefs).catch(() => {});
+    }, 600);
   }
 
   function storedWorkspaceId() {
@@ -624,7 +673,10 @@ const App = (() => {
     if (!WS_URL) return;
     const data = await api(WS_URL, { noWorkspace: true });
     workspaces = (data && data.workspaces) || [];
-    const wanted = activeWorkspace ? String(activeWorkspace.id) : storedWorkspaceId();
+    // Espace retenu dans les preferences de l'utilisateur (suit son compte
+    // d'un poste a l'autre), a defaut celui de ce navigateur.
+    const prefWs = viewPrefs && typeof viewPrefs.workspace === 'string' ? viewPrefs.workspace : null;
+    const wanted = activeWorkspace ? String(activeWorkspace.id) : (prefWs !== null ? prefWs : storedWorkspaceId());
     activeWorkspace = workspaces.find(w => String(w.id) === wanted) || null;
     if (!activeWorkspace && wanted) storeWorkspaceId('');
     renderWorkspaceSwitch();
@@ -663,6 +715,7 @@ const App = (() => {
     // nouvel espace : la liste serait vide sans raison apparente.
     document.getElementById('filterTerminal').value = '';
     setMerchantSelection([]);
+    saveViewPreferences();
     const tab = document.querySelector('.tab.active').dataset.tab;
     const loads = [loadStats(), loadFilters(), loadTransactions()];
     if (tab === 'sessions') loads.push(loadSessions());
@@ -2021,7 +2074,7 @@ const App = (() => {
         const names = stats.anomalies.inactiveTerminals.map(t => t.pos_alias || t.serial_number).join(', ');
         const plural = stats.anomalies.inactiveTerminals.length > 1;
         anomalyHtml += alertBar('warning',
-          `Terminal${plural ? 'aux' : ''} silencieux${plural ? '' : ''} depuis plus de ${stats.anomalies.inactiveThresholdHours} h`,
+          `${plural ? 'Terminaux silencieux' : 'Terminal silencieux'} depuis plus de ${stats.anomalies.inactiveThresholdHours} h`,
           esc(names));
       }
     }
@@ -2221,7 +2274,10 @@ const App = (() => {
         opt.value = t.serial_number;
         // Le modele seul (A920PRO) ne distingue pas les TPE : NLPA entre
         // parentheses puis numero de serie.
-        opt.textContent = terminalName(t) + (t.serial_number && terminalName(t) !== t.serial_number ? ' · ' + t.serial_number : '');
+        // Commercant du TPE en fin de libelle : deux TPE de meme modele chez
+        // deux commercants se distinguent sans ouvrir la liste des commercants.
+        opt.textContent = terminalName(t) + (t.serial_number && terminalName(t) !== t.serial_number ? ' · ' + t.serial_number : '') +
+          (t.id_merchant ? ' · ID ' + t.id_merchant : '');
         termSelect.appendChild(opt);
       });
     termSelect.value = [...termSelect.options].some(o => o.value === current) ? current : '';
@@ -2479,6 +2535,7 @@ const App = (() => {
       ${detailRow('Modele', tx.model)}
       ${detailRow('N serie', tx.serial_number)}
       ${detailRow('Alias', tx.pos_alias)}
+      ${tx.serial_number ? `<div class="detail-row"><span class="label"></span><span class="val"><button type="button" class="btn btn-small" data-action="terminalInfo" data-serial="${esc(tx.serial_number)}">Fiche du TPE</button></span></div>` : ''}
       ${detailRow('Fabricant', tx.terminal_manufacturer_id)}
       ${detailRow('Caissier', tx.cashier_id)}
     </div>`;
@@ -3156,10 +3213,12 @@ const App = (() => {
       }
     });
 
+    // Nom cliquable : ouvre la fiche du TPE. Commercant en fin de ligne.
     renderChartTable('tableTerminals',
-      ['Terminal', 'N. serie', 'Transactions', 'Montant net'],
+      ['Terminal', 'N. serie', 'Transactions', 'Montant net', 'ID commerçant'],
       terminals.map(t => [
-        terminalName(t), t.serial_number, t.count, formatAmount(t.amount)
+        { html: `<button type="button" class="link-btn" data-action="terminalInfo" data-serial="${esc(t.serial_number)}">${esc(terminalName(t))}</button>` },
+        t.serial_number, t.count, formatAmount(t.amount), t.id_merchant || '-'
       ]), [2, 3]);
   }
 
@@ -3178,7 +3237,8 @@ const App = (() => {
     container.innerHTML = '<table><thead><tr>' +
       headers.map((h, i) => `<th${cls(i)}>${esc(h)}</th>`).join('') +
       '</tr></thead><tbody>' +
-      rows.map(r => '<tr>' + r.map((c, i) => `<td${cls(i)}>${esc(c)}</td>`).join('') + '</tr>').join('') +
+      // { html } : cellule deja echappee par l'appelant (bouton, lien).
+      rows.map(r => '<tr>' + r.map((c, i) => `<td${cls(i)}>${c && typeof c === 'object' ? c.html : esc(c)}</td>`).join('') + '</tr>').join('') +
       '</tbody></table>';
   }
 
@@ -3342,6 +3402,10 @@ const App = (() => {
     replayNotification: (el) => replayNotification(el.dataset.id),
     deleteMerchant: (el) => deleteMerchant(el.dataset.id),
     merchantInfo: (el) => showMerchantInfo(el.dataset.merchantId, el.dataset.merchantLabel),
+    terminalInfo: (el) => showTerminalInfo(el.dataset.serial),
+    terminalInfoSelected: () => showTerminalInfo(document.getElementById('filterTerminal').value),
+    txDetail: (el) => showDetail(el.dataset.uuid),
+    sessionDetail: (el) => showSessionDetail(Number(el.dataset.id)),
     toggleChartTable: (el) => toggleChartTable(el),
     exportBreakdown: () => exportBreakdown(),
     exportBreakdownPdf: () => exportBreakdownPdf(),
@@ -3531,6 +3595,80 @@ const App = (() => {
     });
   }
 
+  // --- Fiche terminal ---
+  // Tout ce qui concerne un TPE : identite et commercant, activite des 30
+  // derniers jours, 20 dernieres transactions, 10 dernieres remises avec
+  // leur rapprochement. Ouverte depuis le tableau Terminaux, le detail d'une
+  // transaction ou le bouton "Fiche" du filtre Terminal.
+  function showTerminalInfo(serial) {
+    if (!serial) return Promise.resolve();
+    return guard('Chargement du TPE', () => renderTerminalInfo(serial));
+  }
+
+  async function renderTerminalInfo(serial) {
+    // Sans espace ni filtre : la fiche montre le TPE entier (le perimetre de
+    // l'utilisateur s'applique toujours cote serveur).
+    const t = await api('/api/terminals/' + encodeURIComponent(serial), { noWorkspace: true });
+    const name = terminalName(t);
+    document.getElementById('modalTitle').textContent = 'Fiche TPE - ' + name;
+    const l30 = t.last30 || {};
+    const rate = l30.count ? (l30.refused / l30.count * 100).toFixed(1).replace('.', ',') + ' %' : '-';
+    const merchant = (t.label || t.merchant || '') + (t.id_merchant ? ' · ' + t.id_merchant : '');
+
+    let html = '<div class="detail-grid">';
+    html += `<div class="detail-section"><h4>Terminal</h4>
+      ${detailRow('N serie', t.serial_number)}
+      ${detailRow('Modele', t.model)}
+      ${detailRow('Alias', t.pos_alias)}
+      ${detailRow('NLPA', t.nlpa)}
+      ${detailRow('Application', t.application_name)}
+      ${detailRow('Commerçant', merchant)}
+      ${detailRow('Première transaction', t.first_transaction ? formatDate(t.first_transaction) : '')}
+      ${detailRow('Dernière transaction', t.last_transaction ? formatDate(t.last_transaction) : '')}
+    </div>`;
+    html += `<div class="detail-section"><h4>30 derniers jours</h4>
+      ${detailRow('Transactions', l30.count || 0)}
+      ${detailRow('Acceptées', l30.accepted || 0)}
+      ${detailRow('Refusées', (l30.refused || 0) + ' (' + rate + ')')}
+      ${detailRow('Montant net', formatAmount(l30.net || 0))}
+      ${detailRow('Jours d\'activité', l30.active_days || 0)}
+    </div>`;
+    html += '</div>';
+
+    html += '<div class="detail-section"><h4>Dernières transactions</h4>';
+    if (!t.transactions.length) {
+      html += '<p class="ws-empty">Aucune transaction.</p>';
+    } else {
+      html += '<div class="table-scroll"><table class="session-tx-table"><thead><tr><th>Date</th><th class="amount">Montant</th>' +
+        '<th>Type</th><th>Statut</th><th>Mode paiement</th></tr></thead><tbody>' +
+        t.transactions.map(tx => `<tr class="clickable" data-action="txDetail" data-uuid="${esc(tx.uuid)}">
+          <td>${formatDate(tx.date_time)}</td><td class="amount">${formatAmount(tx.amount)}</td>
+          <td>${esc(tx.transaction_type) || '-'}</td><td>${statusBadge(tx.transaction_status)}</td>
+          <td>${esc(paymentModeLabel(tx))}</td></tr>`).join('') +
+        '</tbody></table></div>';
+    }
+    html += '</div>';
+
+    html += '<div class="detail-section"><h4>Dernières remises</h4>';
+    if (!t.sessions.length) {
+      html += '<p class="ws-empty">Aucune remise reçue pour ce TPE.</p>';
+    } else {
+      html += '<div class="table-scroll"><table class="session-tx-table"><thead><tr><th>Date</th><th>Remise</th>' +
+        '<th class="amount">Nb TX</th><th class="amount">Débit</th><th class="amount">Remboursement</th><th>Statut</th></tr></thead><tbody>' +
+        t.sessions.map(s => `<tr class="clickable" data-action="sessionDetail" data-id="${Number(s.id)}">
+          <td>${formatDate(s.session_date_time)}</td><td>${esc(s.session_number)}</td>
+          <td class="amount">${esc(s.nb_trs)}</td><td class="amount">${formatAmount(s.total_amount_debit || 0)}</td>
+          <td class="amount">${formatAmount(s.total_amount_refund || 0)}</td>
+          <td>${esc(s.status) || '-'}${reconBadge(s.reconciliation)}</td></tr>`).join('') +
+        '</tbody></table></div>';
+    }
+    html += '</div>';
+
+    document.querySelector('#modalOverlay .modal').classList.add('modal-wide');
+    document.getElementById('modalBody').innerHTML = html;
+    document.getElementById('modalOverlay').classList.add('active');
+  }
+
   function showMerchantInfo(merchantId, label) {
     return guard('Chargement des TPE', () => renderMerchantInfo(merchantId, label));
   }
@@ -3621,10 +3759,15 @@ const App = (() => {
     // L'espace actif doit etre connu avant le premier chargement ; une liste
     // indisponible n'empeche pas le dashboard de s'afficher (tout le
     // perimetre).
+    await guard('Chargement des préférences', loadViewPreferences);
     await guard('Chargement des espaces de travail', loadWorkspaces);
+    // Les listes du filtre d'abord : le filtre enregistre n'est reapplique
+    // qu'aux commercants et TPE encore presents, avant le premier chargement.
+    await loadFilters();
+    restoreScopeFilter();
     // guard() absorbe deja les erreurs : un appel en echec n'empeche plus les
     // deux autres de s'afficher.
-    await Promise.all([loadStats(), loadFilters(), loadTransactions()]);
+    await Promise.all([loadStats(), loadTransactions()]);
     updateTimestamp();
     startRefresh();
   }

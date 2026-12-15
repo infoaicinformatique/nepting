@@ -98,4 +98,25 @@ function normalizeMerges(body) {
   });
 }
 
-module.exports = { parseViewQuery, normalizeWorkspace, normalizeMerges, MAX_WORKSPACES };
+// --- Preferences d'affichage ---
+// Filtre global Commercant / Terminal et espace de travail retrouves a la
+// connexion suivante. Avant, le filtre etait perdu a chaque rechargement et
+// l'espace n'etait retenu que par navigateur (localStorage). Les valeurs
+// sont revalidees au chargement par le client (un commercant ou un TPE sorti
+// du perimetre est ignore) : ici, seule la forme est controlee.
+const WS_ID_RE = /^[0-9A-Za-z_-]{0,64}$/;
+
+function normalizePreferences(body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const workspace = String(b.workspace == null ? '' : b.workspace).trim();
+  if (!WS_ID_RE.test(workspace)) throw new Error('Espace de travail invalide');
+  const merchants = uniq((Array.isArray(b.merchants) ? b.merchants : []).map(x => String(x).trim()).filter(Boolean));
+  if (merchants.length > MAX_ITEMS || !merchants.every(v => MERCHANT_RE.test(v))) {
+    throw new Error('Identifiant de commercant invalide');
+  }
+  const terminal = String(b.terminal == null ? '' : b.terminal).trim();
+  if (terminal && !TERMINAL_RE.test(terminal)) throw new Error('Identifiant de terminal invalide');
+  return { workspace, merchants, terminal };
+}
+
+module.exports = { parseViewQuery, normalizeWorkspace, normalizeMerges, normalizePreferences, MAX_WORKSPACES };
