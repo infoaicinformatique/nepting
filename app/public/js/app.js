@@ -2262,24 +2262,48 @@ const App = (() => {
   // Liste des TPE du filtre, restreinte aux commercants coches : proposer
   // un terminal d'un autre commercant ne pourrait donner qu'une liste vide.
   let filterTerminals = [];
+  // Enseigne d'un commercant : libelle de Configuration, sinon nom transmis
+  // par Nepting, sinon l'identifiant.
+  function merchantBrand(idMerchant, fallback) {
+    const m = filterMerchants.find(x => String(x.id_merchant) === String(idMerchant));
+    return (m && (m.label || m.merchant)) || fallback || (idMerchant ? String(idMerchant) : '');
+  }
+
   function fillTerminalFilter() {
     const termSelect = document.getElementById('filterTerminal');
     const merchants = selectedMerchants();
     const current = termSelect.value;
     while (termSelect.options.length > 1) termSelect.remove(1);
+    termSelect.querySelectorAll('optgroup').forEach(g => g.remove());
+    // TPE classes par enseigne (un groupe par enseigne, ordre alphabetique),
+    // puis par nom. Avant, l'ID commercant (17 chiffres) terminait chaque
+    // libelle et la liste suivait l'ordre de la base.
+    const byName = (a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' });
+    const groups = new Map();
     filterTerminals
       .filter(t => merchants.length === 0 || merchants.includes(String(t.id_merchant)))
       .forEach(t => {
-        const opt = document.createElement('option');
-        opt.value = t.serial_number;
-        // Le modele seul (A920PRO) ne distingue pas les TPE : NLPA entre
-        // parentheses puis numero de serie.
-        // Commercant du TPE en fin de libelle : deux TPE de meme modele chez
-        // deux commercants se distinguent sans ouvrir la liste des commercants.
-        opt.textContent = terminalName(t) + (t.serial_number && terminalName(t) !== t.serial_number ? ' · ' + t.serial_number : '') +
-          (t.id_merchant ? ' · ID ' + t.id_merchant : '');
-        termSelect.appendChild(opt);
+        const brand = merchantBrand(t.id_merchant, t.merchant) || 'Sans enseigne';
+        if (!groups.has(brand)) groups.set(brand, []);
+        groups.get(brand).push(t);
       });
+    [...groups.keys()].sort(byName).forEach(brand => {
+      const group = document.createElement('optgroup');
+      group.label = brand;
+      groups.get(brand)
+        .sort((a, b) => byName(terminalName(a) || '', terminalName(b) || ''))
+        .forEach(t => {
+          const opt = document.createElement('option');
+          opt.value = t.serial_number;
+          // Le modele seul (A920PRO) ne distingue pas les TPE : NLPA entre
+          // parentheses puis numero de serie ; l'enseigne en fin de libelle
+          // reste lisible une fois la liste refermee.
+          opt.textContent = terminalName(t) + (t.serial_number && terminalName(t) !== t.serial_number ? ' · ' + t.serial_number : '') +
+            ' · ' + brand;
+          group.appendChild(opt);
+        });
+      termSelect.appendChild(group);
+    });
     termSelect.value = [...termSelect.options].some(o => o.value === current) ? current : '';
   }
 
@@ -3213,12 +3237,12 @@ const App = (() => {
       }
     });
 
-    // Nom cliquable : ouvre la fiche du TPE. Commercant en fin de ligne.
+    // Nom cliquable : ouvre la fiche du TPE. Enseigne en fin de ligne.
     renderChartTable('tableTerminals',
-      ['Terminal', 'N. serie', 'Transactions', 'Montant net', 'ID commerçant'],
+      ['Terminal', 'N. serie', 'Transactions', 'Montant net', 'Enseigne'],
       terminals.map(t => [
         { html: `<button type="button" class="link-btn" data-action="terminalInfo" data-serial="${esc(t.serial_number)}">${esc(terminalName(t))}</button>` },
-        t.serial_number, t.count, formatAmount(t.amount), t.id_merchant || '-'
+        t.serial_number, t.count, formatAmount(t.amount), merchantBrand(t.id_merchant) || '-'
       ]), [2, 3]);
   }
 

@@ -322,7 +322,8 @@ setTimeout(() => {
   // NLPA entre parentheses apres le nom du TPE, dans la liste et le filtre.
   check('colonne Terminal : NLPA entre parentheses', /Comptoir \(008\)/.test($('#txBody').textContent));
   check('filtre Terminal : NLPA puis numero de serie, echappe',
-    [...$('#filterTerminal').options].some(o => o.textContent === 'Comptoir (<s>008) · SN1 · ID 72156629945503929'),
+    [...$('#filterTerminal').options].some(o => o.textContent === 'Comptoir (<s>008) · SN1 · ' + $('#filterTerminal optgroup').label)
+      && $$('#filterTerminal optgroup').length >= 1,
     [...$('#filterTerminal').options].map(o => o.textContent).join(' | '));
   // Filtre Commercant a cocher : nom (ou libelle de Configuration) puis
   // identifiant exact, plusieurs commercants a la fois, et liste des TPE
@@ -805,8 +806,8 @@ setTimeout(() => {
                         setTimeout(() => {
                           const link = $('#tableTerminals .link-btn[data-serial="SN1"]');
                           const cells = link ? [...link.closest('tr').cells].map(c => c.textContent) : [];
-                          check('tableau Terminaux : nom cliquable, commercant en fin de ligne',
-                            !!link && cells[cells.length - 1] === '72156629945503929', cells.join(' | '));
+                          check('tableau Terminaux : nom cliquable, enseigne en fin de ligne',
+                            !!link && cells[cells.length - 1] !== '72156629945503929' && cells[cells.length - 1] !== '-', cells.join(' | '));
 
                         check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
 

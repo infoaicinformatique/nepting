@@ -119,7 +119,9 @@ automatiquement (PUT differe de 600 ms) pour l'utilisateur : `app_settings`
 (`view_preferences`) en autonome, preferences Nextcloud sinon. Au
 chargement, `restoreScopeFilter()` les reapplique apres `/api/filters`, en
 ignorant ce qui est sorti du perimetre ; rien n'est enregistre avant. Le
-libelle des TPE du filtre se termine par l'ID commercant ; le bouton
+liste des TPE du filtre est classee par enseigne (un groupe par enseigne,
+libelle de Configuration sinon nom Nepting) et chaque libelle se termine par
+l'enseigne, comme la derniere colonne du tableau Terminaux ; le bouton
 "Fiche" ouvre la fiche du TPE choisi (aussi depuis le tableau Terminaux et
 le detail d'une transaction).
 
