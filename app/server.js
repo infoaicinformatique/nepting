@@ -288,7 +288,7 @@ function dashboardAuth(req, res, next) {
 // NEXTCLOUD_API_KEY, distincte de la cle d'ingestion detenue par n8n, et
 // annonce dans X-Nepting-Merchants les commercants attribues a l'utilisateur
 // ("*" = tous les commercants declares, pour les administrateurs Nextcloud).
-// Lecture seule et liste blanche : le journal, la surveillance, les
+// Lecture seule (hors remarques, voir SERVICE_WRITE_PATHS) et liste blanche : le journal, la surveillance, les
 // sauvegardes, le rejeu et la gestion des commercants restent au dashboard
 // d'exploitation.
 const NEXTCLOUD_API_KEY = process.env.NEXTCLOUD_API_KEY || '';
@@ -303,7 +303,30 @@ const SERVICE_PATHS = [
   // Nextcloud (pas relayee aux utilisateurs : absente d'ApiController.php).
   /^\/monitoring\/alerts$/
 ];
+// Seules ecritures ouvertes a l'app Nextcloud : les remarques sur une
+// transaction, signees par l'utilisateur Nextcloud (X-Nepting-User) et
+// soumises au meme perimetre que les lectures. Les handlers sont synchrones,
+// ils passent donc par runScopedRead comme les lectures.
+const SERVICE_WRITE_PATHS = {
+  POST: [/^\/transactions\/[^/]+\/notes$/],
+  DELETE: [/^\/transactions\/[^/]+\/notes\/\d+$/]
+};
 const MERCHANT_SCOPE_RE = /^[0-9A-Za-z_-]{1,64}$/;
+
+function serviceAllowed(req) {
+  if (req.method === 'GET') return SERVICE_PATHS.some(re => re.test(req.path));
+  return (SERVICE_WRITE_PATHS[req.method] || []).some(re => re.test(req.path));
+}
+
+// Nom affiche Nextcloud, encode (rawurlencode) car un en-tete HTTP ne porte
+// pas d'UTF-8 fiable. Caracteres de controle retires, 128 caracteres max.
+function serviceUserName(header) {
+  if (!header) return null;
+  let value;
+  try { value = decodeURIComponent(String(header)); } catch (e) { return null; }
+  value = value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 128);
+  return value || null;
+}
 
 function parseMerchantScope(header) {
   if (header === undefined) return { error: 'X-Nepting-Merchants requis' };
@@ -325,7 +348,7 @@ function serviceAuth(req, res, next) {
     logger.warn('Cle de service refusee', { ip: req.ip, path: req.path });
     return res.status(401).json({ error: 'Cle de service invalide' });
   }
-  if (req.method !== 'GET' || !SERVICE_PATHS.some(re => re.test(req.path))) {
+  if (!serviceAllowed(req)) {
     return res.status(403).json({ error: 'Operation non autorisee pour l\'app Nextcloud' });
   }
   const scope = parseMerchantScope(req.headers['x-nepting-merchants']);
@@ -334,7 +357,10 @@ function serviceAuth(req, res, next) {
   const ws = workspaces.parseViewQuery(req.query);
   if (ws.error) return res.status(400).json({ error: ws.error });
 
-  req.service = { user: String(req.headers['x-nepting-user'] || '').slice(0, 64) || null };
+  req.service = {
+    user: String(req.headers['x-nepting-user'] || '').slice(0, 64) || null,
+    userName: serviceUserName(req.headers['x-nepting-user-name'])
+  };
   runScopedRead(req, res, next, scope.keys, ws.view);
 }
 

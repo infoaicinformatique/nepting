@@ -72,7 +72,7 @@ const ROUTES = {
       { serial_number: 'SN3', model: 'A920PRO', pos_alias: 'Bar', id_merchant: '72156629945503929' }]
   },
   '/api/transactions': {
-    transactions: [tx('u1', 'ACCEPTED', 2680), tx('u2', 'REFUSED', 1290), tx('u3', 'ACCEPTED', 860)],
+    transactions: [Object.assign(tx('u1', 'ACCEPTED', 2680), { note_count: 2 }), tx('u2', 'REFUSED', 1290), tx('u3', 'ACCEPTED', 860)],
     total: 3, page: 1, limit: 50, pages: 1
   },
   '/api/sessions': {
@@ -108,7 +108,14 @@ const ROUTES = {
     totals: { count: 3, accepted: 3, refused: 0, net: 1000 }, limit: 500
   },
   '/api/transactions/tx-b': Object.assign(tx('tx-b', 'REFUSED', 1290),
-    { merchant_ticket: 'GINA\nTICKET COMMERCANT\n<img src=x>' }),
+    { merchant_ticket: 'GINA\nTICKET COMMERCANT\n<img src=x>',
+      notes: [
+        { id: 5, author: '<b>Alice', created_at: '2026-12-10 08:00:00', body: 'Rembourse <img src=x>', mine: true },
+        { id: 6, author: 'Bob', created_at: '2026-12-10 09:00:00', body: 'Vu avec le gerant', mine: false }
+      ] }),
+  // Remarques : ajout (reponse du serveur) et suppression.
+  '/api/transactions/tx-b/notes': { id: 9, author: 'Moi', created_at: '2026-12-11 10:00:00', body: 'Nouvelle remarque', mine: true },
+  '/api/transactions/tx-b/notes/5': { success: true },
   '/api/stats/daily': [
     { day: '20260902', count: 12, accepted: 11, refused: 1, amount: 34210 },
     { day: '20260901', count: 66, accepted: 64, refused: 2, amount: 181000 }
@@ -320,6 +327,11 @@ setTimeout(() => {
     $$('#txBody .status-ok').length === 2 && $$('#txBody .status-ko').length === 1);
   check('aucune ancienne etiquette de statut', $$('#txBody .badge-accepted, #txBody .badge-refused').length === 0);
   check('montants alignes a droite', $$('#txBody td.amount').length >= 3);
+  // Remarque : petit marqueur dans la premiere colonne de la ligne concernee.
+  const flags = $$('#txBody .note-flag');
+  check('marqueur de remarque sur la seule ligne annotee', flags.length === 1 &&
+    flags[0].closest('td') === rows[0].querySelector('td') && flags[0].getAttribute('title') === '2 remarques',
+    flags.length + ' marqueur(s)');
   // NLPA entre parentheses apres le nom du TPE, dans la liste et le filtre.
   check('colonne Terminal : NLPA entre parentheses', /Comptoir \(008\)/.test($('#txBody').textContent));
   // TPE a cocher, sous l'intitule de leur enseigne, tries par nom.
@@ -504,8 +516,35 @@ setTimeout(() => {
                 !!first.querySelector('[data-ticket-action="save"]') && !!first.querySelector('[data-ticket-action="print"]'));
               check('le ticket est echappe', !first.querySelector('img'));
 
-              window.document.querySelector('[data-action="closeModal"]').click();
-              setTimeout(runAdmin, 250);
+              // Remarques : liste, auteur, echappement, suppression reservee a l'auteur.
+              const notesBox = $('#modalBody #txNotes');
+              check('section Remarques dans le detail', !!notesBox && notesBox.textContent.includes('Remarques (2)'));
+              check('remarques : auteur et texte affiches, echappes', !!notesBox &&
+                notesBox.textContent.includes('<b>Alice') && notesBox.textContent.includes('Rembourse <img') &&
+                !notesBox.querySelector('b') && !notesBox.querySelector('img'));
+              check('remarques : seul l\'auteur peut supprimer',
+                !!notesBox && notesBox.querySelectorAll('[data-action="deleteNote"]').length === 1);
+              $('#noteInput').value = '  Nouvelle remarque  ';
+              $('#modalBody [data-action="addNote"]').click();
+              setTimeout(() => {
+                const post = sent.find(r => r.method === 'POST' && r.url.endsWith('/api/transactions/tx-b/notes'));
+                check('ajout : POST du texte nettoye', !!post && JSON.parse(post.body).body === 'Nouvelle remarque',
+                  post ? post.body : 'aucun POST');
+                check('ajout : la remarque apparait', $$('#txNotes .note').length === 3 &&
+                  $('#txNotes').textContent.includes('Remarques (3)'));
+                const realConfirm = window.confirm;
+                window.confirm = () => true;
+                $('#txNotes [data-action="deleteNote"]').click();
+                setTimeout(() => {
+                  window.confirm = realConfirm;
+                  check('suppression : DELETE de la remarque', sent.some(r => r.method === 'DELETE' &&
+                    r.url.endsWith('/api/transactions/tx-b/notes/5')));
+                  check('suppression : la remarque disparait', $$('#txNotes .note').length === 2 &&
+                    !$('#txNotes').textContent.includes('Alice'));
+                  window.document.querySelector('[data-action="closeModal"]').click();
+                  setTimeout(runAdmin, 250);
+                }, 150);
+              }, 150);
             }, 400);
           }, 80);
           }

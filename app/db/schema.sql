@@ -139,3 +139,18 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value TEXT,
   updated_at TEXT DEFAULT (datetime('now'))
 );
+
+-- Remarques libres sur une transaction, ecrites depuis le dashboard ou l'app
+-- Nextcloud. author_id = identifiant authentifie (uid Nextcloud ou compte du
+-- dashboard autonome), author_name = nom affiche au moment de l'ecriture.
+-- Pas de cle etrangere : une transaction n'est jamais supprimee, et l'ISN peut
+-- la creer apres coup sous le meme uuid.
+CREATE TABLE IF NOT EXISTS transaction_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  transaction_uuid TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  author_name TEXT,
+  body TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_transaction_notes_uuid ON transaction_notes(transaction_uuid, id);

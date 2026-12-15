@@ -73,7 +73,9 @@ car ils s'authentifient par cle API et non par session.
 |---|---|---|
 | GET | `/api/transactions` | liste filtree + paginee (`status`, `type`, `scheme`, `merchant` = id_merchant exacts separes par des virgules, `terminal`, `dateFrom`/`dateTo`, `search`) |
 | GET | `/api/transactions/export` | export CSV (plafonne par `EXPORT_MAX_ROWS`) |
-| GET | `/api/transactions/:uuid` | detail |
+| GET | `/api/transactions/:uuid` | detail, avec `notes` (remarques : `id`, `author`, `created_at` UTC, `body`, `mine`) ; la liste porte `note_count` |
+| POST | `/api/transactions/:uuid/notes` | ajoute une remarque (`{body}`, 2000 caracteres max) signee par l'utilisateur authentifie ; aussi dans l'API de service |
+| DELETE | `/api/transactions/:uuid/notes/:id` | supprime une remarque, par son auteur seulement (403 sinon) ; aussi dans l'API de service |
 | GET | `/api/sessions`, `/api/sessions/:id`, `/api/sessions/:id/transactions` | sessions |
 | GET | `/api/stats` | KPI, sparklines 12 j, anomalies, alertes de surveillance (`monitoring`), compteur du journal (`notificationIssues`) |
 | GET | `/api/stats/daily`, `/stats/schemes`, `/stats/terminals` | series du dashboard |
@@ -94,12 +96,15 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/monitoring` | etat de sante, alertes en cours, reglages, sauvegardes (page Configuration) |
 | GET | `/api/monitoring/alerts` | alertes en cours seules (aussi en service Nextcloud, pour `AlertJob`) |
 
-**Service Nextcloud** (`Authorization: Bearer <NEXTCLOUD_API_KEY>`, GET
-uniquement, liste blanche `SERVICE_PATHS` de server.js : transactions, export,
-sessions, stats, filters, merchants, fiche commercant et fiche terminal). L'en-tete
+**Service Nextcloud** (`Authorization: Bearer <NEXTCLOUD_API_KEY>`, GET de la
+liste blanche `SERVICE_PATHS` de server.js : transactions, export,
+sessions, stats, filters, merchants, fiche commercant et fiche terminal ; seules
+ecritures : les remarques, liste `SERVICE_WRITE_PATHS`). L'en-tete
 `X-Nepting-Merchants` fixe le perimetre de la requete : `*` = tous les
 commercants declares, liste separee par des virgules, vide = aucun.
-`X-Nepting-User` sert aux logs. Cle invalide : 401 ; methode ou route hors
+`X-Nepting-User` (uid Nextcloud) sert aux logs et signe les remarques, avec
+`X-Nepting-User-Name` (nom affiche, encode `rawurlencode`). Sans uid, une
+remarque est refusee (403). Cle invalide : 401 ; methode ou route hors
 liste : 403. Le perimetre est applique par `db.withScope()` (tables TEMP
 `scope_active` / `scope_merchants` lues par `visible_merchant_keys`), de facon
 synchrone : un handler asynchrone sous `withScope` leve une erreur. `/stats`
@@ -494,7 +499,16 @@ qui est enregistre, l'ecran affiche le nom (`userNames` renvoye par
 
 Le navigateur ne parle jamais au backoffice : `ApiController` relaie les GET
 de la liste blanche avec la cle de service et le perimetre calcule par
-`AccessService`. Le backoffice n'a donc pas besoin d'etre expose a Internet,
+`AccessService`, ainsi que l'ajout et la suppression de remarques (routes
+`api#addNote` / `api#deleteNote`, jeton CSRF exige, auteur = utilisateur
+Nextcloud connecte, jamais une valeur du client).
+
+Remarques sur les transactions (app 1.4.19) : table `transaction_notes` du
+backoffice, partagee entre Nextcloud et le dashboard autonome (auteur
+`nc:<uid>` ou `local:<compte>`). Une remarque n'est lue ou ecrite que sur une
+transaction visible dans le perimetre de l'utilisateur. Le texte n'est jamais
+journalise. Le detail d'une transaction affiche la section Remarques ; la
+liste porte un marqueur dans sa premiere colonne. Le backoffice n'a donc pas besoin d'etre expose a Internet,
 seulement joignable depuis le serveur Nextcloud.
 
 Le front est le meme `app.js` : il detecte `#nepting-root[data-mode=nextcloud]`,

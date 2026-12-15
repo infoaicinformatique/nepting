@@ -98,7 +98,8 @@ syntaxique minimale. En local sans Docker, le serveur exige
   tout appel, `THEME_HOST` pour les variables CSS ; marquer
   `data-standalone-only` ce qui n'a pas de sens dans Nextcloud. Toute route
   ajoutee a l'API de service doit l'etre dans `SERVICE_PATHS` (server.js) ET
-  dans la liste blanche d'`ApiController.php`, sauf une route lue seulement
+  dans la liste blanche d'`ApiController.php` (ecriture : `SERVICE_WRITE_PATHS`
+  + une route dediee de l'app, comme les remarques), sauf une route lue seulement
   par une tache de fond de l'app (ex. `/monitoring/alerts`), a ne jamais
   relayer aux utilisateurs.
 - **Rapport quotidien** (app Nextcloud) : `ReportBuilder::MERGES`,

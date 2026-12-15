@@ -163,9 +163,75 @@ dashboardRouter.get('/transactions/:uuid', (req, res) => {
   try {
     const tx = db.getTransaction(req.params.uuid);
     if (!tx) return res.status(404).json({ error: 'Transaction not found' });
+    const me = noteAuthor(req);
+    tx.notes = db.listTransactionNotes(tx.uuid).map(n => publicNote(n, me));
     res.json(tx);
   } catch (err) {
     logger.error('GET transaction failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Remarques sur une transaction ---
+// Auteur authentifie : l'utilisateur Nextcloud relaye par l'app (uid +
+// nom affiche, voir serviceAuth) ou le compte de session du dashboard
+// autonome. Jamais une valeur fournie par le corps de la requete.
+function noteAuthor(req) {
+  if (req.service) {
+    return req.service.user ? { id: 'nc:' + req.service.user, name: req.service.userName || req.service.user } : null;
+  }
+  const user = req.session && req.session.user;
+  return user ? { id: 'local:' + user, name: user } : null;
+}
+
+// author_id ne sort pas : le client recoit seulement "mine" pour afficher
+// le bouton de suppression.
+function publicNote(note, me) {
+  return {
+    id: note.id,
+    author: note.author_name || note.author_id.replace(/^[a-z]+:/, ''),
+    created_at: note.created_at,
+    body: note.body,
+    mine: !!me && note.author_id === me.id
+  };
+}
+
+dashboardRouter.post('/transactions/:uuid/notes', (req, res) => {
+  const author = noteAuthor(req);
+  if (!author) return res.status(403).json({ error: 'Auteur non identifie' });
+  const body = typeof (req.body && req.body.body) === 'string' ? req.body.body.trim() : '';
+  if (!body) return res.status(400).json({ error: 'Remarque vide' });
+  if (body.length > db.NOTE_MAX_LENGTH) {
+    return res.status(400).json({ error: `Remarque trop longue (${db.NOTE_MAX_LENGTH} caracteres maximum)` });
+  }
+  try {
+    const tx = db.getTransaction(req.params.uuid);
+    if (!tx) return res.status(404).json({ error: 'Transaction not found' });
+    const note = db.addTransactionNote(tx.uuid, author, body);
+    // Jamais le texte de la remarque dans les logs : il peut citer un porteur.
+    logger.info('Remarque ajoutee', { uuid: tx.uuid, note: note.id, author: author.id });
+    res.status(201).json(publicNote(note, author));
+  } catch (err) {
+    logger.error('POST note failed', { error: err.message });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+dashboardRouter.delete('/transactions/:uuid/notes/:id', (req, res) => {
+  const author = noteAuthor(req);
+  if (!author) return res.status(403).json({ error: 'Auteur non identifie' });
+  const id = parseInt(req.params.id, 10);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Identifiant invalide' });
+  try {
+    const tx = db.getTransaction(req.params.uuid);
+    if (!tx) return res.status(404).json({ error: 'Transaction not found' });
+    const result = db.deleteTransactionNote(tx.uuid, id, author.id);
+    if (result === 'missing') return res.status(404).json({ error: 'Remarque introuvable' });
+    if (result === 'forbidden') return res.status(403).json({ error: 'Seul l\'auteur peut supprimer sa remarque' });
+    logger.info('Remarque supprimee', { uuid: tx.uuid, note: id, author: author.id });
+    res.json({ success: true });
+  } catch (err) {
+    logger.error('DELETE note failed', { error: err.message });
     res.status(500).json({ error: err.message });
   }
 });

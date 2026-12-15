@@ -633,7 +633,8 @@ function getTransactions({ page = 1, limit = 50, status, type, scheme, merchant,
   const countRow = q(`SELECT COUNT(*) as total FROM visible_transactions t ${clause}`).get(params);
   const rows = q(`
     SELECT t.*, ${TX_EXACT_IDS}, s.id as session_id, s.session_number as session_number,
-           s.terminal_identification as session_terminal
+           s.terminal_identification as session_terminal,
+           (SELECT COUNT(*) FROM transaction_notes n WHERE n.transaction_uuid = t.uuid) as note_count
     FROM visible_transactions t
     ${SESSION_LOOKUP}
     ${clause}
@@ -1483,6 +1484,34 @@ function setSetting(key, value) {
 // Filtre global Commercant / Terminal et espace de travail du dashboard
 // autonome, retrouves a chaque connexion. Un seul compte en autonome : la
 // base tient lieu de preference utilisateur (Nextcloud a les siennes).
+// --- Remarques sur les transactions ---
+// Le controle de visibilite (perimetre + espace de travail) est fait par
+// l'appelant via getTransaction : une remarque ne se lit ni ne s'ecrit sur une
+// transaction hors du perimetre de l'utilisateur.
+const NOTE_MAX_LENGTH = 2000;
+
+function listTransactionNotes(uuid) {
+  return q(`SELECT id, author_id, author_name, body, created_at
+    FROM transaction_notes WHERE transaction_uuid = ? ORDER BY id`).all(uuid);
+}
+
+function addTransactionNote(uuid, author, body) {
+  const info = q(`INSERT INTO transaction_notes (transaction_uuid, author_id, author_name, body)
+    VALUES (?, ?, ?, ?)`).run(uuid, author.id, author.name || null, body);
+  return q(`SELECT id, author_id, author_name, body, created_at
+    FROM transaction_notes WHERE id = ?`).get(info.lastInsertRowid);
+}
+
+// Seul l'auteur supprime sa remarque. Renvoie 'deleted', 'forbidden' ou
+// 'missing' pour que la route choisisse son code.
+function deleteTransactionNote(uuid, id, authorId) {
+  const note = q('SELECT author_id FROM transaction_notes WHERE id = ? AND transaction_uuid = ?').get(id, uuid);
+  if (!note) return 'missing';
+  if (note.author_id !== authorId) return 'forbidden';
+  q('DELETE FROM transaction_notes WHERE id = ?').run(id);
+  return 'deleted';
+}
+
 function getViewPreferences() {
   try {
     const v = JSON.parse(getSetting('view_preferences') || '{}');
@@ -1639,6 +1668,10 @@ module.exports = {
   getTerminalDetail,
   getViewPreferences,
   setViewPreferences,
+  listTransactionNotes,
+  addTransactionNote,
+  deleteTransactionNote,
+  NOTE_MAX_LENGTH,
   recentIngestErrors,
   sqliteUtcToMillis,
   ping,

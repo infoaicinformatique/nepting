@@ -19,7 +19,8 @@ use OCP\IUserSession;
 
 /**
  * Relais des lectures du dashboard vers le backoffice, avec le perimetre de
- * l'utilisateur connecte. Le backoffice applique sa propre liste blanche ;
+ * l'utilisateur connecte, et des remarques sur les transactions (seule
+ * ecriture relayee). Le backoffice applique sa propre liste blanche ;
  * celle-ci la double pour ne rien relayer d'inattendu.
  */
 class ApiController extends Controller {
@@ -75,6 +76,43 @@ class ApiController extends Controller {
 			$headers['Content-Disposition'] = $result['disposition'];
 		}
 		$response = new DataDisplayResponse($result['body'], $result['status'], $headers);
+		$response->cacheFor(0);
+		return $response;
+	}
+
+	/**
+	 * Ajoute une remarque sur une transaction. L'auteur est l'utilisateur
+	 * Nextcloud connecte (uid + nom affiche), jamais une valeur du client ;
+	 * le backoffice verifie que la transaction est dans son perimetre.
+	 * Jeton CSRF exige (ecriture).
+	 */
+	#[NoAdminRequired]
+	public function addNote(string $uuid): Response {
+		$body = $this->request->getParam('body');
+		return $this->relayNote('POST', 'transactions/' . rawurlencode($uuid) . '/notes',
+			['body' => is_string($body) ? $body : '']);
+	}
+
+	/** Supprime une remarque (le backoffice n'accepte que celles de l'auteur). */
+	#[NoAdminRequired]
+	public function deleteNote(string $uuid, int $id): Response {
+		return $this->relayNote('DELETE', 'transactions/' . rawurlencode($uuid) . '/notes/' . $id, null);
+	}
+
+	/** @param array<string, mixed>|null $payload */
+	private function relayNote(string $method, string $path, ?array $payload): Response {
+		$user = $this->userSession->getUser();
+		if ($user === null) {
+			return new JSONResponse(['error' => 'Non authentifie'], Http::STATUS_UNAUTHORIZED);
+		}
+		$merchants = $this->access->merchantsFor($user);
+		if ($merchants !== null && count($merchants) === 0) {
+			return new JSONResponse(['error' => 'Aucun commercant attribue'], Http::STATUS_FORBIDDEN);
+		}
+		$result = $this->backoffice->send($method, $path, $payload, $merchants,
+			$user->getUID(), $user->getDisplayName());
+		$response = new DataDisplayResponse($result['body'], $result['status'],
+			['Content-Type' => $result['type']]);
 		$response->cacheFor(0);
 		return $response;
 	}

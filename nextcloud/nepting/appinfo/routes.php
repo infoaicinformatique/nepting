@@ -8,6 +8,9 @@ return [
 		// Lectures du dashboard relayees vers le backoffice (liste blanche dans
 		// ApiController::ALLOWED_PATHS).
 		['name' => 'api#proxy', 'url' => '/api/{path}', 'verb' => 'GET', 'requirements' => ['path' => '.+']],
+		// Remarques sur une transaction : seules ecritures relayees au backoffice.
+		['name' => 'api#addNote', 'url' => '/api/transactions/{uuid}/notes', 'verb' => 'POST', 'requirements' => ['uuid' => '[^/]+']],
+		['name' => 'api#deleteNote', 'url' => '/api/transactions/{uuid}/notes/{id}', 'verb' => 'DELETE', 'requirements' => ['uuid' => '[^/]+', 'id' => '\\d+']],
 		// Espaces de travail de l'utilisateur (preferences Nextcloud).
 		['name' => 'workspace#index', 'url' => '/workspaces', 'verb' => 'GET'],
 		['name' => 'workspace#create', 'url' => '/workspaces', 'verb' => 'POST'],
