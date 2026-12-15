@@ -121,9 +121,20 @@
             </div>
           </div>
         </div>
-        <div class="field">
-          <label for="filterTerminal">Terminal</label>
-          <select id="filterTerminal"><option value="">Tous</option></select>
+        <!-- TPE a cocher, groupes par enseigne : plusieurs a la fois. Les
+             numeros de serie coches vivent dans #filterTerminal (virgules). -->
+        <div class="field multi-picker" id="filterTerminalPicker">
+          <span class="field-label" id="filterTerminalLabel">Terminal</span>
+          <input type="hidden" id="filterTerminal" value="">
+          <button type="button" class="multi-trigger" id="filterTerminalBtn" data-action="toggleTerminalPicker"
+                  aria-haspopup="true" aria-expanded="false" aria-labelledby="filterTerminalLabel filterTerminalBtn">Tous</button>
+          <div class="column-chooser-dropdown multi-dropdown" id="filterTerminalMenu">
+            <div class="cc-header">Terminaux</div>
+            <div class="cc-list" id="filterTerminalList"></div>
+            <div class="cc-footer">
+              <button type="button" class="btn btn-small" data-action="clearTerminalPicker">Tout d&eacute;cocher</button>
+            </div>
+          </div>
           <button type="button" class="btn btn-small" id="scopeTerminalInfo" data-action="terminalInfoSelected"
                   title="Fiche du TPE choisi" hidden>Fiche</button>
         </div>

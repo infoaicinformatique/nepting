@@ -90,11 +90,14 @@ test('tableau Terminaux : commercant du TPE en fin de ligne', () => {
 });
 
 test('preferences d\'affichage : validation et enregistrement', () => {
-  assert.deepEqual(ws.normalizePreferences({ workspace: 12, merchants: ['A1', 'A1', ' B2 '], terminal: '000*****279' }),
-    { workspace: '12', merchants: ['A1', 'B2'], terminal: '000*****279' });
-  assert.deepEqual(ws.normalizePreferences({}), { workspace: '', merchants: [], terminal: '' });
+  assert.deepEqual(ws.normalizePreferences({ workspace: 12, merchants: ['A1', 'A1', ' B2 '], terminals: ['000*****279', 'SN2', 'SN2'] }),
+    { workspace: '12', merchants: ['A1', 'B2'], terminals: ['000*****279', 'SN2'] });
+  // Choix unique des versions precedentes : repris en liste.
+  assert.deepEqual(ws.normalizePreferences({ terminal: 'SN1' }), { workspace: '', merchants: [], terminals: ['SN1'] });
+  assert.deepEqual(ws.normalizePreferences({}), { workspace: '', merchants: [], terminals: [] });
   assert.throws(() => ws.normalizePreferences({ merchants: ['a b'] }), /commercant/);
   assert.throws(() => ws.normalizePreferences({ terminal: 'a,b' }), /terminal/);
+  assert.throws(() => ws.normalizePreferences({ terminals: ['ok', 'a b'] }), /terminal/);
   assert.throws(() => ws.normalizePreferences({ workspace: '../x' }), /Espace/);
   assert.deepEqual(db.getViewPreferences(), {});
   db.setViewPreferences({ workspace: '', merchants: [MERCHANT], terminal: 'T-A' });

@@ -547,11 +547,11 @@ const App = (() => {
   //   (filterTerminals vient de /api/filters, deja limite a l'espace).
   function scopeView() {
     const merchants = selectedMerchants();
-    const terminal = document.getElementById('filterTerminal').value;
-    if (!merchants.length && !terminal) {
+    const terminals = selectedTerminals();
+    if (!merchants.length && !terminals.length) {
       return activeWorkspace && { merchants: activeWorkspace.merchants, terminals: activeWorkspace.terminals };
     }
-    if (terminal) return { merchants: [], terminals: [terminal] };
+    if (terminals.length) return { merchants: [], terminals };
     const key = m => String(m).split('--')[0].trim();
     const wsMerchants = activeWorkspace ? activeWorkspace.merchants.map(key) : null;
     const view = { merchants: [], terminals: [] };
@@ -563,17 +563,17 @@ const App = (() => {
   }
 
   function scopeFilterActive() {
-    return selectedMerchants().length > 0 || !!document.getElementById('filterTerminal').value;
+    return selectedMerchants().length > 0 || selectedTerminals().length > 0;
   }
 
   // Mise en evidence du filtre global dans la barre du haut.
   function renderScopeFilter() {
-    const term = document.getElementById('filterTerminal');
     document.getElementById('filterMerchantBtn').classList.toggle('has-value', selectedMerchants().length > 0);
-    term.classList.toggle('has-value', !!term.value);
+    document.getElementById('filterTerminalBtn').classList.toggle('has-value', selectedTerminals().length > 0);
     document.getElementById('scopeClear').hidden = !scopeFilterActive();
+    // La fiche porte sur un seul TPE : bouton propose quand un seul est coche.
     const info = document.getElementById('scopeTerminalInfo');
-    if (info) info.hidden = !term.value;
+    if (info) info.hidden = selectedTerminals().length !== 1;
   }
 
   // Un changement du filtre global recharge tout ce qui est affiche, comme un
@@ -602,6 +602,7 @@ const App = (() => {
   function clearScopeFilter() {
     document.getElementById('filterTerminal').value = '';
     setMerchantSelection([]);
+    setTerminalSelection([]);
     onScopeFilterChange();
   }
 
@@ -630,8 +631,10 @@ const App = (() => {
     const known = new Set(filterMerchants.map(m => String(m.id_merchant)));
     const merchants = (Array.isArray(p.merchants) ? p.merchants : []).map(String).filter(id => known.has(id));
     if (merchants.length) setMerchantSelection(merchants);
-    const term = document.getElementById('filterTerminal');
-    if (p.terminal && [...term.options].some(o => o.value === String(p.terminal))) term.value = String(p.terminal);
+    // terminals : liste (1.4.18) ; terminal : choix unique des versions precedentes.
+    const wanted = Array.isArray(p.terminals) ? p.terminals.map(String) : (p.terminal ? [String(p.terminal)] : []);
+    const available = new Set(availableTerminals().map(t => t.serial_number));
+    setTerminalSelection(wanted.filter(sn => available.has(sn)));
     renderScopeFilter();
     viewPrefsReady = true;
   }
@@ -643,7 +646,7 @@ const App = (() => {
       const prefs = {
         workspace: activeWorkspace ? String(activeWorkspace.id) : '',
         merchants: selectedMerchants(),
-        terminal: document.getElementById('filterTerminal').value
+        terminals: selectedTerminals()
       };
       viewPrefs = prefs;
       // Echec silencieux : le filtre reste applique pour la page en cours.
@@ -2168,7 +2171,7 @@ const App = (() => {
     const data = await api('/api/filters', { noFilter: true });
     // Les listes sont rechargees a chaque changement d'espace de travail :
     // on repart de la seule option "Tous" (sinon les valeurs s'empilent).
-    ['filterType', 'filterScheme', 'filterTerminal'].forEach(id => {
+    ['filterType', 'filterScheme'].forEach(id => {
       const sel = document.getElementById(id);
       while (sel.options.length > 1) sel.remove(1);
     });
@@ -2246,6 +2249,7 @@ const App = (() => {
   }
 
   function toggleMerchantPicker() {
+    closeTerminalPicker();
     const menu = document.getElementById('filterMerchantMenu');
     const open = !menu.classList.contains('open');
     menu.classList.toggle('open', open);
@@ -2269,42 +2273,86 @@ const App = (() => {
     return (m && (m.label || m.merchant)) || fallback || (idMerchant ? String(idMerchant) : '');
   }
 
-  function fillTerminalFilter() {
-    const termSelect = document.getElementById('filterTerminal');
+  // Filtre Terminal a cocher (avant : liste deroulante a choix unique).
+  // Les TPE proposes sont ceux des commercants coches, classes par enseigne
+  // (un intitule par enseigne, ordre alphabetique) puis par nom.
+  function selectedTerminals() {
+    return document.getElementById('filterTerminal').value.split(',').filter(Boolean);
+  }
+
+  function availableTerminals() {
     const merchants = selectedMerchants();
-    const current = termSelect.value;
-    while (termSelect.options.length > 1) termSelect.remove(1);
-    termSelect.querySelectorAll('optgroup').forEach(g => g.remove());
-    // TPE classes par enseigne (un groupe par enseigne, ordre alphabetique),
-    // puis par nom. Avant, l'ID commercant (17 chiffres) terminait chaque
-    // libelle et la liste suivait l'ordre de la base.
+    return filterTerminals.filter(t => merchants.length === 0 || merchants.includes(String(t.id_merchant)));
+  }
+
+  function terminalLabel(t) {
+    return terminalName(t) + (t.serial_number && terminalName(t) !== t.serial_number ? ' · ' + t.serial_number : '');
+  }
+
+  function terminalSelectionLabel(serials) {
+    if (serials.length === 0) return 'Tous';
+    if (serials.length === 1) {
+      const t = filterTerminals.find(x => x.serial_number === serials[0]);
+      return t ? terminalLabel(t) + ' · ' + merchantBrand(t.id_merchant, t.merchant) : serials[0];
+    }
+    return serials.length + ' TPE';
+  }
+
+  function setTerminalSelection(serials) {
+    document.getElementById('filterTerminal').value = serials.join(',');
+    renderTerminalPicker();
+    renderScopeFilter();
+  }
+
+  function fillTerminalFilter() {
+    // Un TPE coche dont le commercant vient d'etre decoche ne peut plus que
+    // vider la liste : il est retire de la selection.
+    const known = new Set(availableTerminals().map(t => t.serial_number));
+    const kept = selectedTerminals().filter(s => known.has(s));
+    document.getElementById('filterTerminal').value = kept.join(',');
+    renderTerminalPicker();
+  }
+
+  function renderTerminalPicker() {
+    const picked = selectedTerminals();
+    const btn = document.getElementById('filterTerminalBtn');
+    btn.textContent = terminalSelectionLabel(picked);
+    btn.title = picked.length > 1
+      ? picked.map(sn => { const t = filterTerminals.find(x => x.serial_number === sn); return t ? terminalLabel(t) : sn; }).join('\n')
+      : '';
     const byName = (a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' });
     const groups = new Map();
-    filterTerminals
-      .filter(t => merchants.length === 0 || merchants.includes(String(t.id_merchant)))
-      .forEach(t => {
-        const brand = merchantBrand(t.id_merchant, t.merchant) || 'Sans enseigne';
-        if (!groups.has(brand)) groups.set(brand, []);
-        groups.get(brand).push(t);
-      });
-    [...groups.keys()].sort(byName).forEach(brand => {
-      const group = document.createElement('optgroup');
-      group.label = brand;
-      groups.get(brand)
-        .sort((a, b) => byName(terminalName(a) || '', terminalName(b) || ''))
-        .forEach(t => {
-          const opt = document.createElement('option');
-          opt.value = t.serial_number;
-          // Le modele seul (A920PRO) ne distingue pas les TPE : NLPA entre
-          // parentheses puis numero de serie ; l'enseigne en fin de libelle
-          // reste lisible une fois la liste refermee.
-          opt.textContent = terminalName(t) + (t.serial_number && terminalName(t) !== t.serial_number ? ' · ' + t.serial_number : '') +
-            ' · ' + brand;
-          group.appendChild(opt);
-        });
-      termSelect.appendChild(group);
+    availableTerminals().forEach(t => {
+      const brand = merchantBrand(t.id_merchant, t.merchant) || 'Sans enseigne';
+      if (!groups.has(brand)) groups.set(brand, []);
+      groups.get(brand).push(t);
     });
-    termSelect.value = [...termSelect.options].some(o => o.value === current) ? current : '';
+    const list = document.getElementById('filterTerminalList');
+    list.innerHTML = groups.size === 0
+      ? '<div class="cc-section-label">Aucun TPE</div>'
+      : [...groups.keys()].sort(byName).map(brand =>
+        `<div class="cc-section-label">${esc(brand)}</div>` +
+        groups.get(brand).sort((a, b) => byName(terminalName(a) || '', terminalName(b) || '')).map(t => {
+          const sn = String(t.serial_number);
+          const name = terminalName(t);
+          return `<label class="cc-item"><input type="checkbox" value="${esc(sn)}"${picked.includes(sn) ? ' checked' : ''}>` +
+            `<span>${name && name !== sn ? esc(name) + '<small>' + esc(sn) + '</small>' : esc(sn)}</span></label>`;
+        }).join('')).join('');
+  }
+
+  function toggleTerminalPicker() {
+    closeMerchantPicker();
+    const menu = document.getElementById('filterTerminalMenu');
+    const open = !menu.classList.contains('open');
+    menu.classList.toggle('open', open);
+    document.getElementById('filterTerminalBtn').setAttribute('aria-expanded', String(open));
+  }
+
+  function closeTerminalPicker() {
+    const menu = document.getElementById('filterTerminalMenu');
+    if (!menu || !menu.classList.contains('open')) return;
+    menu.classList.remove('open');
+    document.getElementById('filterTerminalBtn').setAttribute('aria-expanded', 'false');
   }
 
   function getFilterParams() {
@@ -3320,6 +3368,7 @@ const App = (() => {
         // Le filtre global ne concerne pas le journal ni la configuration.
         document.getElementById('scopeFilters').hidden = ['notifications', 'settings'].includes(tab.dataset.tab);
         closeMerchantPicker();
+        closeTerminalPicker();
 
         const title = TAB_TITLES[tab.dataset.tab];
         if (title) {
@@ -3374,6 +3423,7 @@ const App = (() => {
       if (e.key === 'Escape') {
         closeColumnChooser();
         closeMerchantPicker();
+        closeTerminalPicker();
         closeModal();
       }
     });
@@ -3383,7 +3433,10 @@ const App = (() => {
     document.getElementById('filterSearch').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') applyFilters();
     });
-    document.getElementById('filterTerminal').addEventListener('change', onScopeFilterChange);
+    document.getElementById('filterTerminalList').addEventListener('change', () => {
+      setTerminalSelection([...document.querySelectorAll('#filterTerminalList input:checked')].map(i => i.value));
+      onScopeFilterChange();
+    });
     document.getElementById('filterMerchantList').addEventListener('change', () => {
       setMerchantSelection([...document.querySelectorAll('#filterMerchantList input:checked')].map(i => i.value));
       onScopeFilterChange();
@@ -3391,6 +3444,8 @@ const App = (() => {
     document.addEventListener('click', (e) => {
       const picker = document.getElementById('filterMerchantPicker');
       if (picker && !picker.contains(e.target)) closeMerchantPicker();
+      const tPicker = document.getElementById('filterTerminalPicker');
+      if (tPicker && !tPicker.contains(e.target)) closeTerminalPicker();
     });
     document.addEventListener('click', (e) => {
       const wrapper = document.getElementById('columnChooserWrapper');
@@ -3427,7 +3482,9 @@ const App = (() => {
     deleteMerchant: (el) => deleteMerchant(el.dataset.id),
     merchantInfo: (el) => showMerchantInfo(el.dataset.merchantId, el.dataset.merchantLabel),
     terminalInfo: (el) => showTerminalInfo(el.dataset.serial),
-    terminalInfoSelected: () => showTerminalInfo(document.getElementById('filterTerminal').value),
+    terminalInfoSelected: () => showTerminalInfo(selectedTerminals()[0]),
+    toggleTerminalPicker: () => toggleTerminalPicker(),
+    clearTerminalPicker: () => { setTerminalSelection([]); onScopeFilterChange(); },
     txDetail: (el) => showDetail(el.dataset.uuid),
     sessionDetail: (el) => showSessionDetail(Number(el.dataset.id)),
     toggleChartTable: (el) => toggleChartTable(el),
