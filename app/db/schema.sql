@@ -50,7 +50,10 @@ CREATE TABLE IF NOT EXISTS transactions (
   unique_transaction_identifier TEXT,
   original_unique_transaction_identifier TEXT,
   raw_data TEXT,
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  -- Remise (sessions.id) qui liste cette transaction dans son transactionList
+  -- (ISN). Index cree dans database.js, apres la migration des bases anciennes.
+  session_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_transactions_date_time ON transactions(date_time DESC);
@@ -95,7 +98,15 @@ CREATE TABLE IF NOT EXISTS sessions (
   full_receipt TEXT,
   raw_data TEXT,
   created_at TEXT DEFAULT (datetime('now')),
-  UNIQUE(session_number, terminal_identification)
+  -- uuid de la notification ISN : cle de deduplication des renvois. Avant, la
+  -- cle etait (session_number, terminal_identification), mais l'ISN Amex
+  -- transmet terminalIdentification = "00000000" : deux TPE (ou deux
+  -- applications d'un meme TPE) de meme numero de remise s'ecrasaient.
+  session_uuid TEXT UNIQUE,
+  -- terminalIdentification tel que recu (NLSA, ou zeros). terminal_identification
+  -- porte le numero de serie du TPE quand les transactions listees par la
+  -- remise permettent de le retrouver (voir resolveSessionTerminal).
+  terminal_raw TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_date ON sessions(session_date_time DESC);
