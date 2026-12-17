@@ -2273,6 +2273,22 @@ const App = (() => {
     return (m && (m.label || m.merchant)) || fallback || (idMerchant ? String(idMerchant) : '');
   }
 
+  // Remise : l'ISN donne merchantName = identifiant court ("2583") et
+  // merchantLabel = nom. Avant, la colonne Commercant affichait l'identifiant ;
+  // desormais le libelle de Configuration, sinon le nom du commercant.
+  function sessionMerchant(s) {
+    return merchantBrand(s.id_merchant, s.merchant_label || s.merchant_name);
+  }
+
+  // TPE d'une remise : numero de serie suivi du NLPA entre parentheses,
+  // comme dans la liste des transactions.
+  function sessionTerminal(s) {
+    const serial = s.terminal_identification;
+    if (!serial) return '';
+    const t = filterTerminals.find(x => x.serial_number === serial);
+    return t && t.nlpa ? serial + ' (' + t.nlpa + ')' : serial;
+  }
+
   // Filtre Terminal a cocher (avant : liste deroulante a choix unique).
   // Les TPE proposes sont ceux des commercants coches, classes par enseigne
   // (un intitule par enseigne, ordre alphabetique) puis par nom.
@@ -2834,7 +2850,7 @@ const App = (() => {
     ]);
     if (!s || s.error) return;
 
-    document.getElementById('modalTitle').textContent = 'Session ' + (s.session_number || '') + ' - ' + (s.terminal_identification || '');
+    document.getElementById('modalTitle').textContent = 'Session ' + (s.session_number || '') + ' - ' + sessionTerminal(s);
 
     let html = '<div class="detail-grid">';
 
@@ -2842,7 +2858,8 @@ const App = (() => {
       <h4>Session</h4>
       ${detailRow('Numero session', s.session_number)}
       ${detailRow('Sequence', s.sequence_number)}
-      ${detailRow('Terminal', s.terminal_identification)}
+      ${detailRow('Terminal', sessionTerminal(s))}
+      ${s.terminal_raw && s.terminal_raw !== s.terminal_identification ? detailRow('Identifiant ISN', s.terminal_raw) : ''}
       ${detailRow('Date session', formatDate(s.session_date_time))}
       ${detailRow('Premiere TX', formatDate(s.first_transaction_time))}
       ${detailRow('Derniere TX', formatDate(s.last_transaction_time))}
@@ -2883,7 +2900,8 @@ const App = (() => {
 
     html += `<div class="detail-section">
       <h4>Commercant</h4>
-      ${detailRow('Nom', s.merchant_label || s.merchant_name)}
+      ${detailRow('Nom', sessionMerchant(s))}
+      ${s.merchant_name && s.merchant_name !== sessionMerchant(s) ? detailRow('Identifiant', s.merchant_name) : ''}
       ${detailRow('Contrat', s.merchant_contract)}
       ${detailRow('MCC', s.merchant_category_code)}
       ${detailRow('ID', s.id_merchant)}
@@ -3031,8 +3049,8 @@ const App = (() => {
             html += `<tr class="sess-app-row" data-session-id="${esc(s.id)}" title="${openHint}">
               <td>${isFirst ? formatDate(s.session_date_time) : ''}</td>
               <td>${isFirst ? esc(s.session_number) : ''}</td>
-              <td>${isFirst ? (esc(s.terminal_identification) || '-') : ''}</td>
-              <td>${isFirst ? (esc(s.merchant_name || s.merchant_label) || '-') : ''}</td>
+              <td>${isFirst ? (esc(sessionTerminal(s)) || '-') : ''}</td>
+              <td>${isFirst ? (esc(sessionMerchant(s)) || '-') : ''}</td>
               <td><span class="badge badge-scheme">${esc(app.scheme)}</span></td>
               <td class="amount">${app.nb_trs}</td>
               <td class="amount">${formatAmount(app.total_debit)}</td>
@@ -3046,8 +3064,8 @@ const App = (() => {
           html += `<tr data-session-id="${esc(s.id)}" title="${openHint}">
             <td>${formatDate(s.session_date_time)}</td>
             <td>${esc(s.session_number)}</td>
-            <td>${esc(s.terminal_identification) || '-'}</td>
-            <td>${esc(s.merchant_name || s.merchant_label) || '-'}</td>
+            <td>${esc(sessionTerminal(s)) || '-'}</td>
+            <td>${esc(sessionMerchant(s)) || '-'}</td>
             <td><span style="color:var(--text-dim)">-</span></td>
             <td class="amount">${sessionTxCount(s)}</td>
             <td class="amount">${formatAmount(s.total_amount_debit)}</td>
@@ -3063,8 +3081,8 @@ const App = (() => {
         <tr data-session-id="${esc(s.id)}" title="${openHint}">
           <td>${formatDate(s.session_date_time)}</td>
           <td>${esc(s.session_number)}</td>
-          <td>${esc(s.terminal_identification) || '-'}</td>
-          <td>${esc(s.merchant_name || s.merchant_label) || '-'}</td>
+          <td>${esc(sessionTerminal(s)) || '-'}</td>
+          <td>${esc(sessionMerchant(s)) || '-'}</td>
           <td class="amount">${sessionTxCount(s)}</td>
           <td class="amount">${formatAmount(s.total_amount_debit)}</td>
           <td class="amount">${formatAmount(s.total_amount_refund)}</td>
