@@ -32,6 +32,41 @@ function addColumnIfMissing(table, column, definition) {
 
 addColumnIfMissing('transactions', 'application_name', 'TEXT');
 addColumnIfMissing('transactions', 'nlpa', 'TEXT');
+addColumnIfMissing('transactions', 'session_id', 'INTEGER');
+db.exec('CREATE INDEX IF NOT EXISTS idx_transactions_session ON transactions(session_id)');
+// Rapprochement IPN <-> ISN par transactionId (voir resolveTxUuid).
+db.exec('CREATE INDEX IF NOT EXISTS idx_transactions_txid ON transactions(transaction_id)');
+
+// Cle de deduplication des remises. Avant : UNIQUE(session_number,
+// terminal_identification). Or l'ISN Amex transmet terminalIdentification =
+// "00000000" : deux TPE, ou deux applications d'un meme TPE, de meme numero
+// de remise s'ecrasaient. Desormais la cle est l'uuid de la notification ISN
+// (session_uuid), stable d'un renvoi a l'autre. SQLite ne sait pas retirer
+// une contrainte : la table est reconstruite une fois, ids conserves.
+function migrateSessionsKey() {
+  const cols = db.prepare('PRAGMA table_info(sessions)').all().map(c => c.name);
+  if (cols.includes('session_uuid')) return;
+  const def = schema.match(/CREATE TABLE IF NOT EXISTS sessions \([\s\S]*?\n\);/);
+  if (!def) throw new Error('Definition de la table sessions introuvable dans schema.sql');
+  const list = cols.join(', ');
+  db.transaction(() => {
+    db.exec(def[0].replace('CREATE TABLE IF NOT EXISTS sessions', 'CREATE TABLE sessions_new'));
+    db.exec(`INSERT INTO sessions_new (${list}, terminal_raw) SELECT ${list}, terminal_identification FROM sessions`);
+    // uuid relu dans le corps conserve ; en cas de doublon, la plus ancienne
+    // ligne garde la cle (les autres restent sans, donc sans conflit).
+    db.exec(`UPDATE sessions_new SET session_uuid = (
+        CASE WHEN json_valid(raw_data) THEN json_extract(raw_data, '$.uuid') END)
+      WHERE id IN (
+        SELECT MIN(id) FROM sessions_new
+        WHERE (CASE WHEN json_valid(raw_data) THEN json_extract(raw_data, '$.uuid') END) IS NOT NULL
+        GROUP BY (CASE WHEN json_valid(raw_data) THEN json_extract(raw_data, '$.uuid') END))`);
+    db.exec('DROP TABLE sessions');
+    db.exec('ALTER TABLE sessions_new RENAME TO sessions');
+  })();
+  db.exec(schema); // index de la table reconstruite
+  logger.info('Schema migrated', { table: 'sessions', key: 'session_uuid' });
+}
+migrateSessionsKey();
 
 // Index unique ajoute apres coup : le meme identifiant commercant pouvait etre
 // enregistre plusieurs fois. Sur une base existante contenant deja des
@@ -212,7 +247,8 @@ const SESSION_COLUMNS = [
   'currency', 'currency_code',
   'nb_debit', 'nb_refund', 'nb_debit_abandonned', 'nb_reversal_debit', 'nb_reversal_refund', 'nb_trs',
   'total_amount_debit', 'total_amount_refund', 'total_amount_reversal_debit', 'total_amount_reversal_refund',
-  'status', 'full_receipt', 'raw_data'
+  'status', 'full_receipt', 'raw_data',
+  'session_uuid', 'terminal_raw'
 ];
 
 // --- Prepared statements ---
@@ -240,15 +276,20 @@ function buildTransactionUpsert() {
   );
 }
 
+// terminal_identification n'est jamais reecrit par un renvoi : il peut porter
+// le numero de serie retrouve (resolveSessionTerminal) au lieu du NLSA recu.
+function sessionUpdates(source) {
+  return SESSION_COLUMNS
+    .filter(c => c !== 'session_uuid' && c !== 'terminal_identification')
+    .map(c => `${c} = COALESCE(${source}${c}, ${c})`);
+}
+
 function buildSessionUpsert() {
   const cols = SESSION_COLUMNS.join(', ');
   const values = SESSION_COLUMNS.map(c => '@' + c).join(', ');
-  const updates = SESSION_COLUMNS
-    .filter(c => c !== 'session_number' && c !== 'terminal_identification')
-    .map(c => `${c} = COALESCE(excluded.${c}, ${c})`);
   return db.prepare(
     `INSERT INTO sessions (${cols}) VALUES (${values})
-     ON CONFLICT(session_number, terminal_identification) DO UPDATE SET ${updates.join(', ')}`
+     ON CONFLICT(session_uuid) DO UPDATE SET ${sessionUpdates('excluded.').join(', ')}`
   );
 }
 
@@ -258,9 +299,51 @@ const insertSessionPlain = db.prepare(
   `INSERT INTO sessions (${SESSION_COLUMNS.join(', ')})
    VALUES (${SESSION_COLUMNS.map(c => '@' + c).join(', ')})`
 );
-const selectSessionByKey = db.prepare(
-  'SELECT id FROM sessions WHERE session_number = ? AND terminal_identification = ?'
+const selectSessionByUuid = db.prepare('SELECT id FROM sessions WHERE session_uuid = ?');
+// ISN sans uuid (ancien format) : on retombe sur l'ancienne cle, completee du
+// commercant pour ne pas confondre deux TPE "00000000".
+const selectSessionLegacy = db.prepare(`SELECT id FROM sessions
+  WHERE session_uuid IS NULL AND session_number IS @session_number
+    AND terminal_raw IS @terminal_raw AND id_merchant IS @id_merchant
+  ORDER BY id LIMIT 1`);
+const updateSessionById = db.prepare(
+  `UPDATE sessions SET ${sessionUpdates('@').join(', ')} WHERE id = @id`
 );
+
+// --- Rapprochement IPN <-> ISN ---
+// La transaction listee par une remise ne porte pas le meme uuid que son IPN
+// (constate le 17/12/2026 sur une remise Amex) : seul transactionId est
+// commun. Avant, la remise creait donc une seconde ligne, partielle et sans
+// TPE, et le rapprochement par terminal ("00000000") echouait : "Sans IPN".
+// Desormais une transaction inconnue par son uuid fusionne dans celle de meme
+// transactionId (et meme date locale et montant), quel que soit l'ordre d'arrivee.
+const selectTxByUuid = db.prepare('SELECT session_id, serial_number, id_merchant FROM transactions WHERE uuid = ?');
+const selectTxTwin = db.prepare(`SELECT uuid FROM transactions
+  WHERE transaction_id = @tid AND uuid <> @uuid
+    AND (@dt IS NULL OR date_time IS NULL OR date_time = @dt)
+    AND (@amount IS NULL OR amount IS NULL OR amount = @amount)
+  ORDER BY (serial_number IS NULL), id LIMIT 1`);
+const linkTxToSession = db.prepare('UPDATE transactions SET session_id = ? WHERE uuid = ?');
+const sessionSerials = db.prepare(`SELECT DISTINCT serial_number FROM transactions
+  WHERE session_id = ? AND serial_number IS NOT NULL LIMIT 2`);
+const setSessionTerminal = db.prepare(
+  'UPDATE sessions SET terminal_identification = ? WHERE id = ? AND terminal_identification IS NOT ?'
+);
+
+function resolveTxUuid(mapped) {
+  if (!mapped.transaction_id || selectTxByUuid.get(mapped.uuid)) return mapped.uuid;
+  const twin = selectTxTwin.get({ tid: mapped.transaction_id, uuid: mapped.uuid, dt: mapped.date_time, amount: mapped.amount });
+  return twin ? twin.uuid : mapped.uuid;
+}
+
+// Le TPE d'une remise se lit dans ses transactions (numero de serie de
+// l'IPN), pas dans terminalIdentification (NLSA, ou zeros pour Amex). Avec un
+// seul TPE parmi les transactions listees, terminal_identification prend ce
+// numero de serie : filtres, fiche TPE et alertes le comparent a serial_number.
+function resolveSessionTerminal(sessionId) {
+  const serials = sessionSerials.all(sessionId);
+  if (serials.length === 1) setSessionTerminal.run(serials[0].serial_number, sessionId, serials[0].serial_number);
+}
 
 const insertNotificationLog = db.prepare(`
   INSERT INTO notification_log (notification_type, raw_body, source_ip, http_status, processing_notes)
@@ -422,7 +505,9 @@ function mapSession(raw) {
     total_amount_reversal_refund: num(raw.totalAmountReversalRefund),
     status: str(raw.status),
     full_receipt: str(raw.fullReceipt),
-    raw_data: JSON.stringify(raw)
+    raw_data: JSON.stringify(raw),
+    session_uuid: str(raw.uuid),
+    terminal_raw: str(raw.terminalIdentification)
   };
 }
 
@@ -435,11 +520,20 @@ const countTransactions = db.prepare('SELECT COUNT(*) AS c FROM transactions');
 // apres le lot, dans la meme transaction SQLite.
 const ingestTransactionList = db.transaction((transactions) => {
   const before = countTransactions.get().c;
+  const uuids = [];
+  const sessions = new Set();
   for (const tx of transactions) {
-    upsertTransaction.run(mapTransaction(tx));
+    const mapped = mapTransaction(tx);
+    mapped.uuid = resolveTxUuid(mapped);
+    upsertTransaction.run(mapped);
+    uuids.push(mapped.uuid);
+    const row = selectTxByUuid.get(mapped.uuid);
+    if (row && row.session_id) sessions.add(row.session_id);
   }
+  // IPN arrivee (ou rejouee) apres sa remise : le TPE de la remise devient connu.
+  sessions.forEach(resolveSessionTerminal);
   const inserted = countTransactions.get().c - before;
-  return { inserted, updated: transactions.length - inserted };
+  return { inserted, updated: transactions.length - inserted, uuids };
 });
 
 function parseList(value) {
@@ -478,24 +572,27 @@ function ingestIPN(body) {
   return { inserted, updated, total: transactions.length };
 }
 
-function ingestISN(body) {
+const ingestISN = db.transaction((body) => {
   const mapped = mapSession(body);
 
   let sessionId;
-  if (mapped.session_number !== null && mapped.terminal_identification !== null) {
-    // UPSERT et non INSERT OR REPLACE : REPLACE supprime puis reinsere la ligne,
-    // ce qui change son id a chaque renvoi de la meme remise.
+  if (mapped.session_uuid) {
     upsertSession.run(mapped);
-    const row = selectSessionByKey.get(mapped.session_number, mapped.terminal_identification);
-    sessionId = row ? row.id : null;
+    sessionId = selectSessionByUuid.get(mapped.session_uuid).id;
   } else {
-    // Sans ces deux champs la contrainte UNIQUE ne s'applique pas : on insere
-    // en signalant le probleme plutot que de creer un doublon silencieux.
-    logger.warn('Session sans sessionNumber ou terminalIdentification, deduplication impossible', {
+    logger.warn('Remise sans uuid, deduplication par numero de remise et terminal', {
       sessionNumber: mapped.session_number,
-      terminal: mapped.terminal_identification
+      terminal: mapped.terminal_raw
     });
-    sessionId = insertSessionPlain.run(mapped).lastInsertRowid;
+    const row = selectSessionLegacy.get({
+      session_number: mapped.session_number, terminal_raw: mapped.terminal_raw, id_merchant: mapped.id_merchant
+    });
+    if (row) {
+      updateSessionById.run({ ...mapped, id: row.id });
+      sessionId = row.id;
+    } else {
+      sessionId = insertSessionPlain.run(mapped).lastInsertRowid;
+    }
   }
 
   let txInserted = 0;
@@ -506,10 +603,49 @@ function ingestISN(body) {
       const res = ingestTransactionList(list);
       txInserted = res.inserted;
       txUpdated = res.updated;
+      res.uuids.forEach(uuid => linkTxToSession.run(sessionId, uuid));
     }
   }
+  resolveSessionTerminal(sessionId);
 
   return { sessionId, txInserted, txUpdated };
+});
+
+// Remises recues avant le rapprochement par transactionId : leurs transactions
+// listees ont cree des lignes partielles (uuid de l'ISN, sans TPE ni
+// commercant) a cote de l'IPN. Une seule fois : chaque ligne partielle qui a
+// une jumelle complete y est fondue (remarques comprises), puis la remise est
+// liee a ses transactions et son TPE retrouve.
+function relinkStoredSessions(force = false) {
+  if (!force && getSetting('isn_link_v1')) return;
+  const sessions = db.prepare('SELECT id, raw_data FROM sessions').all();
+  let merged = 0;
+  db.transaction(() => {
+    for (const session of sessions) {
+      let raw;
+      try { raw = JSON.parse(session.raw_data); } catch (e) { continue; }
+      const list = raw && raw.transactionList ? parseList(raw.transactionList) : [];
+      for (const tx of list) {
+        const m = mapTransaction(tx);
+        let target = m.uuid;
+        const own = selectTxByUuid.get(m.uuid);
+        const twin = m.transaction_id
+          ? selectTxTwin.get({ tid: m.transaction_id, uuid: m.uuid, dt: m.date_time, amount: m.amount }) : null;
+        if (twin && (!own || (own.serial_number === null && own.id_merchant === null))) {
+          if (own) {
+            q('UPDATE transaction_notes SET transaction_uuid = ? WHERE transaction_uuid = ?').run(twin.uuid, m.uuid);
+            q('DELETE FROM transactions WHERE uuid = ?').run(m.uuid);
+            merged++;
+          }
+          target = twin.uuid;
+        }
+        linkTxToSession.run(session.id, target);
+      }
+      resolveSessionTerminal(session.id);
+    }
+    setSetting('isn_link_v1', new Date().toISOString());
+  })();
+  if (sessions.length) logger.info('Remises rattachees a leurs transactions', { sessions: sessions.length, merged });
 }
 
 function logNotification(type, rawBody, sourceIp, httpStatus, notes) {
@@ -613,14 +749,20 @@ function buildTransactionFilters({ status, type, scheme, merchant, terminal, dat
 // quand l'ISN n'a pas transmis first/lastTransactionAppliLocalTime) : sans lui,
 // la colonne "Remise" restait vide alors que l'ouverture de la remise, elle,
 // listait bien ses transactions.
+// Remise d'une transaction : celle qui la liste (session_id), sinon une remise
+// du TPE couvrant sa date parmi celles qui ne listent pas leurs transactions
+// (sans quoi la remise Amex d'un TPE s'attribuerait ses ventes CB).
 const SESSION_LOOKUP = `
-  LEFT JOIN sessions s ON s.id = (
-    SELECT s2.id FROM visible_sessions s2
-    WHERE s2.terminal_identification IN (t.serial_number, t.pos_alias)
-      AND t.date_time >= COALESCE(s2.first_transaction_time, substr(s2.session_date_time, 1, 8) || '000000')
-      AND t.date_time <= COALESCE(s2.last_transaction_time, substr(s2.session_date_time, 1, 8) || '235959')
-    ORDER BY s2.session_date_time DESC, s2.id DESC
-    LIMIT 1
+  LEFT JOIN sessions s ON s.id = COALESCE(
+    (SELECT s1.id FROM visible_sessions s1 WHERE s1.id = t.session_id),
+    (SELECT s2.id FROM visible_sessions s2
+     WHERE t.session_id IS NULL
+       AND s2.terminal_identification IN (t.serial_number, t.pos_alias)
+       AND t.date_time >= COALESCE(s2.first_transaction_time, substr(s2.session_date_time, 1, 8) || '000000')
+       AND t.date_time <= COALESCE(s2.last_transaction_time, substr(s2.session_date_time, 1, 8) || '235959')
+       AND NOT EXISTS (SELECT 1 FROM transactions tl WHERE tl.session_id = s2.id)
+     ORDER BY s2.session_date_time DESC, s2.id DESC
+     LIMIT 1)
   )`;
 
 function getTransactions({ page = 1, limit = 50, status, type, scheme, merchant, terminal, dateFrom, dateTo, search, sortBy, sortDir = 'desc' } = {}) {
@@ -665,12 +807,11 @@ function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
 
   if (splitByApp) {
     rows.forEach(session => {
-      if (!session.terminal_identification) {
+      const scope = sessionTxScope(session);
+      if (!scope) {
         session.applications = [];
         return;
       }
-      const term = buildSessionTerminalClause(session.terminal_identification);
-      const time = buildSessionTimeRange(session);
 
       session.applications = q(`
         SELECT
@@ -679,11 +820,10 @@ function getSessions({ page = 1, limit = 50, splitByApp = false } = {}) {
           SUM(${DEBIT_AMOUNT}) as total_debit,
           SUM(${REFUND_AMOUNT}) as total_refund
         FROM visible_transactions
-        WHERE ${term.clause}
-          ${time.clause}
+        WHERE ${scope.clause}
         GROUP BY scheme
         ORDER BY scheme
-      `).all({ ...term.params, ...time.params });
+      `).all(scope.params);
     });
   }
 
@@ -713,19 +853,17 @@ function getSession(id) {
 function reconcileSession(session) {
   const isnDebit = session.total_amount_debit;
   const isnRefund = session.total_amount_refund;
-  if (!session.terminal_identification || (isnDebit == null && isnRefund == null)) {
+  const scope = sessionTxScope(session);
+  if (!scope || (isnDebit == null && isnRefund == null)) {
     return { status: 'inconnu' };
   }
-  const term = buildSessionTerminalClause(session.terminal_identification);
-  const time = buildSessionTimeRange(session);
   const row = q(`
     SELECT COUNT(*) AS tx_count,
            COALESCE(SUM(${DEBIT_AMOUNT}), 0) AS debit,
            COALESCE(SUM(${REFUND_AMOUNT}), 0) AS refund
     FROM visible_transactions
-    WHERE ${term.clause}
-      ${time.clause}
-  `).get({ ...term.params, ...time.params });
+    WHERE ${scope.clause}
+  `).get(scope.params);
 
   const debitGap = isnDebit == null ? 0 : isnDebit - row.debit;
   const refundGap = isnRefund == null ? 0 : isnRefund - row.refund;
@@ -735,12 +873,27 @@ function reconcileSession(session) {
 
   return {
     status,
+    linked: scope.linked,
     tx_count: row.tx_count,
     debit: row.debit,
     refund: row.refund,
     debit_gap: debitGap,
     refund_gap: refundGap
   };
+}
+
+// Transactions d'une remise : celles qu'elle liste (transactionList, lien
+// session_id) ; a defaut (remise sans liste, anterieure au lien), celles du
+// TPE dans sa plage horaire comme avant.
+const hasLinkedTx = db.prepare('SELECT 1 FROM transactions WHERE session_id = ? LIMIT 1');
+function sessionTxScope(session) {
+  if (session.id != null && hasLinkedTx.get(session.id)) {
+    return { clause: 'session_id = @sessionId', params: { sessionId: session.id }, linked: true };
+  }
+  if (!session.terminal_identification) return null;
+  const term = buildSessionTerminalClause(session.terminal_identification);
+  const time = buildSessionTimeRange(session);
+  return { clause: `${term.clause} ${time.clause}`, params: { ...term.params, ...time.params }, linked: false };
 }
 
 function buildSessionTerminalClause(termId) {
@@ -763,20 +916,17 @@ function buildSessionTimeRange(session) {
 
 function getSessionTransactions(id) {
   const session = db.prepare('SELECT * FROM visible_sessions WHERE id = ?').get(id);
-  if (!session || !session.terminal_identification) return [];
-
-  const term = buildSessionTerminalClause(session.terminal_identification);
-  const time = buildSessionTimeRange(session);
+  const scope = session ? sessionTxScope(session) : null;
+  if (!scope) return [];
 
   return q(`
     SELECT uuid, date_time, amount, tips_amount, transaction_type, transaction_status,
            transaction_detailed_status, scheme, mean_of_payment, input_mode,
            serial_number, model, pos_alias, merchant, authorisation_number
     FROM visible_transactions
-    WHERE ${term.clause}
-      ${time.clause}
+    WHERE ${scope.clause}
     ORDER BY date_time ASC
-  `).all({ ...term.params, ...time.params });
+  `).all(scope.params);
 }
 
 // --- Sens des montants ---
@@ -1273,8 +1423,11 @@ function recentSessionIssues(days = 3) {
     // "Sans IPN" d'un TPE dont aucune transaction n'est connue : c'est le
     // rapprochement NLSA -> numero de serie / alias qui echoue, pas des IPN
     // perdues. Sans ce garde-fou, chaque remise enverrait une alerte.
+    // Une remise qui liste ses transactions sans qu'aucune IPN ne soit connue
+    // signale, elle, de vraies IPN manquantes.
     .filter(r => r.reconciliation.status === 'ecart' ||
-      (r.reconciliation.status === 'absent' && terminalKnown(r.session.terminal_identification)))
+      (r.reconciliation.status === 'absent' &&
+        (r.reconciliation.linked || terminalKnown(r.session.terminal_identification))))
     .map(({ session: s, reconciliation }) => ({
       id: s.id, session_number: s.session_number, terminal_identification: s.terminal_identification,
       session_date_time: s.session_date_time, reconciliation
@@ -1634,6 +1787,8 @@ function close() {
   }
 }
 
+relinkStoredSessions();
+
 module.exports = {
   ingestIPN,
   ingestISN,
@@ -1668,6 +1823,7 @@ module.exports = {
   getTerminalDetail,
   getViewPreferences,
   setViewPreferences,
+  relinkStoredSessions,
   listTransactionNotes,
   addTransactionNote,
   deleteTransactionNote,

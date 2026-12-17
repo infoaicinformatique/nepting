@@ -219,6 +219,23 @@ periode. Export CSV genere dans le navigateur, memes lignes que l'ecran
 
 ## Points a connaitre avant de modifier
 
+**Remises (ISN) et transactions (IPN).** La transaction listee par une remise
+ne porte pas le meme `uuid` que son IPN : seul `transactionId` (avec la date
+locale et le montant) est commun. `ingestTransactionList` fond donc une
+transaction inconnue par son uuid dans celle de meme `transactionId`
+(`resolveTxUuid`), quel que soit l'ordre d'arrivee, et l'ISN lie ses
+transactions a la remise (`transactions.session_id`). Le rapprochement
+(Ecart / Sans IPN), la liste des transactions d'une remise et la colonne
+Remise passent par ce lien ; a defaut (remise sans liste), par le TPE et la
+plage horaire comme avant. `terminalIdentification` (NLSA, ou `"00000000"`
+pour Amex) est garde dans `terminal_raw` ; `terminal_identification` prend le
+numero de serie retrouve via les transactions liees (`resolveSessionTerminal`).
+Les remises sont dedoublonnees par l'uuid de l'ISN (`session_uuid`) : l'ancienne
+cle UNIQUE(session_number, terminal_identification) ecrasait deux remises
+Amex "00000000" de meme numero (table reconstruite une fois au demarrage,
+ids conserves, puis `relinkStoredSessions` fond les lignes partielles deja
+creees).
+
 - **Le dashboard ne montre que les commercants declares** (page Configuration,
   table `merchants`). Toutes les lectures passent par les vues TEMP
   `visible_transactions` / `visible_sessions` de database.js ; l'ingestion
@@ -357,7 +374,7 @@ explicitement.
 | `backup` | derniere sauvegarde en echec, vieille de plus de 26 h, ou absente apres 1 h de fonctionnement |
 | `disk` | espace libre sous `ALERT_DISK_MIN_FREE_MB` |
 | `remise_manquante:<NLSA>` | apres `ALERT_SESSION_HOUR` (9 h), un TPE a des ventes acceptees de la veille ou avant, posterieures a la fin de sa derniere remise ; seuls les TPE ayant deja envoye une remise sont surveilles (`terminalsMissingSession`) |
-| `remise_ecart:<id>` | remise recue ces 3 derniers jours en Ecart ou Sans IPN (`recentSessionIssues`) ; un "Sans IPN" dont le NLSA ne correspond a aucune transaction connue est ignore (rapprochement NLSA impossible, pas d'IPN perdue) |
+| `remise_ecart:<id>` | remise recue ces 3 derniers jours en Ecart ou Sans IPN (`recentSessionIssues`) ; un "Sans IPN" n'est signale que si la remise liste ses transactions (IPN reellement absentes) ou si son TPE a des transactions connues |
 | `tpe_silence:<serie>` | TPE actif ces 14 jours sans transaction depuis `ALERT_TERMINAL_SILENCE_HOURS` pendant la plage d'activite ; 0 = desactivee |
 
 Les alertes par TPE ou par remise ont une cle par objet et un titre qui le
@@ -578,11 +595,13 @@ fiche d'un commercant hors perimetre (404), reglages admin, theme sombre.
   `ALERT_TERMINAL_SILENCE_HOURS=0`) : avec une activite TPE encore
   irreguliere, elles sonneraient en permanence. A activer quand les TPE
   seront en service regulier (par TPE : 3 a 4 h conseillees).
-- **Rapprochement remise / TPE par NLSA a confirmer** : aucune vraie ISN
-  recue a ce jour (activation demandee a Nepting en decembre 2026). Si le
-  `terminalIdentification` ne correspond ni au numero de serie ni a l'alias,
-  les badges Ecart / Sans IPN et l'alerte remise manquante ne pourront pas
-  rapprocher : a verifier sur les premieres remises.
+- **Rapprochement remise / transactions (regle depuis le 17/12/2026)** :
+  la premiere vraie ISN (remise Amex) a montre que `terminalIdentification`
+  vaut `"00000000"` et que la transaction listee porte un autre `uuid` que
+  son IPN. Le rapprochement se fait donc par `transactionId` (voir "Points a
+  connaitre"). A surveiller : remise CB (NLSA reel ?) et remise dont la
+  `transactionList` serait incomplete (le rapprochement ne compte que les
+  transactions listees).
 - **Couverture de tests partielle.** `app/test` couvre les regles critiques de
   database.js, precise-json.js et monitoring.js ; server.js (auth, sessions,
   rate limit) reste couvert par `smoke-test.sh` seulement.
