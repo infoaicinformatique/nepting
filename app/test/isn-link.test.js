@@ -73,3 +73,9 @@ test('transactionId identique mais montant different : pas de fusion', () => {
   const r = db.ingestISN(isn('sess-c', 5, [listed('isn-c', '777', { dateTime: '20261214100000' })]));
   assert.equal(r.txInserted, 1);
 });
+
+test('deux IPN completes de meme transactionId : jamais fondues', () => {
+  db.ingestIPN({ transactionList: [ipn('ipn-e1', '888', { dateTime: '20261212100000' })] });
+  const r = db.ingestIPN({ transactionList: [ipn('ipn-e2', '888', { dateTime: '20261212100000' })] });
+  assert.equal(r.inserted, 1);
+});
