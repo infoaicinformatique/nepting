@@ -51,8 +51,11 @@ function req(method, path, { headers = {}, body, cookie } = {}) {
 // transactions de test portent celui-ci, declare apres le login.
 const MERCHANT = '72166099212525217';
 
+// transactionId distinct par transaction, comme chez Nepting : l'ISN est
+// rapproche de l'IPN par cet identifiant.
+let nextTransactionId = 1;
 const tx = (uuid, extra = {}) => ({
-  uuid, idMerchant: MERCHANT, transactionId: 1, amount: 1234, dateTime: '20260902120000',
+  uuid, idMerchant: MERCHANT, transactionId: nextTransactionId++, amount: 1234, dateTime: '20260902120000',
   transactionStatus: 'ACCEPTED', transactionType: 'DEBIT', serialNumber: 'SN1',
   merchant: 'Brasserie', scheme: 'CB', ...extra
 });

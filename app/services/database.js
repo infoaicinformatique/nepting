@@ -316,12 +316,15 @@ const updateSessionById = db.prepare(
 // commun. Avant, la remise creait donc une seconde ligne, partielle et sans
 // TPE, et le rapprochement par terminal ("00000000") echouait : "Sans IPN".
 // Desormais une transaction inconnue par son uuid fusionne dans celle de meme
-// transactionId (et meme date locale et montant), quel que soit l'ordre d'arrivee.
+// transactionId (et meme date locale et montant), quel que soit l'ordre
+// d'arrivee. L'une des deux doit etre la ligne partielle de la remise (sans
+// TPE) : deux IPN completes ne sont jamais fondues l'une dans l'autre.
 const selectTxByUuid = db.prepare('SELECT session_id, serial_number, id_merchant FROM transactions WHERE uuid = ?');
 const selectTxTwin = db.prepare(`SELECT uuid FROM transactions
   WHERE transaction_id = @tid AND uuid <> @uuid
     AND (@dt IS NULL OR date_time IS NULL OR date_time = @dt)
     AND (@amount IS NULL OR amount IS NULL OR amount = @amount)
+    AND (@serial IS NULL OR serial_number IS NULL)
   ORDER BY (serial_number IS NULL), id LIMIT 1`);
 const linkTxToSession = db.prepare('UPDATE transactions SET session_id = ? WHERE uuid = ?');
 const sessionSerials = db.prepare(`SELECT DISTINCT serial_number FROM transactions
@@ -332,7 +335,7 @@ const setSessionTerminal = db.prepare(
 
 function resolveTxUuid(mapped) {
   if (!mapped.transaction_id || selectTxByUuid.get(mapped.uuid)) return mapped.uuid;
-  const twin = selectTxTwin.get({ tid: mapped.transaction_id, uuid: mapped.uuid, dt: mapped.date_time, amount: mapped.amount });
+  const twin = selectTxTwin.get({ tid: mapped.transaction_id, uuid: mapped.uuid, dt: mapped.date_time, amount: mapped.amount, serial: mapped.serial_number });
   return twin ? twin.uuid : mapped.uuid;
 }
 
@@ -630,7 +633,7 @@ function relinkStoredSessions(force = false) {
         let target = m.uuid;
         const own = selectTxByUuid.get(m.uuid);
         const twin = m.transaction_id
-          ? selectTxTwin.get({ tid: m.transaction_id, uuid: m.uuid, dt: m.date_time, amount: m.amount }) : null;
+          ? selectTxTwin.get({ tid: m.transaction_id, uuid: m.uuid, dt: m.date_time, amount: m.amount, serial: m.serial_number }) : null;
         if (twin && (!own || (own.serial_number === null && own.id_merchant === null))) {
           if (own) {
             q('UPDATE transaction_notes SET transaction_uuid = ? WHERE transaction_uuid = ?').run(twin.uuid, m.uuid);
