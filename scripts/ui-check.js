@@ -79,7 +79,7 @@ const ROUTES = {
     sessions: [{
       id: 7, session_number: 184, terminal_identification: 'SN1', session_date_time: '20260902020000',
       first_transaction_time: '20260902081500', last_transaction_time: '20260902121000',
-      merchant_name: 'Brasserie', nb_trs: 4, total_amount_debit: 7755, total_amount_refund: 0,
+      merchant_name: '2583', merchant_label: 'Brasserie', nb_trs: 4, total_amount_debit: 7755, total_amount_refund: 0,
       status: 'CLOSED', currency: 'EUR',
       reconciliation: { status: 'ecart', tx_count: 3, debit: 6465, refund: 0, debit_gap: 1290, refund_gap: 0 }
     }],
@@ -451,6 +451,12 @@ setTimeout(() => {
           check('la ligne annonce qu\'elle s\'ouvre',
             !!sessRows[0].getAttribute('title') && !!sessRows[0].querySelector('td.row-open'),
             sessRows[0].getAttribute('title'));
+          // ISN : merchantName est un identifiant court, merchantLabel le nom ;
+          // TPE suivi de son NLPA (echappe) comme dans les transactions.
+          check('remise : nom du commercant plutot que son identifiant',
+            sessRows[0].textContent.includes('Brasserie') && !sessRows[0].textContent.includes('2583'));
+          check('remise : TPE suivi du NLPA entre parentheses, echappe',
+            sessRows[0].textContent.includes('SN1 (<s>008)') && !sessRows[0].querySelector('s'));
           check('le compteur de transactions est presente comme une action',
             !!$('#sessBody .tx-count'), ($('#sessBody .tx-count') || {}).textContent);
           check('remise en ecart signalee dans la ligne', !!sessRows[0].querySelector('.recon-badge'),
