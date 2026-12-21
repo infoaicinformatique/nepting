@@ -373,7 +373,7 @@ explicitement.
 | `silence` | aucune notification acceptee depuis `ALERT_SILENCE_HOURS` dans la plage d'activite (compte depuis l'ouverture du jour) |
 | `backup` | derniere sauvegarde en echec, vieille de plus de 26 h, ou absente apres 1 h de fonctionnement |
 | `disk` | espace libre sous `ALERT_DISK_MIN_FREE_MB` |
-| `remise_manquante:<NLSA>` | apres `ALERT_SESSION_HOUR` (9 h), un TPE a des ventes acceptees de la veille ou avant, posterieures a la fin de sa derniere remise ; seuls les TPE ayant deja envoye une remise sont surveilles (`terminalsMissingSession`) |
+| `remise_manquante:<NLSA>` | apres `ALERT_SESSION_HOUR` (9 h), un TPE a des ventes acceptees de la veille ou avant, posterieures a la fin de sa derniere remise et rattachees a aucune (une remise multi-TPE "00000000" couvre chaque TPE par ses transactions listees) ; seuls les TPE ayant deja envoye une remise sont surveilles (`terminalsMissingSession`) |
 | `remise_ecart:<id>` | remise recue ces 3 derniers jours en Ecart ou Sans IPN (`recentSessionIssues`) ; un "Sans IPN" n'est signale que si la remise liste ses transactions (IPN reellement absentes) ou si son TPE a des transactions connues |
 | `tpe_silence:<serie>` | TPE actif ces 14 jours sans transaction depuis `ALERT_TERMINAL_SILENCE_HOURS` pendant la plage d'activite ; 0 = desactivee |
 

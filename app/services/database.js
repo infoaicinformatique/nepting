@@ -1390,14 +1390,27 @@ function lastAcceptedNotificationMillis() {
 // buildSessionTimeRange). `cutoff` (AAAAMMJJHHMMSS, heure locale) : seules
 // les transactions anterieures comptent, celles du jour n'ont pas encore eu
 // le temps d'etre remises.
+// Avant, la couverture ne se lisait que dans terminal_identification de la
+// remise. Or une remise ISN ("00000000") qui liste les transactions de
+// plusieurs TPE d'un meme contrat ne prend le numero d'aucun
+// (resolveSessionTerminal exige un TPE unique) : ces TPE restaient "sans
+// remise" et l'alerte sonnait chaque matin alors que la telecollecte etait
+// faite. Desormais une transaction rattachee a une remise (session_id) couvre
+// son TPE jusqu'a elle et ne compte jamais comme manquante.
 function terminalsMissingSession(cutoff) {
   return q(`
     WITH cov AS (
-      SELECT terminal_identification AS term,
-             MAX(COALESCE(last_transaction_time, substr(session_date_time, 1, 8) || '235959')) AS covered_to
-      FROM visible_sessions
-      WHERE terminal_identification IS NOT NULL
-      GROUP BY terminal_identification
+      SELECT term, MAX(covered_to) AS covered_to FROM (
+        SELECT terminal_identification AS term,
+               COALESCE(last_transaction_time, substr(session_date_time, 1, 8) || '235959') AS covered_to
+        FROM visible_sessions
+        WHERE terminal_identification IS NOT NULL
+        UNION ALL
+        SELECT serial_number AS term, date_time AS covered_to
+        FROM visible_transactions
+        WHERE session_id IS NOT NULL AND serial_number IS NOT NULL AND date_time IS NOT NULL
+      )
+      GROUP BY term
     )
     SELECT cov.term AS term, cov.covered_to AS covered_to,
            MAX(t.serial_number) AS serial_number, MAX(t.pos_alias) AS pos_alias, MAX(t.nlpa) AS nlpa,
@@ -1406,6 +1419,7 @@ function terminalsMissingSession(cutoff) {
     FROM cov JOIN visible_transactions t ON (t.serial_number = cov.term OR t.pos_alias = cov.term)
     WHERE t.transaction_status = 'ACCEPTED'
       AND NOT ${IS_NON_FINANCIAL}
+      AND t.session_id IS NULL
       AND t.date_time > cov.covered_to
       AND t.date_time < @cutoff
     GROUP BY cov.term

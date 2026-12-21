@@ -79,3 +79,39 @@ test('deux IPN completes de meme transactionId : jamais fondues', () => {
   const r = db.ingestIPN({ transactionList: [ipn('ipn-e2', '888', { dateTime: '20261212100000' })] });
   assert.equal(r.inserted, 1);
 });
+
+// Cas reel du 21/12/2026 : une remise "00000000" liste les ventes de deux
+// TPE du meme commercant. Elle ne prend le numero d'aucun, et l'alerte
+// "Remise manquante" sonnait pour les deux alors que la telecollecte etait
+// faite.
+test('remise multi-TPE : ses transactions couvrent chaque TPE, l\'oubli seul ressort', () => {
+  const dt = { dateTime: '20261218120000' };
+  // Remises anterieures : les deux TPE sont surveilles.
+  db.ingestIPN({ transactionList: [
+    ipn('m1-old', '5101', { serialNumber: 'S-1', dateTime: '20261217100000' }),
+    ipn('m2-old', '5102', { serialNumber: 'S-2', dateTime: '20261217100000' })
+  ] });
+  db.ingestISN(isn('sess-m1', 50, [listed('l-m1-old', '5101', { dateTime: '20261217100000' })]));
+  db.ingestISN(isn('sess-m2', 51, [listed('l-m2-old', '5102', { dateTime: '20261217100000' })]));
+
+  db.ingestIPN({ transactionList: [
+    ipn('m1-new', '5201', { serialNumber: 'S-1', ...dt }),
+    ipn('m2-new', '5202', { serialNumber: 'S-2', ...dt }),
+    // vente de S-2 posterieure a la remise : vraiment manquante
+    ipn('m2-lost', '5203', { serialNumber: 'S-2', dateTime: '20261218150000', amount: 990 })
+  ] });
+  const missingFor = () => db.terminalsMissingSession('20261219000000')
+    .filter(r => r.term === 'S-1' || r.term === 'S-2');
+  assert.deepEqual(missingFor().map(r => r.term), ['S-1', 'S-2'], 'avant la remise');
+
+  const r = db.ingestISN(isn('sess-multi', 60, [
+    listed('l-m1-new', '5201', dt), listed('l-m2-new', '5202', dt)
+  ], { firstTransactionAppliLocalTime: '20261218120000', lastTransactionAppliLocalTime: '20261218120000' }));
+  assert.equal(r.txInserted, 0);
+  assert.equal(db.getSession(r.sessionId).terminal_identification, '00000000', 'plusieurs TPE : numero non choisi');
+
+  const rows = missingFor();
+  assert.deepEqual(rows.map(x => x.term), ['S-2']);
+  assert.equal(rows[0].tx_count, 1);
+  assert.equal(rows[0].debit, 990);
+});
