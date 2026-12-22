@@ -1397,33 +1397,50 @@ function lastAcceptedNotificationMillis() {
 // remise" et l'alerte sonnait chaque matin alors que la telecollecte etait
 // faite. Desormais une transaction rattachee a une remise (session_id) couvre
 // son TPE jusqu'a elle et ne compte jamais comme manquante.
+// Performance : la jointure `serial_number = term OR pos_alias = term` sur une
+// couverture non materialisee balayait toute la table pour chaque TPE (23 s
+// sur 60 000 transactions, bien plus une fois la couverture par session_id
+// ajoutee). better-sqlite3 etant synchrone, le controle des alertes bloquait
+// alors le serveur au-dela des 4 s de n8n : remises en timeout, rejouees par
+// Nepting. Desormais la couverture est materialisee (quelques lignes) et les
+// transactions en retard se lisent par egalite sur les index
+// (serial_number, date_time) et (pos_alias, date_time), sans OR.
 function terminalsMissingSession(cutoff) {
   return q(`
-    WITH cov AS (
+    WITH cov AS MATERIALIZED (
       SELECT term, MAX(covered_to) AS covered_to FROM (
         SELECT terminal_identification AS term,
-               COALESCE(last_transaction_time, substr(session_date_time, 1, 8) || '235959') AS covered_to
+               MAX(COALESCE(last_transaction_time, substr(session_date_time, 1, 8) || '235959')) AS covered_to
         FROM visible_sessions
         WHERE terminal_identification IS NOT NULL
+        GROUP BY terminal_identification
         UNION ALL
-        SELECT serial_number AS term, date_time AS covered_to
+        SELECT serial_number AS term, MAX(date_time) AS covered_to
         FROM visible_transactions
-        WHERE session_id IS NOT NULL AND serial_number IS NOT NULL AND date_time IS NOT NULL
+        WHERE session_id IS NOT NULL AND serial_number IS NOT NULL
+        GROUP BY serial_number
       )
       GROUP BY term
+    ),
+    late AS (
+      SELECT cov.term AS term, cov.covered_to AS covered_to, t.id AS id
+      FROM cov JOIN visible_transactions t
+        ON t.serial_number = cov.term AND t.date_time > cov.covered_to AND t.date_time < @cutoff
+      UNION
+      SELECT cov.term, cov.covered_to, t.id
+      FROM cov JOIN visible_transactions t
+        ON t.pos_alias = cov.term AND t.date_time > cov.covered_to AND t.date_time < @cutoff
     )
-    SELECT cov.term AS term, cov.covered_to AS covered_to,
+    SELECT late.term AS term, late.covered_to AS covered_to,
            MAX(t.serial_number) AS serial_number, MAX(t.pos_alias) AS pos_alias, MAX(t.nlpa) AS nlpa,
            COUNT(*) AS tx_count, MIN(t.date_time) AS first_tx,
            COALESCE(SUM(${DEBIT_AMOUNT}), 0) AS debit
-    FROM cov JOIN visible_transactions t ON (t.serial_number = cov.term OR t.pos_alias = cov.term)
+    FROM late JOIN transactions t ON t.id = late.id
     WHERE t.transaction_status = 'ACCEPTED'
       AND NOT ${IS_NON_FINANCIAL}
       AND t.session_id IS NULL
-      AND t.date_time > cov.covered_to
-      AND t.date_time < @cutoff
-    GROUP BY cov.term
-    ORDER BY cov.term
+    GROUP BY late.term
+    ORDER BY late.term
   `).all({ cutoff });
 }
 
