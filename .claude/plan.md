@@ -230,6 +230,12 @@ Remise passent par ce lien ; a defaut (remise sans liste), par le TPE et la
 plage horaire comme avant. `terminalIdentification` (NLSA, ou `"00000000"`
 pour Amex) est garde dans `terminal_raw` ; `terminal_identification` prend le
 numero de serie retrouve via les transactions liees (`resolveSessionTerminal`).
+Les tentatives DCC en erreur listees par une remise Planet Payment arrivent
+avec `dateTime = "19700101000000"` : `terminalDateTime` reconstitue alors la
+date locale depuis `systemDateTimeIso` (fuseau du conteneur), sans ecraser
+la date d'une IPN deja connue ni la comparer pour la fusion (quelques
+secondes d'ecart) ; les lignes deja en base au 01/01/1970 sont corrigees au
+demarrage (`fixEpochTransactionDates`).
 Les remises sont dedoublonnees par l'uuid de l'ISN (`session_uuid`) : l'ancienne
 cle UNIQUE(session_number, terminal_identification) ecrasait deux remises
 Amex "00000000" de meme numero (table reconstruite une fois au demarrage,

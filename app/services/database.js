@@ -87,6 +87,25 @@ try {
 // (vide en production au 04/12/2026).
 db.exec('DROP TABLE IF EXISTS servers');
 
+// Transactions deja enregistrees au 01/01/1970 (dateTime a l'epoque, voir
+// terminalDateTime) : leur date est reconstituee une fois depuis
+// systemDateTimeIso. Idempotent : une ligne corrigee ne ressort plus.
+function fixEpochTransactionDates() {
+  const rows = db.prepare(`SELECT id, system_date_time_iso FROM transactions
+    WHERE date_time LIKE '1970%' AND system_date_time_iso IS NOT NULL`).all();
+  if (rows.length === 0) return;
+  const update = db.prepare('UPDATE transactions SET date_time = ? WHERE id = ?');
+  let fixed = 0;
+  db.transaction(() => {
+    for (const r of rows) {
+      const dt = isoToNeptingLocal(r.system_date_time_iso);
+      if (dt) { update.run(dt, r.id); fixed++; }
+    }
+  })();
+  logger.info('Dates 1970 reconstituees', { fixed });
+}
+fixEpochTransactionDates();
+
 // --- Perimetre visible : commercants declares dans Configuration ---
 // Avant, le dashboard montrait toutes les transactions recues, quel que soit
 // le commercant : un TPE raccorde par erreur au webhook, ou un commercant de
@@ -333,9 +352,11 @@ const setSessionTerminal = db.prepare(
   'UPDATE sessions SET terminal_identification = ? WHERE id = ? AND terminal_identification IS NOT ?'
 );
 
-function resolveTxUuid(mapped) {
+// dateKnown = false : date reconstituee depuis systemDateTimeIso, elle peut
+// differer de quelques secondes de celle du terminal ; on ne la compare pas.
+function resolveTxUuid(mapped, dateKnown = true) {
   if (!mapped.transaction_id || selectTxByUuid.get(mapped.uuid)) return mapped.uuid;
-  const twin = selectTxTwin.get({ tid: mapped.transaction_id, uuid: mapped.uuid, dt: mapped.date_time, amount: mapped.amount, serial: mapped.serial_number });
+  const twin = selectTxTwin.get({ tid: mapped.transaction_id, uuid: mapped.uuid, dt: dateKnown ? mapped.date_time : null, amount: mapped.amount, serial: mapped.serial_number });
   return twin ? twin.uuid : mapped.uuid;
 }
 
@@ -417,6 +438,29 @@ function ticketNlpa(ticket) {
   return m ? m[1] : null;
 }
 
+// Date locale du terminal. Les tentatives DCC en erreur listees par une remise
+// Planet Payment arrivent avec dateTime = "19700101000000" (constate le
+// 24/12/2026, remise de 0 EUR, 17 transactions) : avant, elles etaient
+// enregistrees au 01/01/1970. Desormais une date absente ou a l'epoque est
+// reconstituee depuis systemDateTimeIso (UTC), convertie dans le fuseau du
+// serveur, qui est celui des TPE (voir CLAUDE.md).
+function isBlankNeptingDate(v) {
+  return v === undefined || v === null || v === '' || String(v).startsWith('1970');
+}
+
+function isoToNeptingLocal(iso) {
+  if (typeof iso !== 'string' || iso === '') return null;
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return null;
+  const p = n => String(n).padStart(2, '0');
+  return localDayPrefix(d) + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
+
+function terminalDateTime(raw) {
+  if (!isBlankNeptingDate(raw.dateTime)) return str(raw.dateTime);
+  return isoToNeptingLocal(raw.systemDateTimeIso) ?? str(raw.dateTime);
+}
+
 function mapTransaction(raw) {
   let uuid = str(raw.uuid);
   if (!uuid) {
@@ -458,7 +502,7 @@ function mapTransaction(raw) {
     terminal_manufacturer_id: str(raw.terminalManufacturerID),
     application_name: str(raw.applicationName),
     cashier_id: str(raw.cashierId),
-    date_time: str(raw.dateTime),
+    date_time: terminalDateTime(raw),
     date_time_gmt: str(raw.dateTimeGMT),
     system_date_time_iso: str(raw.systemDateTimeIso),
     brand_label: str(raw.brandLabel),
@@ -517,6 +561,7 @@ function mapSession(raw) {
 // --- Ingestion ---
 
 const countTransactions = db.prepare('SELECT COUNT(*) AS c FROM transactions');
+const selectTxDate = db.prepare('SELECT date_time FROM transactions WHERE uuid = ?');
 
 // Un upsert ne permet pas de distinguer insertion et mise a jour ligne a ligne
 // (changes vaut 1 dans les deux cas) : on compare le nombre de lignes avant et
@@ -527,7 +572,13 @@ const ingestTransactionList = db.transaction((transactions) => {
   const sessions = new Set();
   for (const tx of transactions) {
     const mapped = mapTransaction(tx);
-    mapped.uuid = resolveTxUuid(mapped);
+    const dateKnown = !isBlankNeptingDate(tx.dateTime);
+    mapped.uuid = resolveTxUuid(mapped, dateKnown);
+    // Une date reconstituee n'ecrase jamais la date du terminal deja connue.
+    if (!dateKnown) {
+      const cur = selectTxDate.get(mapped.uuid);
+      if (cur && !isBlankNeptingDate(cur.date_time)) mapped.date_time = null;
+    }
     upsertTransaction.run(mapped);
     uuids.push(mapped.uuid);
     const row = selectTxByUuid.get(mapped.uuid);
@@ -633,7 +684,7 @@ function relinkStoredSessions(force = false) {
         let target = m.uuid;
         const own = selectTxByUuid.get(m.uuid);
         const twin = m.transaction_id
-          ? selectTxTwin.get({ tid: m.transaction_id, uuid: m.uuid, dt: m.date_time, amount: m.amount, serial: m.serial_number }) : null;
+          ? selectTxTwin.get({ tid: m.transaction_id, uuid: m.uuid, dt: isBlankNeptingDate(tx.dateTime) ? null : m.date_time, amount: m.amount, serial: m.serial_number }) : null;
         if (twin && (!own || (own.serial_number === null && own.id_merchant === null))) {
           if (own) {
             q('UPDATE transaction_notes SET transaction_uuid = ? WHERE transaction_uuid = ?').run(twin.uuid, m.uuid);
