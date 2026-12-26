@@ -60,6 +60,14 @@ $cb = $gina['lines'][1];
 check('sommes de la fusion', $cb['count'] === 3 && $cb['net'] === 4500 && $cb['tips'] === 200 && $cb['parts'] === ['CB contact', 'VISA sans contact']);
 check('sous-total du commercant', $gina['sub']['net'] === 11000 && $gina['sub']['count'] === 5);
 check('total repris du serveur', $r['totals']['net'] === 20000 && $r['totals']['refused'] === 1);
+// Fusions du favori reglees par le destinataire : elles remplacent celles
+// par defaut ; une liste vide laisse chaque contrat a part.
+$own = [['name' => 'Toutes cartes', 'schemes' => ['CB', 'VISA', 'AMEX'], 'modes' => ['CONTACT', 'SANS_CONTACT']]];
+$ownLines = RB::build($data, $own)['groups'][0]['lines'];
+check('fusions du destinataire', array_column($ownLines, 'label') === ['Toutes cartes', 'CB piste']
+	&& $ownLines[0]['net'] === 10500 && $ownLines[0]['merged'] === true, implode(' | ', array_column($ownLines, 'label')));
+$noneLines = RB::build($data, [])['groups'][0]['lines'];
+check('favori sans fusion', count($noneLines) === 4 && !in_array(true, array_column($noneLines, 'merged'), true));
 $html = RB::html($r, $p, 'Jean <x>', 'https://nc/apps/nepting/');
 check('echappement HTML', !str_contains($html, '<b>Gina') && str_contains($html, '&lt;b&gt;Gina') && str_contains($html, 'Jean &lt;x&gt;'));
 check('montants en euros', str_contains($html, "200,00\u{00A0}€") && str_contains($html, "45,00\u{00A0}€"));

@@ -6,9 +6,9 @@ namespace OCA\Nepting\Service;
 
 /**
  * Contenu du rapport quotidien : la vue "favori" de la rubrique Ventilations
- * (par commercant, service de 06:30 la veille a 06:30, CB / Visa /
- * Mastercard et Amex fusionnes), recalculee cote serveur a partir de
- * /api/stats/breakdown.
+ * (par commercant, service de 06:30 la veille a 06:30, fusions du favori du
+ * destinataire, par defaut CB / Visa / Mastercard et Amex), recalculee cote
+ * serveur a partir de /api/stats/breakdown.
  *
  * Aucune dependance a Nextcloud : la periode, les fusions et le rendu se
  * verifient en PHP seul (voir scripts/report-check.php). Les fusions et les
@@ -18,7 +18,7 @@ namespace OCA\Nepting\Service;
 class ReportBuilder {
 	public const TIMEZONE = 'Europe/Paris';
 
-	/** Fusions du favori (BD_FAVORITE dans app.js). */
+	/** Fusions du favori par defaut (BD_FAVORITE dans app.js). */
 	public const MERGES = [
 		['name' => 'CB / Visa / Mastercard', 'schemes' => ['CB', 'VISA', 'MASTERCARD'], 'modes' => ['CONTACT', 'SANS_CONTACT']],
 		['name' => 'Amex', 'schemes' => ['AMEX', 'AMERICAN_EXPRESS'], 'modes' => ['CONTACT', 'SANS_CONTACT']],
@@ -70,10 +70,14 @@ class ReportBuilder {
 		return $name . ' ' . (self::MODES[$mode] ?? strtolower(str_replace('_', ' ', $mode)));
 	}
 
-	/** Nom de la fusion contenant le type de paiement, ou null. */
-	public static function mergeName(?string $c): ?string {
+	/**
+	 * Nom de la fusion contenant le type de paiement, ou null.
+	 *
+	 * @param list<array{name: string, schemes: string[], modes: string[]}>|null $merges null = MERGES
+	 */
+	public static function mergeName(?string $c, ?array $merges = null): ?string {
 		$parts = explode('/', (string)$c, 2);
-		foreach (self::MERGES as $m) {
+		foreach ($merges ?? self::MERGES as $m) {
 			if (in_array($parts[0], $m['schemes'], true) && in_array($parts[1] ?? '', $m['modes'], true)) {
 				return $m['name'];
 			}
@@ -86,9 +90,11 @@ class ReportBuilder {
 	 * par commercant, contrats fusionnes, tries par net decroissant.
 	 *
 	 * @param array{rows?: array<int, array<string, mixed>>, totals?: array<string, mixed>} $data
+	 * @param list<array{name: string, schemes: string[], modes: string[]}>|null $merges fusions du
+	 *        favori du destinataire, null = MERGES
 	 * @return array{groups: list<array<string, mixed>>, totals: array<string, int>}
 	 */
-	public static function build(array $data): array {
+	public static function build(array $data, ?array $merges = null): array {
 		$groups = [];
 		foreach ($data['rows'] ?? [] as $r) {
 			$key = (string)($r['key'] ?? '');
@@ -96,7 +102,7 @@ class ReportBuilder {
 				$groups[$key] = ['key' => $key, 'label' => (string)($r['label'] ?? $key),
 					'detail' => (string)($r['detail'] ?? ''), 'lines' => [], 'sub' => self::zero()];
 			}
-			$merge = self::mergeName($r['contract'] ?? null);
+			$merge = self::mergeName($r['contract'] ?? null, $merges);
 			$name = $merge ?? self::contractLabel($r['contract'] ?? null);
 			$g = &$groups[$key];
 			if (!isset($g['lines'][$name])) {

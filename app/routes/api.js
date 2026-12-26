@@ -572,6 +572,21 @@ dashboardRouter.put('/contract-merges', (req, res) => {
   res.json({ merges });
 });
 
+// --- Fusions du favori (dashboard autonome ; Nextcloud : par utilisateur) ---
+
+dashboardRouter.get('/favorite-merges', (req, res) => {
+  res.json({ merges: db.getFavoriteMerges() });
+});
+
+dashboardRouter.put('/favorite-merges', (req, res) => {
+  let merges;
+  try { merges = workspaces.normalizeFavoriteMerges(req.body); } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  db.setFavoriteMerges(merges);
+  res.json({ merges });
+});
+
 // --- Preferences d'affichage (dashboard autonome ; Nextcloud a les siennes) ---
 
 dashboardRouter.get('/view-preferences', (req, res) => {

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace OCA\Nepting\Service;
 
+use OCA\Nepting\Controller\WorkspaceController;
+use OCP\IConfig;
 use OCP\IURLGenerator;
 use OCP\IUser;
 use OCP\IUserManager;
@@ -25,6 +27,7 @@ class DailyReportService {
 		private IMailer $mailer,
 		private IURLGenerator $url,
 		private LoggerInterface $logger,
+		private IConfig $config,
 	) {
 	}
 
@@ -78,7 +81,9 @@ class DailyReportService {
 				['app' => 'nepting', 'uid' => $user->getUID(), 'status' => $result['status']]);
 			return 'echec : backoffice HTTP ' . $result['status'];
 		}
-		$report = ReportBuilder::build($data);
+		// Fusions du favori du destinataire, comme a son ecran (defaut si
+		// jamais reglees).
+		$report = ReportBuilder::build($data, WorkspaceController::storedFavoriteMerges($this->config, $user->getUID()));
 		$name = $user->getDisplayName();
 		$link = $this->url->linkToRouteAbsolute('nepting.page.index');
 		try {

@@ -102,7 +102,9 @@ syntaxique minimale. En local sans Docker, le serveur exige
   + une route dediee de l'app, comme les remarques), sauf une route lue seulement
   par une tache de fond de l'app (ex. `/monitoring/alerts`), a ne jamais
   relayer aux utilisateurs.
-- **Rapport quotidien** (app Nextcloud) : `ReportBuilder::MERGES`,
+- **Rapport quotidien** (app Nextcloud) : il applique les fusions du favori
+  de chaque destinataire (preference `favorite_merges`) ; `ReportBuilder::MERGES`
+  (regles par defaut),
   `TONES` et `contractLabel()` sont des copies de `BD_FAVORITE`,
   `BD_TONES` (+ couleurs d'impression de style.css) et `contractLabel()`
   d'app.js : modifier les deux ensemble. Ses pieces jointes `pdf()` et

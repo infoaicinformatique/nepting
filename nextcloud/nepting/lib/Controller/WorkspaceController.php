@@ -25,6 +25,10 @@ use OCP\IUserSession;
 class WorkspaceController extends Controller {
 	private const KEY = 'workspaces';
 	private const MERGES_KEY = 'contract_merges';
+	public const FAVORITE_MERGES_KEY = 'favorite_merges';
+	// Marque ou mode tels que le backoffice les ecrit (PAYMENT_TYPE) : jamais
+	// de '/', separateur du type. '' = absent (mode inconnu).
+	private const RULE_TOKEN_RE = '/^[^,\/\s\x00-\x1f]{0,40}$/u';
 	private const PREFS_KEY = 'view_preferences';
 	private const WS_ID_RE = '/^[0-9A-Za-z_-]{0,64}$/';
 	private const MAX_WORKSPACES = 50;
@@ -190,6 +194,123 @@ class WorkspaceController extends Controller {
 				$seen[$c] = true;
 			}
 			$out[] = ['name' => $name, 'contracts' => $items];
+		}
+		return $out;
+	}
+
+	// --- Fusions du favori ---
+	// Meme contrat que GET/PUT /api/favorite-merges du dashboard autonome :
+	// {merges: [{name, schemes: [...], modes: [...]}] | null}. null = regles
+	// par defaut (BD_FAVORITE d'app.js, ReportBuilder::MERGES) ; {reset: true}
+	// y revient. Le rapport quotidien de l'utilisateur applique les memes.
+
+	#[NoAdminRequired]
+	public function favoriteMerges(): JSONResponse {
+		$user = $this->allowedUser();
+		if ($user === null) {
+			return $this->forbidden();
+		}
+		return new JSONResponse(['merges' => self::storedFavoriteMerges($this->config, $user->getUID())]);
+	}
+
+	/**
+	 * @param mixed $merges
+	 * @param mixed $reset
+	 */
+	#[NoAdminRequired]
+	public function saveFavoriteMerges($merges = null, $reset = false): JSONResponse {
+		$user = $this->allowedUser();
+		if ($user === null) {
+			return $this->forbidden();
+		}
+		if ($reset === true) {
+			$this->config->deleteUserValue($user->getUID(), Application::APP_ID, self::FAVORITE_MERGES_KEY);
+			return new JSONResponse(['merges' => null]);
+		}
+		$clean = $this->normalizeFavoriteMerges($merges);
+		if (is_string($clean)) {
+			return $this->error($clean);
+		}
+		$this->config->setUserValue($user->getUID(), Application::APP_ID, self::FAVORITE_MERGES_KEY,
+			json_encode($clean, JSON_UNESCAPED_UNICODE));
+		return new JSONResponse(['merges' => $clean]);
+	}
+
+	/**
+	 * Regles enregistrees par l'utilisateur, null s'il n'a rien regle.
+	 * Partage avec DailyReportService.
+	 *
+	 * @return list<array{name: string, schemes: string[], modes: string[]}>|null
+	 */
+	public static function storedFavoriteMerges(IConfig $config, string $uid): ?array {
+		$raw = $config->getUserValue($uid, Application::APP_ID, self::FAVORITE_MERGES_KEY, '');
+		$list = $raw === '' ? null : json_decode($raw, true);
+		if (!is_array($list)) {
+			return null;
+		}
+		$out = [];
+		foreach ($list as $m) {
+			if (is_array($m) && is_string($m['name'] ?? null) && is_array($m['schemes'] ?? null) && is_array($m['modes'] ?? null)) {
+				$out[] = [
+					'name' => $m['name'],
+					'schemes' => array_values(array_filter($m['schemes'], 'is_string')),
+					'modes' => array_values(array_filter($m['modes'], 'is_string')),
+				];
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * @param mixed $merges
+	 * @return list<array{name: string, schemes: string[], modes: string[]}>|string message d'erreur
+	 */
+	private function normalizeFavoriteMerges($merges) {
+		if (!is_array($merges)) {
+			return 'Liste de fusions attendue';
+		}
+		if (count($merges) > self::MAX_WORKSPACES) {
+			return self::MAX_WORKSPACES . ' fusions maximum';
+		}
+		$seen = [];
+		$out = [];
+		foreach ($merges as $m) {
+			$name = is_array($m) && is_string($m['name'] ?? null) ? trim((string)preg_replace('/\s+/u', ' ', $m['name'])) : '';
+			if ($name === '') {
+				return 'Nom de fusion requis';
+			}
+			if (mb_strlen($name) > self::MAX_NAME) {
+				return 'Nom trop long (' . self::MAX_NAME . ' caracteres maximum)';
+			}
+			$lists = [];
+			foreach (['schemes' => 'une marque', 'modes' => 'un mode de lecture'] as $field => $what) {
+				$items = is_array($m[$field] ?? null) ? $m[$field] : [];
+				$items = array_values(array_unique(array_map(fn ($x) => is_scalar($x) ? strtoupper(trim((string)$x)) : '', $items)));
+				if ($items === []) {
+					return '« ' . $name . ' » : choisir au moins ' . $what;
+				}
+				if (count($items) > self::MAX_WORKSPACES) {
+					return self::MAX_WORKSPACES . ' valeurs maximum par fusion';
+				}
+				foreach ($items as $x) {
+					if (preg_match(self::RULE_TOKEN_RE, $x) !== 1) {
+						return 'Marque ou mode invalide';
+					}
+				}
+				$lists[$field] = $items;
+			}
+			// Un type de paiement dans deux fusions : la premiere l'emporterait
+			// sans que l'utilisateur le voie.
+			foreach ($lists['schemes'] as $sc) {
+				foreach ($lists['modes'] as $mo) {
+					$key = $sc . '/' . $mo;
+					if (isset($seen[$key])) {
+						return '« ' . $name . ' » et « ' . $seen[$key] . ' » couvrent tous deux ' . $key;
+					}
+					$seen[$key] = $name;
+				}
+			}
+			$out[] = ['name' => $name, 'schemes' => $lists['schemes'], 'modes' => $lists['modes']];
 		}
 		return $out;
 	}
