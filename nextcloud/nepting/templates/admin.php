@@ -5,6 +5,7 @@
 	data-merchants-url="<?php p($_['merchantsUrl']); ?>"
 	data-save-url="<?php p($_['saveUrl']); ?>"
 	data-users-url="<?php p($_['usersUrl']); ?>"
+	data-groups="<?php p($_['groups']); ?>"
 	data-report-test-url="<?php p($_['reportTestUrl']); ?>">
 	<h2>Nepting TPE</h2>
 	<p class="settings-hint">
@@ -28,14 +29,9 @@
 	<h3>Commerçants et accès</h3>
 	<p class="settings-hint">
 		Les commerçants sont ceux déclarés dans la page Configuration du backoffice.
-		Groupes : identifiants Nextcloud séparés par des virgules. Utilisateurs : tapez au moins
-		deux lettres du nom, du login ou de l'e-mail, puis choisissez la personne.
+		Groupes et utilisateurs : tapez les premières lettres du nom, puis choisissez dans la liste
+		(flèches et Entrée, ou clic ; Entrée seule prend la première proposition).
 	</p>
-	<datalist id="nepting-groups">
-		<?php foreach ($_['groups'] as $g): ?>
-			<option value="<?php p($g); ?>"></option>
-		<?php endforeach; ?>
-	</datalist>
 	<table class="nepting-rules grid">
 		<thead>
 			<tr><th>Commerçant</th><th>Identifiant</th><th>Groupes</th><th>Utilisateurs</th></tr>

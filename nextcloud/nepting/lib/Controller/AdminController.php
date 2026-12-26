@@ -53,7 +53,8 @@ class AdminController extends Controller {
 	 */
 	public function users(string $search = ''): JSONResponse {
 		$search = trim($search);
-		if (mb_strlen($search) < 2) {
+		// Des la premiere lettre (avant : deux), limite a 20 reponses.
+		if ($search === '') {
 			return new JSONResponse(['users' => []]);
 		}
 		$out = [];

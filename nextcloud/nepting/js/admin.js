@@ -23,65 +23,78 @@
 
 		// Toujours par textContent / setAttribute : libelles et identifiants
 		// viennent du backoffice et des saisies.
-		// Selecteur d'utilisateurs : recherche par nom (avec LDAP l'identifiant
-		// Nextcloud est un UUID illisible), une pastille par personne choisie,
-		// l'identifiant reste dans data-uid.
+		// Selecteur a pastilles, commun aux groupes et aux utilisateurs :
+		// recherche par nom des la premiere lettre (avec LDAP l'identifiant
+		// Nextcloud est un UUID illisible), une pastille par choix,
+		// l'identifiant reste dans data-id. Avant, les groupes se tapaient a
+		// la main, separes par des virgules, et les utilisateurs demandaient
+		// deux lettres.
 		let userNames = {};
-		function userPicker(uids, label) {
-			const box = el('div', { class: 'nepting-users' });
+		let groupList = [];
+		try { groupList = JSON.parse(root.dataset.groups || '[]'); } catch (e) { groupList = []; }
+		const groupNames = {};
+		groupList.forEach(g => { groupNames[g.id] = g.name; });
+		const fold = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+		function picker(kind, ids, label, names, search) {
+			const noun = kind === 'group' ? 'groupe' : 'utilisateur';
+			const box = el('div', { class: 'nepting-users nepting-picker', 'data-kind': kind });
 			const chips = el('div', { class: 'nepting-chips' });
 			const wrap = el('div', { class: 'nepting-search' });
 			const input = el('input', { type: 'text', autocomplete: 'off',
-				placeholder: 'Rechercher un utilisateur…', 'aria-label': 'Ajouter un utilisateur pour ' + label });
+				placeholder: 'Rechercher un ' + noun + '…', 'aria-label': 'Ajouter un ' + noun + ' pour ' + label });
 			const list = el('ul', { class: 'nepting-suggest', role: 'listbox', hidden: '' });
-			function addChip(uid, name) {
-				if (chips.querySelector('[data-uid="' + CSS.escape(uid) + '"]')) return;
-				const chip = el('span', { class: 'nepting-chip', 'data-uid': uid, title: uid }, name || uid);
-				const x = el('button', { type: 'button', class: 'nepting-chip-x', 'aria-label': 'Retirer ' + (name || uid) }, '×');
+			function addChip(id, name) {
+				if (chips.querySelector('[data-id="' + CSS.escape(id) + '"]')) return;
+				const chip = el('span', { class: 'nepting-chip', 'data-id': id, title: id }, name || id);
+				const x = el('button', { type: 'button', class: 'nepting-chip-x', 'aria-label': 'Retirer ' + (name || id) }, '×');
 				x.addEventListener('click', () => chip.remove());
 				chip.appendChild(x);
 				chips.appendChild(chip);
 			}
-			uids.forEach(uid => addChip(uid, userNames[uid]));
+			ids.forEach(id => addChip(id, names[id]));
+			function pick(item) {
+				names[item.id] = item.name || item.id;
+				addChip(item.id, item.name);
+				input.value = '';
+				list.hidden = true;
+				input.focus();
+			}
+			function show(found) {
+				list.textContent = '';
+				// Deja choisis : pas proposes une seconde fois.
+				found = found.filter(f => !chips.querySelector('[data-id="' + CSS.escape(f.id) + '"]'));
+				if (!found.length) {
+					list.appendChild(el('li', { class: 'nepting-suggest-empty' }, 'Aucun ' + noun + ' trouvé'));
+				}
+				found.forEach((f, i) => {
+					const li = el('li', { role: 'option', tabindex: '-1', class: i === 0 ? 'is-first' : '' }, f.name || f.id);
+					if (f.name && f.name !== f.id) li.appendChild(el('span', { class: 'nepting-id' }, ' ' + f.id));
+					li.addEventListener('mousedown', (e) => { e.preventDefault(); pick(f); });
+					li.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); pick(f); } });
+					li._item = f;
+					list.appendChild(li);
+				});
+				list.hidden = false;
+			}
 			let timer = null;
 			let seq = 0;
 			input.addEventListener('input', () => {
 				clearTimeout(timer);
 				const q = input.value.trim();
-				if (q.length < 2) { list.hidden = true; return; }
+				if (!q) { list.hidden = true; return; }
 				timer = setTimeout(async () => {
 					const mine = ++seq;
 					let found = [];
-					try {
-						found = (await call(root.dataset.usersUrl + '?search=' + encodeURIComponent(q))).users || [];
-					} catch (e) { found = []; }
-					if (mine !== seq) return;
-					list.textContent = '';
-					if (!found.length) {
-						list.appendChild(el('li', { class: 'nepting-suggest-empty' }, 'Aucun utilisateur trouvé'));
-					}
-					found.forEach(u => {
-						const li = el('li', { role: 'option', tabindex: '-1' }, u.name || u.id);
-						if (u.name && u.name !== u.id) li.appendChild(el('span', { class: 'nepting-id' }, ' ' + u.id));
-						const pick = () => {
-							userNames[u.id] = u.name || u.id;
-							addChip(u.id, u.name);
-							input.value = '';
-							list.hidden = true;
-							input.focus();
-						};
-						li.addEventListener('mousedown', (e) => { e.preventDefault(); pick(); });
-						li.addEventListener('keydown', (e) => { if (e.key === 'Enter') pick(); });
-						list.appendChild(li);
-					});
-					list.hidden = false;
-				}, 250);
+					try { found = await search(q); } catch (e) { found = []; }
+					if (mine === seq && input.value.trim()) show(found);
+				}, kind === 'group' ? 0 : 200);
 			});
 			input.addEventListener('keydown', (e) => {
-				if (e.key === 'ArrowDown' && !list.hidden) {
-					const first = list.querySelector('li[role="option"]');
-					if (first) { e.preventDefault(); first.focus(); }
-				}
+				const first = list.querySelector('li[role="option"]');
+				if (e.key === 'ArrowDown' && !list.hidden && first) { e.preventDefault(); first.focus(); }
+				// Entree : la premiere proposition, sans passer par la liste.
+				if (e.key === 'Enter') { e.preventDefault(); if (!list.hidden && first) pick(first._item); }
 				if (e.key === 'Escape') list.hidden = true;
 			});
 			list.addEventListener('keydown', (e) => {
@@ -101,6 +114,21 @@
 			return box;
 		}
 
+		// Utilisateurs : recherche Nextcloud (nom affiche, login, e-mail).
+		const searchUsers = async q => (await call(root.dataset.usersUrl + '?search=' + encodeURIComponent(q))).users || [];
+		// Groupes : liste chargee avec la page, filtree sur place (nom ou
+		// identifiant, sans accents ni casse), ceux qui commencent par la
+		// saisie d'abord.
+		const searchGroups = async q => {
+			const f = fold(q);
+			const hits = groupList.filter(g => fold(g.name).includes(f) || fold(g.id).includes(f));
+			const starts = g => (fold(g.name).startsWith(f) || fold(g.id).startsWith(f)) ? 0 : 1;
+			return hits.sort((a, b) => starts(a) - starts(b)).slice(0, 20);
+		};
+		const userPicker = (uids, label) => picker('user', uids, label, userNames, searchUsers);
+		const groupPicker = (gids, label) => picker('group', gids, label, groupNames, searchGroups);
+		const pickedIds = scope => [...scope.querySelectorAll('.nepting-chip')].map(c => c.dataset.id);
+
 		function render(merchants, rules) {
 			body.textContent = '';
 			if (!merchants.length) {
@@ -115,9 +143,7 @@
 				const tr = el('tr', { 'data-merchant': m.merchant_id, 'data-label': m.label || '' });
 				tr.appendChild(el('td', {}, m.label || '—'));
 				tr.appendChild(el('td', { class: 'nepting-id' }, m.merchant_id));
-				const g = el('input', { type: 'text', list: 'nepting-groups', class: 'nepting-groups',
-					placeholder: 'ex. Comptabilite', 'aria-label': 'Groupes pour ' + (m.label || m.merchant_id) });
-				g.value = (rule.groups || []).join(', ');
+				const g = groupPicker(rule.groups || [], m.label || m.merchant_id);
 				const u = userPicker(rule.users || [], m.label || m.merchant_id);
 				tr.appendChild(el('td')).appendChild(g);
 				tr.appendChild(el('td')).appendChild(u);
@@ -187,12 +213,11 @@
 		}
 
 		document.getElementById('nepting-save').addEventListener('click', async () => {
-			const split = v => v.split(',').map(x => x.trim()).filter(Boolean);
 			const rules = [...body.querySelectorAll('tr[data-merchant]')].map(tr => ({
 				merchant: tr.dataset.merchant,
 				label: tr.dataset.label,
-				groups: split(tr.querySelector('.nepting-groups').value),
-				users: [...tr.querySelectorAll('.nepting-chip')].map(c => c.dataset.uid)
+				groups: pickedIds(tr.querySelector('.nepting-picker[data-kind="group"]')),
+				users: pickedIds(tr.querySelector('.nepting-picker[data-kind="user"]'))
 			}));
 			say('Enregistrement…');
 			try {
@@ -201,7 +226,7 @@
 					apiKey: document.getElementById('nepting-key').value,
 					rules,
 					reportEnabled: reportOn.checked,
-					reportRecipients: [...reportBox.querySelectorAll('.nepting-chip')].map(c => c.dataset.uid)
+					reportRecipients: pickedIds(reportBox)
 				}) });
 				document.getElementById('nepting-key').value = '';
 				userNames = Object.assign(userNames, data.userNames || {});

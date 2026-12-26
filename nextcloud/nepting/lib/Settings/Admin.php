@@ -23,13 +23,16 @@ class Admin implements ISettings {
 	public function getForm(): TemplateResponse {
 		Util::addScript(Application::APP_ID, 'admin');
 		Util::addStyle(Application::APP_ID, 'admin');
-		// Suggestions de saisie : les groupes connus de Nextcloud, LDAP compris.
-		$groups = array_map(fn ($g) => $g->getGID(), $this->groupManager->search('', 500));
-		sort($groups);
+		// Suggestions de saisie : les groupes connus de Nextcloud, LDAP compris,
+		// avec leur nom affiche (un groupe LDAP a souvent un identifiant
+		// illisible). Filtres cote navigateur des la premiere lettre.
+		$groups = array_map(fn ($g) => ['id' => $g->getGID(), 'name' => $g->getDisplayName()],
+			$this->groupManager->search('', 500));
+		usort($groups, fn ($a, $b) => strcasecmp($a['name'], $b['name']));
 		return new TemplateResponse(Application::APP_ID, 'admin', [
 			'backofficeUrl' => $this->settings->getBackofficeUrl(),
 			'hasKey' => $this->settings->getApiKey() !== '',
-			'groups' => $groups,
+			'groups' => json_encode($groups, JSON_UNESCAPED_UNICODE),
 			'merchantsUrl' => $this->url->linkToRoute('nepting.admin.merchants'),
 			'usersUrl' => $this->url->linkToRoute('nepting.admin.users'),
 			'saveUrl' => $this->url->linkToRoute('nepting.admin.save'),
