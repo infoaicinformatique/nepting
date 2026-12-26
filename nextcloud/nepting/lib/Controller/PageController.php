@@ -54,6 +54,7 @@ class PageController extends Controller {
 			'apiBase' => $this->url->linkToRoute('nepting.page.index') . 'api',
 			'workspacesUrl' => $this->url->linkToRoute('nepting.workspace.index'),
 			'mergesUrl' => $this->url->linkToRoute('nepting.workspace.merges'),
+			'favoriteMergesUrl' => $this->url->linkToRoute('nepting.workspace.favoriteMerges'),
 			'prefsUrl' => $this->url->linkToRoute('nepting.workspace.preferences'),
 		]);
 	}

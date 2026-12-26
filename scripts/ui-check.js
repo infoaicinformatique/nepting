@@ -142,6 +142,8 @@ const ROUTES = {
   },
   // Fusion des deux contrats de la ventilation ci-dessus.
   '/api/contract-merges': { merges: [{ name: 'Cartes', contracts: ['CB/SANS_CONTACT', '<b>AMEX'] }] },
+  // Fusions du favori jamais reglees : regles par defaut.
+  '/api/favorite-merges': { merges: null },
   // Preferences d'affichage vides : le parcours part d'un filtre vierge.
   '/api/view-preferences': {},
   // Fiche terminal, avec des valeurs a echapper.
@@ -873,11 +875,26 @@ setTimeout(() => {
                           check('tableau Terminaux : nom cliquable, enseigne en fin de ligne',
                             !!link && cells[cells.length - 1] !== '72156629945503929' && cells[cells.length - 1] !== '-', cells.join(' | '));
 
+                          // Reglage du favori : bouton a cote de Favori, regles
+                          // par defaut tant que l'utilisateur n'a rien regle.
+                          const favSet = $('#section-breakdown [data-action="manageFavorite"]');
+                          check('bouton Regler le favori a cote de Favori',
+                            !!favSet && !favSet.hidden && favSet.previousElementSibling === $('#bdFavorite'));
+                          favSet.click();
+                        setTimeout(() => {
+                          const favBody = $('#modalBody').textContent.replace(/\s+/g, ' ');
+                          check('reglage du favori : regles par defaut listees',
+                            $('#modalOverlay').classList.contains('active') && /Fusions du favori/.test($('#modalTitle').textContent) &&
+                            /CB \/ Visa \/ Mastercard CB, VISA, MASTERCARD · contact, sans contact/.test(favBody) &&
+                            /Amex AMEX, AMERICAN EXPRESS/.test(favBody) && !!$('#modalBody [data-action="newFavMerge"]'), favBody);
+                          window.document.querySelector('[data-action="closeModal"]').click();
+
                         check('toujours aucune erreur en fin de parcours', errors.length === 0, errors.join(' | '));
 
                         timers.forEach(t => window.clearInterval(t));
                         console.log(fail === 0 ? '\nINTERFACE VALIDEE' : `\n${fail} ECHEC(S)`);
                         process.exit(fail === 0 ? 0 : 1);
+                        }, 300);
                         }, 500);
                         }, 300);
                         }, 400);

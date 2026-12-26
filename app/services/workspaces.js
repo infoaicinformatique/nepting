@@ -98,6 +98,47 @@ function normalizeMerges(body) {
   });
 }
 
+// --- Fusions du favori ---
+// Le favori fusionne par regles marque + mode (ex. CB / Visa / Mastercard en
+// contact et sans contact), pas par liste de types : une marque apparue
+// depuis entre dans la fusion sans rien reconfigurer. Avant, ces regles
+// etaient figees dans le code (BD_FAVORITE) ; desormais chaque utilisateur
+// regle les siennes, valables pour tous ses etablissements. null = regles
+// par defaut (celles du code), [] = favori sans fusion.
+// Marque et mode tels que PAYMENT_TYPE les ecrit : majuscules, '_' pour
+// les espaces, jamais '/' (separateur du type). '' = absent (mode inconnu).
+const RULE_TOKEN_RE = /^[^,\/\s\u0000-\u001f]{0,40}$/;
+
+function normalizeFavoriteMerges(body) {
+  if (body && body.reset === true) return null;
+  const list = body && Array.isArray(body.merges) ? body.merges : null;
+  if (!list) throw new Error('Liste de fusions attendue');
+  if (list.length > MAX_MERGES) throw new Error(`${MAX_MERGES} fusions maximum`);
+  const seen = new Map();
+  const tokens = (v, what, name) => {
+    const items = uniq((Array.isArray(v) ? v : []).map(x => String(x == null ? '' : x).trim().toUpperCase()));
+    if (!items.length) throw new Error(`« ${name} » : choisir au moins ${what}`);
+    if (items.length > MAX_MERGED) throw new Error(`${MAX_MERGED} valeurs maximum par fusion`);
+    if (!items.every(x => RULE_TOKEN_RE.test(x))) throw new Error('Marque ou mode invalide');
+    return items;
+  };
+  return list.map(m => {
+    const name = String((m && m.name) || '').replace(/\s+/g, ' ').trim();
+    if (!name) throw new Error('Nom de fusion requis');
+    if (name.length > MAX_NAME) throw new Error(`Nom trop long (${MAX_NAME} caracteres maximum)`);
+    const schemes = tokens(m.schemes, 'une marque', name);
+    const modes = tokens(m.modes, 'un mode de lecture', name);
+    // Un type de paiement (marque + mode) dans deux fusions : la premiere
+    // l'emporterait sans que l'utilisateur le voie.
+    schemes.forEach(sc => modes.forEach(mo => {
+      const key = sc + '/' + mo;
+      if (seen.has(key)) throw new Error(`« ${name} » et « ${seen.get(key)} » couvrent tous deux ${key}`);
+      seen.set(key, name);
+    }));
+    return { name, schemes, modes };
+  });
+}
+
 // --- Preferences d'affichage ---
 // Filtre global Commercant / Terminal et espace de travail retrouves a la
 // connexion suivante. Avant, le filtre etait perdu a chaque rechargement et
@@ -124,4 +165,4 @@ function normalizePreferences(body) {
   return { workspace, merchants, terminals };
 }
 
-module.exports = { parseViewQuery, normalizeWorkspace, normalizeMerges, normalizePreferences, MAX_WORKSPACES };
+module.exports = { parseViewQuery, normalizeWorkspace, normalizeMerges, normalizeFavoriteMerges, normalizePreferences, MAX_WORKSPACES };

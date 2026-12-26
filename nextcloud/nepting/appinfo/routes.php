@@ -19,6 +19,9 @@ return [
 		// Fusions de contrats de la rubrique Ventilations (preferences aussi).
 		['name' => 'workspace#merges', 'url' => '/contract-merges', 'verb' => 'GET'],
 		['name' => 'workspace#saveMerges', 'url' => '/contract-merges', 'verb' => 'PUT'],
+		// Fusions du favori (regles marque + mode), lues aussi par le rapport quotidien.
+		['name' => 'workspace#favoriteMerges', 'url' => '/favorite-merges', 'verb' => 'GET'],
+		['name' => 'workspace#saveFavoriteMerges', 'url' => '/favorite-merges', 'verb' => 'PUT'],
 		// Filtre global et espace actif retrouves a la connexion (preferences).
 		['name' => 'workspace#preferences', 'url' => '/view-preferences', 'verb' => 'GET'],
 		['name' => 'workspace#savePreferences', 'url' => '/view-preferences', 'verb' => 'PUT'],

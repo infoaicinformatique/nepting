@@ -1797,6 +1797,22 @@ function setContractMerges(list) {
   setSetting('contract_merges', JSON.stringify(list));
 }
 
+// Fusions du favori (regles marque + mode) du dashboard autonome ; Nextcloud
+// les range dans les preferences de chaque utilisateur. null = jamais
+// reglees : le client applique ses regles par defaut.
+function getFavoriteMerges() {
+  try {
+    const list = JSON.parse(getSetting('favorite_merges') || 'null');
+    return Array.isArray(list) ? list : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function setFavoriteMerges(list) {
+  setSetting('favorite_merges', list === null ? 'null' : JSON.stringify(list));
+}
+
 const SCRYPT_KEYLEN = 64;
 
 function hashPassword(plain) {
@@ -1928,6 +1944,8 @@ module.exports = {
   deleteWorkspace,
   getContractMerges,
   setContractMerges,
+  getFavoriteMerges,
+  setFavoriteMerges,
   bootstrapPassword,
   verifyPassword,
   setPassword,

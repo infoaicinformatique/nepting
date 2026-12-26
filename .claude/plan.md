@@ -82,6 +82,7 @@ car ils s'authentifient par cle API et non par session.
 | GET | `/api/stats/breakdown?by=terminal\|merchant\|contract&from=AAAAMMJJ[HHMM]&to=AAAAMMJJ[HHMM][&split=contract][&sub=terminal]` | ventilation d'une periode (rubrique Ventilations), bornes incluses au jour ou a la minute ; `sub=terminal` (avec `by=merchant`) : second niveau commercant > TPE, lignes avec `sub_key`/`sub_label`/`sub_detail` |
 | GET | `/api/stats/breakdown/transactions?by=...&from=...&to=...[&key=...][&sub=terminal&subkey=...][&contracts=["CB/CONTACT",...]]` | transactions d'une ligne de ventilation (500 plus recentes + sommes de toute la selection ; `&limit=` jusqu'a 10 000 pour les exports) ; aussi dans l'API de service |
 | GET, PUT | `/api/contract-merges` | fusions de contrats de la rubrique Ventilations (`{merges:[{name, contracts}]}`), session requise, hors API de service |
+| GET, PUT | `/api/favorite-merges` | fusions du favori (`{merges:[{name, schemes, modes}] \| null}`, `{reset:true}` revient au defaut), session requise, hors API de service ; Nextcloud : routes `/favorite-merges` de l'app, par utilisateur |
 | GET | `/api/filters` | valeurs disponibles pour les filtres (types, reseaux, commercants avec libelle de Configuration, terminaux avec leur commercant) |
 | GET | `/api/notifications` | journal des notifications recues (`?type=`, `?issues=1` : a regarder) |
 | GET | `/api/notifications/:id` | detail, corps recu compris (sans `apitoken`) |
@@ -181,7 +182,13 @@ app.js) : par ID commercant, periode service, avec ses propres fusions
 (CB / Visa / Mastercard contact + sans contact, Amex contact + sans
 contact) definies par regles marque + mode et non par liste de types ; les
 fusions de l'utilisateur sont mises de cote tant qu'il est actif, et changer
-le regroupement ou la periode le desactive. `getBreakdown()` calcule encaissements, remboursements,
+le regroupement ou la periode le desactive. Depuis l'app 1.4.21, ces regles
+se reglent par utilisateur (bouton "Regler le favori" a cote de Favori,
+pour tous ses etablissements) : `BD_FAVORITE.merges` n'est plus que la
+valeur par defaut (`null` stocke). Rangement : reglage `favorite_merges`
+en autonome, preference Nextcloud `favorite_merges` de l'utilisateur
+(`WorkspaceController::storedFavoriteMerges`), relue par le rapport
+quotidien. Une marque + un mode dans deux regles est refuse. `getBreakdown()` calcule encaissements, remboursements,
 net, pourboires acceptes et comptes acceptes / refuses ; `split=contract`
 ajoute le contrat a la cle de regroupement (une ligne par couple groupe /
 contrat, sous-totaux cote client). Le tout suit l'espace actif. Par profil :
@@ -573,8 +580,9 @@ recoit tout) :
   Parametres de base de Nextcloud) a l'adresse du profil. Journaux : compteurs
   et raisons d'omission seulement.
 - `Service/ReportBuilder` (PHP pur) : periode (06:30 la veille -> 06:29 le
-  jour meme, comme le bouton favori ; a 06:30 ce service est complet), fusions et libelles (copies de `BD_FAVORITE` et
-  `contractLabel()` d'app.js : les garder alignes), teintes `TONES` (Amex
+  jour meme, comme le bouton favori ; a 06:30 ce service est complet), fusions
+  du favori du destinataire (`build($data, $merges)`, defaut `MERGES`) et
+  libelles (copies de `BD_FAVORITE` et `contractLabel()` d'app.js : les garder alignes), teintes `TONES` (Amex
   bleu, CB / Visa / Mastercard vert, couleurs d'impression de la
   Ventilation), HTML a styles en ligne et
   version texte, plus deux pieces jointes (app 1.4.10) au meme contenu :

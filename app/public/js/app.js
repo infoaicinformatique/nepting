@@ -1013,6 +1013,24 @@ const App = (() => {
   };
   let bdFavorite = false;
 
+  // Fusions du favori propres a l'utilisateur (regles marque + mode, pour
+  // tous ses etablissements). Avant, BD_FAVORITE.merges etait impose a
+  // tous ; il reste la valeur par defaut tant que l'utilisateur n'a rien
+  // regle (null). Rangement : /api/favorite-merges (autonome) ou
+  // preferences Nextcloud (lues aussi par le rapport quotidien).
+  const FAV_MERGES_URL = IN_NEXTCLOUD ? (HOST.favoriteMergesUrl || '') : '/api/favorite-merges';
+  let favMerges = null;
+  let favMergesLoaded = false;
+  let favEditing = null; // index de la regle editee, -1 pour une nouvelle
+  const favoriteMerges = () => favMerges || BD_FAVORITE.merges;
+
+  async function loadFavMerges() {
+    if (!FAV_MERGES_URL) { favMergesLoaded = true; return; }
+    const data = await api(FAV_MERGES_URL, { noWorkspace: true });
+    favMerges = (data && Array.isArray(data.merges)) ? data.merges : null;
+    favMergesLoaded = true;
+  }
+
   function mergesActive() {
     const box = document.getElementById('bdMergeOn');
     return !!(box && box.checked && (bdFavorite || bdMerges.length));
@@ -1023,7 +1041,7 @@ const App = (() => {
     if (bdFavorite) {
       return c => {
         const [scheme, mode] = c.split('/');
-        const m = BD_FAVORITE.merges.find(x => x.schemes.includes(scheme) && x.modes.includes(mode));
+        const m = favoriteMerges().find(x => x.schemes.includes(scheme) && x.modes.includes(mode || ''));
         return m ? m.name : undefined;
       };
     }
@@ -1178,6 +1196,145 @@ const App = (() => {
     });
   }
 
+  // --- Reglage des fusions du favori ---
+  const schemeLabel = sc => (sc || 'Carte').replace(/_/g, ' ');
+  const modeLabel = mo => mo ? (PAYMENT_MODES[mo] || mo.toLowerCase().replace(/_/g, ' ')) : 'mode inconnu';
+  const FAV_TITLE = 'Fusions du favori';
+
+  function openFavoriteSettings() {
+    favEditing = null;
+    document.getElementById('modalTitle').textContent = FAV_TITLE;
+    // Videe d'abord : en cas d'echec de lecture, la fenetre ne montre pas
+    // le contenu de la precedente.
+    document.getElementById('modalBody').innerHTML = '';
+    document.getElementById('modalOverlay').classList.add('active');
+    return guard('Chargement des fusions du favori', async () => {
+      await loadFavMerges();
+      renderFavoriteSettings();
+    });
+  }
+
+  function renderFavoriteSettings() {
+    const list = favoriteMerges();
+    let html = '<p class="ws-hint">Avec le bouton « Favori », les contrats couverts par une même règle (marques × modes de lecture) ' +
+      'sont additionnés sous un seul nom, pour tous vos établissements. Une marque apparue depuis entre dans la règle sans rien changer. ' +
+      'Ces réglages sont les vôtres' + (IN_NEXTCLOUD ? ' et s\'appliquent aussi à votre rapport quotidien' : '') + '.</p>';
+    if (favMerges === null) html += '<p class="ws-hint">Réglages par défaut.</p>';
+    if (!list.length) {
+      html += '<p class="ws-empty">Aucune fusion : le favori affiche chaque contrat séparément.</p>';
+    } else {
+      html += '<div class="ws-list">' + list.map((m, i) => `<div class="ws-item">
+          <div class="ws-item-main">
+            <div class="ws-item-name">${esc(m.name)}</div>
+            <div class="ws-item-sub">${esc(m.schemes.map(schemeLabel).join(', '))} · ${esc(m.modes.map(modeLabel).join(', '))}</div>
+          </div>
+          <div class="ws-item-actions">
+            <button type="button" class="btn btn-small" data-action="editFavMerge" data-index="${i}">Modifier</button>
+            <button type="button" class="btn btn-small btn-danger" data-action="deleteFavMerge" data-index="${i}">Supprimer</button>
+          </div>
+        </div>`).join('') + '</div>';
+    }
+    html += '<button type="button" class="btn btn-primary" data-action="newFavMerge">+ Nouvelle fusion</button>';
+    if (favMerges !== null) html += ' <button type="button" class="btn" data-action="resetFavMerges">Rétablir les réglages par défaut</button>';
+    document.getElementById('modalBody').innerHTML = html;
+  }
+
+  // Marques et modes proposes : ceux des types de paiement deja transmis
+  // (tout le perimetre, toute la periode), ceux des regles par defaut et
+  // ceux deja cites dans une regle.
+  async function renderFavMergeEditor(index) {
+    favEditing = index;
+    const list = favoriteMerges();
+    const current = index >= 0 ? list[index] : { name: '', schemes: [], modes: ['CONTACT', 'SANS_CONTACT'] };
+    const data = await api('/api/stats/breakdown?by=contract&from=20000101&to=' + ymd(new Date()), { noWorkspace: true });
+    const schemes = new Set();
+    const modes = new Set(Object.keys(PAYMENT_MODES));
+    (data.rows || []).forEach(r => {
+      if (!r.key) return;
+      const [sc, mo] = String(r.key).split('/');
+      schemes.add(sc || '');
+      modes.add(mo || '');
+    });
+    BD_FAVORITE.merges.concat(list).forEach(m => {
+      m.schemes.forEach(x => schemes.add(x));
+      m.modes.forEach(x => modes.add(x));
+    });
+    const boxes = (name, values, picked, label) => [...values]
+      .sort((a, b) => label(a).localeCompare(label(b), 'fr'))
+      .map(v => `<label class="ws-check"><input type="checkbox" name="${name}" value="${esc(v)}"${picked.includes(v) ? ' checked' : ''}>
+          <span>${esc(label(v))}</span></label>`).join('');
+    document.getElementById('modalTitle').textContent = index >= 0 ? 'Modifier la fusion du favori' : 'Nouvelle fusion du favori';
+    document.getElementById('modalBody').innerHTML = `
+      <div class="ws-form">
+        <label class="ws-name-label" for="favMergeName">Nom affiché</label>
+        <input type="text" id="favMergeName" maxlength="60" placeholder="ex. CB / Visa / Mastercard" value="${esc(current.name)}">
+        <fieldset class="merge-pick">
+          <legend>Marques</legend>
+          ${boxes('favScheme', schemes, current.schemes, schemeLabel)}
+        </fieldset>
+        <fieldset class="merge-pick">
+          <legend>Modes de lecture</legend>
+          ${boxes('favMode', modes, current.modes, modeLabel)}
+        </fieldset>
+        <p class="ws-hint">Un contrat (marque + mode) ne peut appartenir qu'à une fusion.</p>
+        <div class="ws-form-actions">
+          <button type="button" class="btn btn-primary" data-action="saveFavMerge">Enregistrer</button>
+          <button type="button" class="btn" data-action="cancelFavMerge">Annuler</button>
+          <span class="ws-msg" id="favMergeMsg" role="alert"></span>
+        </div>
+      </div>`;
+    document.getElementById('favMergeName').focus();
+  }
+
+  async function storeFavMerges(payload) {
+    const saved = await apiSend(FAV_MERGES_URL, 'PUT', payload);
+    favMerges = saved && Array.isArray(saved.merges) ? saved.merges : null;
+    if (bdFavorite && document.getElementById('section-breakdown').classList.contains('active')) loadBreakdown();
+  }
+
+  function backToFavoriteSettings() {
+    favEditing = null;
+    document.getElementById('modalTitle').textContent = FAV_TITLE;
+    renderFavoriteSettings();
+  }
+
+  async function saveFavMerge() {
+    const msg = document.getElementById('favMergeMsg');
+    const name = document.getElementById('favMergeName').value.trim();
+    const picked = n => [...document.querySelectorAll(`#modalBody input[name="${n}"]:checked`)].map(i => i.value);
+    const schemes = picked('favScheme');
+    const modes = picked('favMode');
+    if (!name) { msg.textContent = 'Donnez un nom à la fusion.'; return; }
+    if (!schemes.length) { msg.textContent = 'Cochez au moins une marque.'; return; }
+    if (!modes.length) { msg.textContent = 'Cochez au moins un mode de lecture.'; return; }
+    const list = favoriteMerges().slice();
+    if (favEditing >= 0) list[favEditing] = { name, schemes, modes };
+    else list.push({ name, schemes, modes });
+    try {
+      await storeFavMerges({ merges: list });
+      backToFavoriteSettings();
+    } catch (e) {
+      msg.textContent = e.message;
+    }
+  }
+
+  async function deleteFavMerge(index) {
+    const m = favoriteMerges()[index];
+    if (!m || !window.confirm('Supprimer la fusion « ' + m.name + ' » du favori ?')) return;
+    await guard('Suppression de la fusion', async () => {
+      await storeFavMerges({ merges: favoriteMerges().filter((x, i) => i !== index) });
+      renderFavoriteSettings();
+    });
+  }
+
+  async function resetFavMerges() {
+    if (!window.confirm('Rétablir les fusions par défaut du favori ?')) return;
+    await guard('Réinitialisation des fusions', async () => {
+      await storeFavMerges({ reset: true });
+      renderFavoriteSettings();
+    });
+  }
+
   // Regroupe des lignes (chemin de groupes, contrat) en un arbre : un
   // groupe par niveau du chemin (profil > commercant > TPE), trie par net,
   // avec son sous-total ; le dernier niveau porte les lignes de contrat
@@ -1267,6 +1424,10 @@ const App = (() => {
     if (!bdMergesLoaded) {
       // Sans fusions lisibles, la ventilation reste utilisable telle quelle.
       try { await loadMerges(); } catch (e) { bdMergesLoaded = true; }
+    }
+    // Regles du favori de l'utilisateur ; illisibles, celles par defaut.
+    if (!favMergesLoaded) {
+      try { await loadFavMerges(); } catch (e) { favMergesLoaded = true; }
     }
     let groups = null, flat = null, totals, totalLabel = 'Total';
     note.hidden = true;
@@ -1817,6 +1978,8 @@ const App = (() => {
     // Fusions : masquees si l'hote n'a pas de stockage ; l'interrupteur est
     // memorise par navigateur (confort, sans consequence sur les donnees).
     const mergeOn = document.getElementById('bdMergeOn');
+    // Reglage du favori : masque sans stockage (regles par defaut seules).
+    if (!FAV_MERGES_URL) document.querySelector('#section-breakdown [data-action="manageFavorite"]').hidden = true;
     if (!MERGES_URL) {
       document.querySelectorAll('#section-breakdown .bd-merge-ctl').forEach(el => { el.hidden = true; });
     } else {
@@ -3594,6 +3757,13 @@ const App = (() => {
     cancelMerge: () => { mergeEditing = null; document.getElementById('modalTitle').textContent = 'Fusions de contrats'; renderMergeManager(); },
     saveMerge: () => saveMerge(),
     deleteMerge: (el) => deleteMerge(Number(el.dataset.index)),
+    manageFavorite: () => openFavoriteSettings(),
+    newFavMerge: () => guard('Chargement des contrats', () => renderFavMergeEditor(-1)),
+    editFavMerge: (el) => guard('Chargement des contrats', () => renderFavMergeEditor(Number(el.dataset.index))),
+    cancelFavMerge: () => backToFavoriteSettings(),
+    saveFavMerge: () => saveFavMerge(),
+    deleteFavMerge: (el) => deleteFavMerge(Number(el.dataset.index)),
+    resetFavMerges: () => resetFavMerges(),
     manageWorkspaces: () => openWorkspaceManager(),
     newWorkspace: () => guard('Chargement des commerçants', () => renderWorkspaceEditor(null)),
     editWorkspace: (el) => guard('Chargement des commerçants', () =>
