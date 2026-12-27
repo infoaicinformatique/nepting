@@ -606,8 +606,11 @@ fiche d'un commercant hors perimetre (404), reglages admin, theme sombre.
 cree les groupes d'acces sur le modele PayZen : `GG_Nepting_<Code>` par
 etablissement et `GG_Nepting_Direction` (tous), groupes de securite globaux
 dans l'OU donnee, sans rien modifier d'existant (`-WhatIf` pour essayer).
-Entree : `IdCommercant;Libelle[;Groupe]`, exporte de la table `merchants`
-(plusieurs identifiants d'un meme etablissement partagent un groupe).
+Entree, par defaut : la liste integree au script (16 etablissements releves
+sur les remises ISN des 26-27/12/2026, identifiants exacts lus dans le corps
+brut n8n) ; sinon `-Csv` (`IdCommercant;Libelle[;Groupe]`, plusieurs
+identifiants d'un meme etablissement partagent un groupe), `-Etablissements`
+ou `-Saisie`. Un nouvel etablissement s'ajoute a la liste integree.
 Sortie : le tableau commercant -> groupes a reporter dans Commercants et
 acces. Pas de `GG_Nepting_Admins` : seuls les administrateurs Nextcloud
 voient tout. Nextcloud doit synchroniser ces groupes (filtre LDAP).

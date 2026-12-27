@@ -25,7 +25,8 @@
 
 .EXAMPLE
   .\creer-groupes-nepting.ps1 -WhatIf
-  (sans -Csv ni -Etablissements : le script demande les noms un par un)
+  (sans -Csv ni -Etablissements : la liste integree ci-dessous, relevee sur
+  les remises Nepting ; -Saisie pour taper les noms un par un)
   .\creer-groupes-nepting.ps1 -Etablissements 'Soleil Before', 'La Petite Maison' -WhatIf
   .\creer-groupes-nepting.ps1 -Csv .\commercants-nepting.csv -WhatIf
   (sans -OU : a cote des groupes GG_PayZen_* ; -OU accepte aussi un simple nom)
@@ -37,6 +38,7 @@
 param(
     [string]$Csv,
     [string[]]$Etablissements,
+    [switch]$Saisie,
     [string]$OU,
     [string]$Prefixe = 'GG_Nepting_',
     [switch]$SansDirection
@@ -63,6 +65,29 @@ function New-GroupeNepting([string]$nom, [string]$description) {
     }
 }
 
+# Etablissements Nepting releves sur les remises (ISN) des 26 et 27/12/2026 :
+# identifiant commercant exact, libelle Nepting, code du groupe. Un
+# etablissement apparu depuis s'ajoute ici ou par -Etablissements.
+$ListeIntegree = @'
+IdCommercant;Libelle;Groupe
+72159091870640766;ANNA CANNES;ANNA_CANNES
+72166099212525217;GINA NICE;GINA_NICE
+72174892589567902;ITALIAN STYLE PALM BEACH;ITALIAN_STYLE_PALM_BEACH
+72185208654189986;KOKORO DBXFYTE;KOKORO
+72159503263937969;La petite maison;LA_PETITE_MAISON
+72169745267703026;La truffe Marbeuf;LA_TRUFFE_MARBEUF
+72165423165300398;LUIGI;LUIGI
+72166099235169449;MEDUSA;MEDUSA
+72167908517550797;Members' bar;MEMBERS_BAR
+72171462738785697;PALM BEACH EVENEMENTIEL;PALM_BEACH_EVENEMENTIEL
+72178613046823002;PALMBEACH POOL;PALM_BEACH_POOL
+72168465944782376;Palm Beach Spa Fitness;PALM_BEACH_SPA_FITNESS
+72176775622642061;PALM BEACH SPEAKEASY;PALM_BEACH_SPEAKEASY
+72164746721253830;SARL CEASAR;SARL_CEASAR
+72156629945503929;SOLEIL - BEFORE;SOLEIL_BEFORE
+72174217070264725;VEGALAPLAGE;VEGALAPLAGE
+'@
+
 # Liste des etablissements. Avant, un CSV exporte du backoffice etait
 # obligatoire ; desormais il est facultatif : -Etablissements, ou saisie des
 # noms un par un.
@@ -70,7 +95,7 @@ if ($Csv) {
     if (-not (Test-Path -LiteralPath $Csv -PathType Leaf)) {
         throw "Fichier CSV introuvable : $Csv (chemin du fichier exporte du backoffice, ex. .\commercants-nepting.csv)"
     }
-} elseif (-not $Etablissements) {
+} elseif ($Saisie) {
     Write-Host "Nom de chaque etablissement Nepting, un par ligne (Entree sur une ligne vide pour terminer) :"
     $Etablissements = @(while ($true) {
         $nom = (Read-Host 'Etablissement').Trim()
@@ -110,10 +135,13 @@ catch { throw "OU introuvable : $OU" }
 if ($Csv) {
     $lignes = Import-Csv -Path $Csv -Delimiter ';' -Encoding UTF8 | Where-Object { $_.IdCommercant -or $_.Libelle }
     if (-not $lignes) { throw "Aucun commercant dans $Csv (colonnes attendues : IdCommercant;Libelle;Groupe)" }
-} else {
+} elseif ($Etablissements) {
     $lignes = $Etablissements | Where-Object { $_ } | ForEach-Object {
         [pscustomobject]@{ IdCommercant = ''; Libelle = $_.Trim(); Groupe = '' }
     }
+} else {
+    $lignes = $ListeIntegree | ConvertFrom-Csv -Delimiter ';'
+    Write-Host "Liste integree : $(@($lignes).Count) etablissements Nepting"
 }
 
 $attribution = foreach ($l in $lignes) {
