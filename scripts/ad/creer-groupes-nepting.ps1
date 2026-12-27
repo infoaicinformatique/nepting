@@ -24,6 +24,8 @@
   enregistre aussi a cote du CSV (*-attribution.csv).
 
 .EXAMPLE
+  .\creer-groupes-nepting.ps1 -Csv .\commercants-nepting.csv -WhatIf
+  (sans -OU : a cote des groupes GG_PayZen_* ; -OU accepte aussi un simple nom)
   .\creer-groupes-nepting.ps1 -Csv .\commercants-nepting.csv -OU "OU=Nepting,OU=Groupes,DC=domaine,DC=local" -WhatIf
   .\creer-groupes-nepting.ps1 -Csv .\commercants-nepting.csv -OU "OU=Nepting,OU=Groupes,DC=domaine,DC=local"
 #>
@@ -31,7 +33,7 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][string]$Csv,
-    [Parameter(Mandatory)][string]$OU,
+    [string]$OU,
     [string]$Prefixe = 'GG_Nepting_',
     [switch]$SansDirection
 )
@@ -57,9 +59,36 @@ function New-GroupeNepting([string]$nom, [string]$description) {
     }
 }
 
-# Get-ADOrganizationalUnit leve une erreur bloquante sur une OU absente,
-# meme avec -ErrorAction SilentlyContinue : d'ou le try.
-try { Get-ADOrganizationalUnit -Identity $OU -ErrorAction Stop | Out-Null }
+if (-not (Test-Path -LiteralPath $Csv -PathType Leaf)) {
+    throw "Fichier CSV introuvable : $Csv (chemin du fichier exporte du backoffice, ex. .\commercants-nepting.csv)"
+}
+
+# OU cible. Avant, seul le DN complet etait accepte ("UniversalUsers" seul
+# echouait) ; desormais :
+#   - DN complet (OU=...,DC=...) : tel quel ;
+#   - simple nom (UniversalUsers) : recherche de l'OU de ce nom, unique ;
+#   - rien : l'OU des groupes PayZen existants (GG_PayZen_*), comme demande.
+if (-not $OU) {
+    $payzen = Get-ADGroup -Filter "Name -like 'GG_PayZen_*'" | Select-Object -First 1
+    if (-not $payzen) { throw 'Aucun groupe GG_PayZen_* trouve : indiquez -OU' }
+    $OU = $payzen.DistinguishedName -replace '^CN=.+?(?<!\\),', ''
+    Write-Host "OU des groupes PayZen : $OU"
+} elseif ($OU -notmatch '=') {
+    $trouvees = @(Get-ADOrganizationalUnit -Filter "Name -eq '$($OU -replace "'", "''")'")
+    if ($trouvees.Count -eq 0) {
+        # Conteneur classique (CN=Users...) plutot qu'une OU.
+        $trouvees = @(Get-ADObject -Filter "Name -eq '$($OU -replace "'", "''")' -and ObjectClass -eq 'container'")
+    }
+    if ($trouvees.Count -ne 1) {
+        $liste = ($trouvees.DistinguishedName -join "`n  ")
+        throw "OU '$OU' : $($trouvees.Count) correspondance(s). Indiquez le DN complet.`n  $liste"
+    }
+    $OU = $trouvees[0].DistinguishedName
+    Write-Host "OU retenue : $OU"
+}
+# Get-ADObject leve une erreur bloquante sur un DN absent, meme avec
+# -ErrorAction SilentlyContinue : d'ou le try.
+try { Get-ADObject -Identity $OU -ErrorAction Stop | Out-Null }
 catch { throw "OU introuvable : $OU" }
 $lignes = Import-Csv -Path $Csv -Delimiter ';' -Encoding UTF8 | Where-Object { $_.IdCommercant }
 if (-not $lignes) { throw "Aucun commercant dans $Csv (colonnes attendues : IdCommercant;Libelle;Groupe)" }
