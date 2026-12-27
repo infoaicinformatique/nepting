@@ -10,8 +10,11 @@
   pas de role administrateur propre : les administrateurs Nextcloud voient
   deja tout, d'ou l'absence d'un GG_Nepting_Admins.
 
-  Entree : le CSV exporte du backoffice (IdCommercant;Libelle), complete au
-  besoin d'une colonne Groupe (code court, ex. LPM). Sans Groupe, le code est
+  Entree : par defaut, les commercants declares dans l'application Nepting
+  (Configuration), lus par son API de service (GET /api/merchants, cle de
+  l'app Nextcloud) : un etablissement ferme retire de la Configuration n'a
+  pas de groupe. Sinon -Csv (IdCommercant;Libelle), complete au besoin
+  d'une colonne Groupe (code court, ex. LPM), -Etablissements ou -Saisie. Sans Groupe, le code est
   tire du libelle (sans accents, A-Z 0-9 et _). Plusieurs identifiants
   commercant d'un meme etablissement (meme Groupe ou meme libelle) partagent
   un seul groupe.
@@ -25,8 +28,13 @@
 
 .EXAMPLE
   .\creer-groupes-nepting.ps1 -WhatIf
-  (sans -Csv ni -Etablissements : la liste integree ci-dessous, relevee sur
-  les remises Nepting ; -Saisie pour taper les noms un par un)
+  (sans -Csv ni -Etablissements : la liste est lue dans l'application
+  Nepting, Configuration > Commercants ; l'URL et la cle de service sont
+  demandees si -Url / -Cle sont absents ; -Saisie pour taper les noms)
+.EXAMPLE
+  .\creer-groupes-nepting.ps1 -Url https://nepting.exemple.fr -WhatIf
+  (URL et cle : occ config:app:get nepting backoffice_url / api_key)
+.EXAMPLE
   .\creer-groupes-nepting.ps1 -Etablissements 'Soleil Before', 'La Petite Maison' -WhatIf
   .\creer-groupes-nepting.ps1 -Csv .\commercants-nepting.csv -WhatIf
   (sans -OU : a cote des groupes GG_PayZen_* ; -OU accepte aussi un simple nom)
@@ -39,6 +47,8 @@ param(
     [string]$Csv,
     [string[]]$Etablissements,
     [switch]$Saisie,
+    [string]$Url,
+    [string]$Cle,
     [string]$OU,
     [string]$Prefixe = 'GG_Nepting_',
     [switch]$SansDirection
@@ -64,29 +74,6 @@ function New-GroupeNepting([string]$nom, [string]$description) {
         Write-Host "Cree : $nom" -ForegroundColor Green
     }
 }
-
-# Etablissements Nepting releves sur les remises (ISN) des 26 et 27/12/2026 :
-# identifiant commercant exact, libelle Nepting, code du groupe. Un
-# etablissement apparu depuis s'ajoute ici ou par -Etablissements.
-$ListeIntegree = @'
-IdCommercant;Libelle;Groupe
-72159091870640766;ANNA CANNES;ANNA_CANNES
-72166099212525217;GINA NICE;GINA_NICE
-72174892589567902;ITALIAN STYLE PALM BEACH;ITALIAN_STYLE_PALM_BEACH
-72185208654189986;KOKORO DBXFYTE;KOKORO
-72159503263937969;La petite maison;LA_PETITE_MAISON
-72169745267703026;La truffe Marbeuf;LA_TRUFFE_MARBEUF
-72165423165300398;LUIGI;LUIGI
-72166099235169449;MEDUSA;MEDUSA
-72167908517550797;Members' bar;MEMBERS_BAR
-72171462738785697;PALM BEACH EVENEMENTIEL;PALM_BEACH_EVENEMENTIEL
-72178613046823002;PALMBEACH POOL;PALM_BEACH_POOL
-72168465944782376;Palm Beach Spa Fitness;PALM_BEACH_SPA_FITNESS
-72176775622642061;PALM BEACH SPEAKEASY;PALM_BEACH_SPEAKEASY
-72164746721253830;SARL CEASAR;SARL_CEASAR
-72156629945503929;SOLEIL - BEFORE;SOLEIL_BEFORE
-72174217070264725;VEGALAPLAGE;VEGALAPLAGE
-'@
 
 # Liste des etablissements. Avant, un CSV exporte du backoffice etait
 # obligatoire ; desormais il est facultatif : -Etablissements, ou saisie des
@@ -140,8 +127,31 @@ if ($Csv) {
         [pscustomobject]@{ IdCommercant = ''; Libelle = $_.Trim(); Groupe = '' }
     }
 } else {
-    $lignes = $ListeIntegree | ConvertFrom-Csv -Delimiter ';'
-    Write-Host "Liste integree : $(@($lignes).Count) etablissements Nepting"
+    # Avant, la liste etait relevee sur les remises recues par n8n : elle
+    # contenait des etablissements fermes. Desormais elle vient de
+    # l'application Nepting elle-meme (commercants declares en
+    # Configuration), par l'API de service de l'app Nextcloud.
+    if (-not $Url) { $Url = (Read-Host 'URL du backoffice Nepting (occ config:app:get nepting backoffice_url)').Trim() }
+    if (-not $Url) { throw 'URL du backoffice requise (-Url)' }
+    if (-not $Cle) {
+        $sec = Read-Host 'Cle de service (occ config:app:get nepting api_key)' -AsSecureString
+        $Cle = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+    }
+    if (-not $Cle) { throw 'Cle de service requise (-Cle)' }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    try {
+        # "*" : tous les commercants declares, comme pour un administrateur.
+        $commercants = Invoke-RestMethod -Uri ($Url.TrimEnd('/') + '/api/merchants') -Method Get `
+            -Headers @{ Authorization = "Bearer $Cle"; 'X-Nepting-Merchants' = '*' } -ErrorAction Stop
+    } catch {
+        throw "Lecture des commercants impossible sur $Url : $($_.Exception.Message)"
+    }
+    $lignes = @($commercants) | Where-Object { $_.merchant_id } | ForEach-Object {
+        [pscustomobject]@{ IdCommercant = [string]$_.merchant_id; Libelle = $(if ($_.label) { $_.label } else { [string]$_.merchant_id }); Groupe = '' }
+    } | Sort-Object Libelle
+    if (-not $lignes) { throw "Aucun commercant declare dans l'application Nepting (Configuration)." }
+    Write-Host "Application Nepting : $(@($lignes).Count) commercant(s) declare(s)"
 }
 
 $attribution = foreach ($l in $lignes) {
