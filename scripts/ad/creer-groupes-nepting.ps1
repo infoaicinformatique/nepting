@@ -24,6 +24,9 @@
   enregistre aussi a cote du CSV (*-attribution.csv).
 
 .EXAMPLE
+  .\creer-groupes-nepting.ps1 -WhatIf
+  (sans -Csv ni -Etablissements : le script demande les noms un par un)
+  .\creer-groupes-nepting.ps1 -Etablissements 'Soleil Before', 'La Petite Maison' -WhatIf
   .\creer-groupes-nepting.ps1 -Csv .\commercants-nepting.csv -WhatIf
   (sans -OU : a cote des groupes GG_PayZen_* ; -OU accepte aussi un simple nom)
   .\creer-groupes-nepting.ps1 -Csv .\commercants-nepting.csv -OU "OU=Nepting,OU=Groupes,DC=domaine,DC=local" -WhatIf
@@ -32,7 +35,8 @@
 #Requires -Modules ActiveDirectory
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [Parameter(Mandatory)][string]$Csv,
+    [string]$Csv,
+    [string[]]$Etablissements,
     [string]$OU,
     [string]$Prefixe = 'GG_Nepting_',
     [switch]$SansDirection
@@ -59,8 +63,21 @@ function New-GroupeNepting([string]$nom, [string]$description) {
     }
 }
 
-if (-not (Test-Path -LiteralPath $Csv -PathType Leaf)) {
-    throw "Fichier CSV introuvable : $Csv (chemin du fichier exporte du backoffice, ex. .\commercants-nepting.csv)"
+# Liste des etablissements. Avant, un CSV exporte du backoffice etait
+# obligatoire ; desormais il est facultatif : -Etablissements, ou saisie des
+# noms un par un.
+if ($Csv) {
+    if (-not (Test-Path -LiteralPath $Csv -PathType Leaf)) {
+        throw "Fichier CSV introuvable : $Csv (chemin du fichier exporte du backoffice, ex. .\commercants-nepting.csv)"
+    }
+} elseif (-not $Etablissements) {
+    Write-Host "Nom de chaque etablissement Nepting, un par ligne (Entree sur une ligne vide pour terminer) :"
+    $Etablissements = @(while ($true) {
+        $nom = (Read-Host 'Etablissement').Trim()
+        if (-not $nom) { break }
+        $nom
+    })
+    if (-not $Etablissements) { throw 'Aucun etablissement saisi.' }
 }
 
 # OU cible. Avant, seul le DN complet etait accepte ("UniversalUsers" seul
@@ -90,8 +107,14 @@ if (-not $OU) {
 # -ErrorAction SilentlyContinue : d'ou le try.
 try { Get-ADObject -Identity $OU -ErrorAction Stop | Out-Null }
 catch { throw "OU introuvable : $OU" }
-$lignes = Import-Csv -Path $Csv -Delimiter ';' -Encoding UTF8 | Where-Object { $_.IdCommercant }
-if (-not $lignes) { throw "Aucun commercant dans $Csv (colonnes attendues : IdCommercant;Libelle;Groupe)" }
+if ($Csv) {
+    $lignes = Import-Csv -Path $Csv -Delimiter ';' -Encoding UTF8 | Where-Object { $_.IdCommercant -or $_.Libelle }
+    if (-not $lignes) { throw "Aucun commercant dans $Csv (colonnes attendues : IdCommercant;Libelle;Groupe)" }
+} else {
+    $lignes = $Etablissements | Where-Object { $_ } | ForEach-Object {
+        [pscustomobject]@{ IdCommercant = ''; Libelle = $_.Trim(); Groupe = '' }
+    }
+}
 
 $attribution = foreach ($l in $lignes) {
     $code = if ($l.PSObject.Properties['Groupe'] -and $l.Groupe) { ConvertTo-Code $l.Groupe } else { ConvertTo-Code $l.Libelle }
@@ -106,8 +129,8 @@ $attribution = foreach ($l in $lignes) {
 # Un groupe par etablissement, sa description cite ses identifiants.
 foreach ($g in $attribution | Group-Object Groupe) {
     $libelle = ($g.Group | Select-Object -First 1).Commercant
-    $ids = ($g.Group.IdCommercant | Sort-Object -Unique) -join ', '
-    $desc = "Nepting TPE - acces a $libelle (ID $ids)"
+    $ids = (@($g.Group.IdCommercant | Where-Object { $_ }) | Sort-Object -Unique) -join ', '
+    $desc = if ($ids) { "Nepting TPE - acces a $libelle (ID $ids)" } else { "Nepting TPE - acces a $libelle" }
     if ($desc.Length -gt 1024) { $desc = $desc.Substring(0, 1024) }
     New-GroupeNepting $g.Name $desc
 }
@@ -120,7 +143,8 @@ if (-not $SansDirection) {
 $sortie = $attribution | Select-Object Commercant, IdCommercant,
     @{ n = 'Groupes Nextcloud'; e = { if ($SansDirection) { $_.Groupe } else { "$($_.Groupe), $($Prefixe)Direction" } } }
 $sortie | Format-Table -AutoSize
-$fichier = [IO.Path]::ChangeExtension((Resolve-Path $Csv).Path, $null).TrimEnd('.') + '-attribution.csv'
+$fichier = if ($Csv) { [IO.Path]::ChangeExtension((Resolve-Path $Csv).Path, $null).TrimEnd('.') + '-attribution.csv' }
+           else { Join-Path (Get-Location) 'groupes-nepting-attribution.csv' }
 $sortie | Export-Csv -Path $fichier -Delimiter ';' -Encoding UTF8 -NoTypeInformation
 Write-Host "Attribution enregistree : $fichier"
 Write-Host 'Ensuite : synchronisation LDAP de Nextcloud (filtre de groupes incluant GG_Nepting_*), puis attribution des groupes par commercant.'
