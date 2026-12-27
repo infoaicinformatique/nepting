@@ -600,6 +600,18 @@ Teste sur Nextcloud 31 (conteneur `nextcloud:31-apache`) : perimetre par
 groupe et par utilisateur, refus sans attribution, ecriture refusee (405),
 fiche d'un commercant hors perimetre (404), reglages admin, theme sombre.
 
+### Groupes Active Directory
+
+`scripts/ad/creer-groupes-nepting.ps1` (PowerShell, module ActiveDirectory)
+cree les groupes d'acces sur le modele PayZen : `GG_Nepting_<Code>` par
+etablissement et `GG_Nepting_Direction` (tous), groupes de securite globaux
+dans l'OU donnee, sans rien modifier d'existant (`-WhatIf` pour essayer).
+Entree : `IdCommercant;Libelle[;Groupe]`, exporte de la table `merchants`
+(plusieurs identifiants d'un meme etablissement partagent un groupe).
+Sortie : le tableau commercant -> groupes a reporter dans Commercants et
+acces. Pas de `GG_Nepting_Admins` : seuls les administrateurs Nextcloud
+voient tout. Nextcloud doit synchroniser ces groupes (filtre LDAP).
+
 ## Pistes ouvertes (non planifiees)
 
 - **Webhook d'alertes non branche.** `ALERT_WEBHOOK_URL` reste vide : les

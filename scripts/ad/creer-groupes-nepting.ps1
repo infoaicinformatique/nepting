@@ -1,0 +1,97 @@
+<#
+.SYNOPSIS
+  Cree dans l'Active Directory les groupes d'acces a l'app Nextcloud
+  Nepting TPE, sur le modele des groupes PayZen (GG_PayZen_Direction,
+  GG_PayZen_<Etablissement>).
+
+.DESCRIPTION
+  Un groupe de securite global par etablissement (GG_Nepting_<Code>) et un
+  groupe GG_Nepting_Direction (tous les etablissements). L'app Nepting n'a
+  pas de role administrateur propre : les administrateurs Nextcloud voient
+  deja tout, d'ou l'absence d'un GG_Nepting_Admins.
+
+  Entree : le CSV exporte du backoffice (IdCommercant;Libelle), complete au
+  besoin d'une colonne Groupe (code court, ex. LPM). Sans Groupe, le code est
+  tire du libelle (sans accents, A-Z 0-9 et _). Plusieurs identifiants
+  commercant d'un meme etablissement (meme Groupe ou meme libelle) partagent
+  un seul groupe.
+
+  Le script ne supprime ni ne modifie rien : un groupe deja present est
+  laisse tel quel. -WhatIf montre ce qui serait cree sans rien creer.
+
+  En sortie : le tableau Commercant -> groupes a attribuer dans Nextcloud
+  (Parametres d'administration > Nepting TPE > Commercants et acces),
+  enregistre aussi a cote du CSV (*-attribution.csv).
+
+.EXAMPLE
+  .\creer-groupes-nepting.ps1 -Csv .\commercants-nepting.csv -OU "OU=Nepting,OU=Groupes,DC=domaine,DC=local" -WhatIf
+  .\creer-groupes-nepting.ps1 -Csv .\commercants-nepting.csv -OU "OU=Nepting,OU=Groupes,DC=domaine,DC=local"
+#>
+#Requires -Modules ActiveDirectory
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [Parameter(Mandatory)][string]$Csv,
+    [Parameter(Mandatory)][string]$OU,
+    [string]$Prefixe = 'GG_Nepting_',
+    [switch]$SansDirection
+)
+
+Import-Module ActiveDirectory -ErrorAction Stop
+
+# Code de groupe tire d'un libelle : "SOLEIL - BEFORE (ZOA)" -> SOLEIL_BEFORE_ZOA.
+function ConvertTo-Code([string]$texte) {
+    $sansAccents = -join ($texte.Normalize([Text.NormalizationForm]::FormD).ToCharArray() |
+        Where-Object { [Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne 'NonSpacingMark' })
+    return (($sansAccents.ToUpperInvariant() -replace '[^A-Z0-9]+', '_').Trim('_'))
+}
+
+function New-GroupeNepting([string]$nom, [string]$description) {
+    if (Get-ADGroup -Filter "SamAccountName -eq '$nom'" -ErrorAction SilentlyContinue) {
+        Write-Host "Deja present : $nom" -ForegroundColor DarkGray
+        return
+    }
+    if ($PSCmdlet.ShouldProcess("$nom dans $OU", 'Creer le groupe')) {
+        New-ADGroup -Name $nom -SamAccountName $nom -DisplayName $nom -GroupScope Global `
+            -GroupCategory Security -Path $OU -Description $description
+        Write-Host "Cree : $nom" -ForegroundColor Green
+    }
+}
+
+# Get-ADOrganizationalUnit leve une erreur bloquante sur une OU absente,
+# meme avec -ErrorAction SilentlyContinue : d'ou le try.
+try { Get-ADOrganizationalUnit -Identity $OU -ErrorAction Stop | Out-Null }
+catch { throw "OU introuvable : $OU" }
+$lignes = Import-Csv -Path $Csv -Delimiter ';' -Encoding UTF8 | Where-Object { $_.IdCommercant }
+if (-not $lignes) { throw "Aucun commercant dans $Csv (colonnes attendues : IdCommercant;Libelle;Groupe)" }
+
+$attribution = foreach ($l in $lignes) {
+    $code = if ($l.PSObject.Properties['Groupe'] -and $l.Groupe) { ConvertTo-Code $l.Groupe } else { ConvertTo-Code $l.Libelle }
+    if (-not $code) { $code = ConvertTo-Code $l.IdCommercant }
+    [pscustomobject]@{
+        Commercant   = $l.Libelle
+        IdCommercant = $l.IdCommercant
+        Groupe       = $Prefixe + $code
+    }
+}
+
+# Un groupe par etablissement, sa description cite ses identifiants.
+foreach ($g in $attribution | Group-Object Groupe) {
+    $libelle = ($g.Group | Select-Object -First 1).Commercant
+    $ids = ($g.Group.IdCommercant | Sort-Object -Unique) -join ', '
+    $desc = "Nepting TPE - acces a $libelle (ID $ids)"
+    if ($desc.Length -gt 1024) { $desc = $desc.Substring(0, 1024) }
+    New-GroupeNepting $g.Name $desc
+}
+if (-not $SansDirection) {
+    New-GroupeNepting ($Prefixe + 'Direction') 'Nepting TPE - acces a tous les etablissements (a attribuer sur chaque commercant)'
+}
+
+# Tableau a reporter dans Nextcloud : chaque commercant recoit son groupe
+# (et GG_Nepting_Direction, qui n'a de sens que s'il est sur tous).
+$sortie = $attribution | Select-Object Commercant, IdCommercant,
+    @{ n = 'Groupes Nextcloud'; e = { if ($SansDirection) { $_.Groupe } else { "$($_.Groupe), $($Prefixe)Direction" } } }
+$sortie | Format-Table -AutoSize
+$fichier = [IO.Path]::ChangeExtension((Resolve-Path $Csv).Path, $null).TrimEnd('.') + '-attribution.csv'
+$sortie | Export-Csv -Path $fichier -Delimiter ';' -Encoding UTF8 -NoTypeInformation
+Write-Host "Attribution enregistree : $fichier"
+Write-Host 'Ensuite : synchronisation LDAP de Nextcloud (filtre de groupes incluant GG_Nepting_*), puis attribution des groupes par commercant.'
