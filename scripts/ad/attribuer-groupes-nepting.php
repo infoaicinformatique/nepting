@@ -5,8 +5,10 @@
  * groupe GG_Nepting_<Code> et GG_Nepting_Direction.
  *
  * Pourquoi : saisir 22 commercants a la main dans les reglages est long et
- * source d'oublis. Le script FUSIONNE : groupes et utilisateurs deja
- * attribues sont conserves, rien n'est retire. Un groupe inconnu de
+ * source d'oublis. Le script FUSIONNE les groupes (ceux deja attribues
+ * sont conserves) et RETIRE les utilisateurs attribues un par un, sur tous
+ * les commercants : l'acces passe desormais uniquement par les groupes AD
+ * (demande du 27/12/2026, les utilisateurs y sont tous integres). Un groupe inconnu de
  * Nextcloud (synchronisation LDAP pas encore faite) arrete tout.
  *
  * Usage (dans le conteneur Nextcloud, en www-data) :
@@ -111,6 +113,19 @@ foreach ($voulu as $id => $v) {
 	}
 	printf("%-18s %s  %s\n", $v['label'], $id, $ajout ? '+ ' . implode(', ', $ajout) : '(deja attribue)');
 }
+
+// Utilisateurs attribues un par un : retires partout, y compris sur un
+// commercant absent du CSV.
+$retires = 0;
+foreach ($regles as &$r) {
+	if (!empty($r['users'])) {
+		printf("%-18s %s  - utilisateurs : %s\n", $r['label'] ?? '', $r['merchant'] ?? '', implode(', ', $r['users']));
+		$retires += count($r['users']);
+	}
+	$r['users'] = [];
+}
+unset($r);
+echo $retires ? "\n$retires attribution(s) d'utilisateur retiree(s).\n" : "\nAucun utilisateur attribue un par un.\n";
 
 if ($ecrire) {
 	$config->setAppValue('nepting', 'rules', json_encode(array_values($regles)));

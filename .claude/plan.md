@@ -616,7 +616,7 @@ plusieurs identifiants d'un meme etablissement partagent un groupe),
 Sortie : le tableau commercant -> groupes a reporter dans Commercants et
 acces, que `scripts/ad/attribuer-groupes-nepting.php` (dans le conteneur
 Nextcloud, simulation puis `--ecrire`) fusionne dans la preference `rules`
-de l'app sans rien retirer. Pas de `GG_Nepting_Admins` : seuls les administrateurs Nextcloud
+de l'app (groupes ajoutes, utilisateurs attribues un par un retires). Pas de `GG_Nepting_Admins` : seuls les administrateurs Nextcloud
 voient tout. Nextcloud doit synchroniser ces groupes (filtre LDAP).
 
 ## Pistes ouvertes (non planifiees)
