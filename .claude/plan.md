@@ -614,7 +614,9 @@ etablissements fermes. Sinon `-Csv` (`IdCommercant;Libelle[;Groupe]`,
 plusieurs identifiants d'un meme etablissement partagent un groupe),
 `-Etablissements` ou `-Saisie`.
 Sortie : le tableau commercant -> groupes a reporter dans Commercants et
-acces. Pas de `GG_Nepting_Admins` : seuls les administrateurs Nextcloud
+acces, que `scripts/ad/attribuer-groupes-nepting.php` (dans le conteneur
+Nextcloud, simulation puis `--ecrire`) fusionne dans la preference `rules`
+de l'app sans rien retirer. Pas de `GG_Nepting_Admins` : seuls les administrateurs Nextcloud
 voient tout. Nextcloud doit synchroniser ces groupes (filtre LDAP).
 
 ## Pistes ouvertes (non planifiees)
