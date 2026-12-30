@@ -44,7 +44,12 @@ class AccessService {
 				$merchants[$rule['merchant']] = true;
 			}
 		}
-		return array_keys($merchants);
+		// array_keys rend un entier pour une cle entierement numerique
+		// ("72165423165300398" -> int) : avant, la liste des etablissements
+		// de la page personnelle restait vide (comparaison stricte avec les
+		// chaines des regles) et l'envoi du rapport echouait (strict_types).
+		// Desormais toujours des chaines.
+		return array_map('strval', array_keys($merchants));
 	}
 
 	public function hasAccess(IUser $user): bool {
