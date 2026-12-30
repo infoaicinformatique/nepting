@@ -12,8 +12,9 @@ use OCP\BackgroundJob\IJob;
 use OCP\BackgroundJob\TimedJob;
 
 /**
- * Rapport quotidien, a l'heure d'envoi reglee par l'administrateur (heure de
- * Paris, 06:30 par defaut). Avant, l'heure etait figee a 06:30 ; desormais
+ * Rapport quotidien, a l'heure d'envoi de chaque destinataire : la sienne
+ * (parametres personnels) ou celle de l'administrateur (heure de Paris,
+ * 06:30 par defaut). Avant, l'heure etait figee a 06:30 ; desormais
  * elle suit le reglage, qui tombe forcement apres la tranche horaire
  * rapportee (ReportBuilder::sendAllowed) : la tranche est alors complete.
  *
@@ -40,11 +41,24 @@ class DailyReportJob extends TimedJob {
 		$now = $this->time->getDateTime('now', new \DateTimeZone(ReportBuilder::TIMEZONE));
 		$now = \DateTimeImmutable::createFromInterface($now);
 		$today = $now->format('Y-m-d');
-		$sendAt = $this->settings->getReportWindow()['send'];
-		if ($now->format('H:i') < $sendAt || $this->settings->getReportLastDate() === $today) {
+		// Chacun a son heure d'envoi (sa tranche, sinon celle de
+		// l'administrateur) : sont dus ceux dont l'heure est passee et qui
+		// n'ont rien recu aujourd'hui.
+		$dates = $this->settings->getReportLastDates();
+		$common = $this->settings->getReportLastDate();
+		$hm = $now->format('H:i');
+		$due = [];
+		foreach ($this->settings->getReportRecipients() as $uid) {
+			$last = $dates === null ? $common : ($dates[$uid] ?? '');
+			if ($last !== $today && $hm >= $this->settings->getReportWindowFor($uid)['send']) {
+				$due[] = $uid;
+			}
+		}
+		if ($due === []) {
 			return;
 		}
-		$this->settings->setReportLastDate($today);
-		$this->reports->sendAll($now);
+		// Note avant l'envoi : un envoi interrompu n'est pas rejoue.
+		$this->settings->markReportSent($due, $today);
+		$this->reports->sendAll($now, $due);
 	}
 }

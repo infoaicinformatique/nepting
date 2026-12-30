@@ -33,14 +33,20 @@ class DailyReportService {
 	}
 
 	/**
-	 * Envoi a tous les destinataires valides.
+	 * Envoi aux destinataires valides ($uids : seulement ceux-la, ceux dont
+	 * l'heure d'envoi est venue).
 	 *
+	 * @param list<string>|null $uids
 	 * @return array{sent: int, skipped: int, failed: int}
 	 */
-	public function sendAll(\DateTimeImmutable $now): array {
+	public function sendAll(\DateTimeImmutable $now, ?array $uids = null): array {
 		$stats = ['sent' => 0, 'skipped' => 0, 'failed' => 0];
 		$emails = $this->settings->getReportEmails();
-		foreach ($this->settings->getReportRecipients() as $uid) {
+		$recipients = $this->settings->getReportRecipients();
+		if ($uids !== null) {
+			$recipients = array_values(array_intersect($recipients, $uids));
+		}
+		foreach ($recipients as $uid) {
 			$user = $this->userManager->get($uid);
 			$result = $user === null ? 'utilisateur introuvable'
 				: $this->sendTo($user, $now, $emails[$uid] ?? null, $this->settings->getReportAttachmentsFor($uid));
@@ -81,9 +87,10 @@ class DailyReportService {
 		if ($merchants !== null && count($merchants) === 0) {
 			return 'aucun commercant attribue';
 		}
-		// Tranche reglee par l'administrateur, la meme pour tous les
-		// commercants : la derniere terminee a l'instant de l'envoi.
-		$window = $this->settings->getReportWindow();
+		// Tranche du destinataire (la sienne, sinon celle de
+		// l'administrateur), la meme pour tous ses commercants : la
+		// derniere terminee a l'instant de l'envoi.
+		$window = $this->settings->getReportWindowFor($user->getUID());
 		$period = ReportBuilder::period($now, $window['start'], $window['end']);
 		$query = http_build_query(['by' => 'merchant', 'split' => 'contract',
 			'from' => $period['from'], 'to' => $period['to']]);

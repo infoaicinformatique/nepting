@@ -608,9 +608,16 @@ recoit tout) :
   ligne (abonnement, adresse, pieces jointes) dans Parametres personnels >
   Nepting TPE (app 1.4.23 : `Settings/Personal` + `PersonalSection`,
   `MyReportController` : GET/PUT `/my-report`, POST `/my-report/test`
-  limite a un apercu par minute via la preference `report_test_at`) ; la
-  tranche et l'interrupteur general restent a l'administrateur, dont
-  l'enregistrement reecrit tout le tableau (recharger avant). Avertissement a l'ecran pour un destinataire
+  limite a un apercu par minute via la preference `report_test_at`), ainsi
+  que sa propre tranche et heure d'envoi (`report_windows`, uid ->
+  {start, end, send}, memes regles ; absente = tranche de l'administrateur,
+  qui devient la tranche par defaut) et ses fusions (editeur branche sur
+  `/favorite-merges`, defauts fournis par `ReportBuilder::MERGES`). La
+  tache envoie a chacun a son heure : `report_last_dates` (uid -> jour),
+  le jour commun `report_last_date` servant tant que cette cle n'existe
+  pas (pas de renvoi le jour de la mise a jour). L'interrupteur general
+  reste a l'administrateur, dont l'enregistrement reecrit tout le tableau
+  des abonnes (recharger avant) mais jamais les tranches personnelles. Avertissement a l'ecran pour un destinataire
   sans adresse ou sans commercant ; bouton
   "M'envoyer un apercu maintenant" (`admin#reportTest`) qui envoie le
   rapport de l'administrateur connecte.

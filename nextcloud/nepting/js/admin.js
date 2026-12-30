@@ -213,8 +213,14 @@
 				const who = el('td', {}, u.name || u.id);
 				if (u.name && u.name !== u.id) who.appendChild(el('span', { class: 'nepting-id' }, ' ' + u.id));
 				tr.appendChild(who);
-				tr.appendChild(el('td', {}, u.merchants === null ? 'Tous (administrateur)'
+				const scope = tr.appendChild(el('td', {}, u.merchants === null ? 'Tous (administrateur)'
 					: u.merchants + ' commerçant' + (u.merchants > 1 ? 's' : '')));
+				// Tranche choisie par l'utilisateur dans ses parametres personnels.
+				if (u.window) {
+					scope.appendChild(el('br'));
+					scope.appendChild(el('span', { class: 'nepting-id' }, 'Sa tranche : ' + u.window.start + '–'
+						+ u.window.end + ', envoi ' + u.window.send));
+				}
 				const mail = el('input', { type: 'email', class: 'nepting-email', maxlength: '254',
 					placeholder: u.profileEmail || 'Adresse à saisir', 'aria-label': 'Adresse de réception pour ' + (u.name || u.id) });
 				mail.value = u.email || '';

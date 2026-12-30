@@ -37,6 +37,9 @@ class Personal implements ISettings {
 		return new TemplateResponse(Application::APP_ID, 'personal', [
 			'stateUrl' => $this->url->linkToRoute('nepting.my_report.show'),
 			'testUrl' => $this->url->linkToRoute('nepting.my_report.test'),
+			// Fusions du favori : celles de l'app (WorkspaceController), lues
+			// aussi par le rapport quotidien.
+			'mergesUrl' => $this->url->linkToRoute('nepting.workspace.favoriteMerges'),
 		]);
 	}
 

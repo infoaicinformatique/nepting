@@ -53,7 +53,8 @@
 		l'envoi a lieu après sa fin. L'envoi passe par la messagerie de Nextcloud (Paramètres de base,
 		serveur e-mail), à l'adresse saisie ou, si elle est vide, à celle du profil. Pièces jointes
 		au choix par personne : PDF et Excel (CSV), avec les mêmes fusions. Chaque utilisateur peut
-		aussi régler lui-même sa ligne (abonnement, adresse, pièces jointes) dans ses Paramètres
+		aussi régler lui-même sa ligne (abonnement, adresse, pièces jointes, fusions, sa propre
+		tranche et son heure d'envoi) dans ses Paramètres
 		personnels &gt; Nepting TPE : rechargez cette page avant d'enregistrer pour ne pas écraser
 		un changement récent.
 	</p>
@@ -68,7 +69,7 @@
 		</label>
 	</p>
 	<fieldset class="nepting-window">
-		<legend>Tranche horaire (heure de Paris)</legend>
+		<legend>Tranche horaire par défaut (heure de Paris)</legend>
 		<label>Du <input type="time" id="nepting-report-start" step="60" required></label>
 		<label>au <input type="time" id="nepting-report-end" step="60" required></label>
 		<label>— envoi à <input type="time" id="nepting-report-send" step="60" required></label>

@@ -10,3 +10,14 @@
 #nepting-personal .nepting-window legend { font-weight: bold; margin-bottom: 4px; }
 #nepting-personal .nepting-window-hint { color: var(--color-error-text, var(--color-error)); }
 #nepting-personal .nepting-my-scope { font-weight: bold; }
+#nepting-personal .nepting-window label { margin-right: 12px; }
+#nepting-personal .nepting-window input[type="time"] { width: auto; }
+#nepting-personal .nepting-window input[type="time"]:disabled { opacity: .6; }
+#nepting-personal .nepting-my-window { color: var(--color-text-maxcontrast); margin-left: 8px; }
+#nepting-personal p.nepting-my-window { margin-left: 0; }
+#nepting-personal .nepting-my-window.nepting-msg--error { color: var(--color-error-text, var(--color-error)); }
+#nepting-personal .nepting-merge { border: 1px solid var(--color-border); border-radius: var(--border-radius-large, 8px); padding: 8px 12px; margin-bottom: 8px; max-width: 720px; }
+#nepting-personal .nepting-merge-head { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+#nepting-personal .nepting-merge-name { flex: 1; max-width: 320px; }
+#nepting-personal .nepting-merge-line { margin: 4px 0; }
+#nepting-personal .nepting-merge-line > span:first-child { display: inline-block; min-width: 70px; color: var(--color-text-maxcontrast); }
