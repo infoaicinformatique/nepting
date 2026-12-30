@@ -8,6 +8,7 @@ use OCA\Nepting\AppInfo\Application;
 use OCA\Nepting\Service\AccessService;
 use OCA\Nepting\Service\BackofficeClient;
 use OCA\Nepting\Service\DailyReportService;
+use OCA\Nepting\Service\ReportBuilder;
 use OCA\Nepting\Service\SettingsService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
@@ -67,11 +68,37 @@ class AdminController extends Controller {
 	 * @param array<int, array<string, mixed>> $rules
 	 */
 	public function save(string $backofficeUrl = '', string $apiKey = '', array $rules = [],
-		bool $reportEnabled = false, array $reportRecipients = []): JSONResponse {
+		bool $reportEnabled = false, array $reportRecipients = [], string $reportStart = ReportBuilder::DEFAULT_TIME,
+		string $reportEnd = ReportBuilder::DEFAULT_TIME, string $reportSend = ReportBuilder::DEFAULT_TIME,
+		array $reportEmails = []): JSONResponse {
 		$url = rtrim(trim($backofficeUrl), '/');
 		if (!preg_match('~^https?://[^\s/?#]+(:\d+)?(/[^\s?#]*)?$~', $url)) {
 			return new JSONResponse(['error' => 'Adresse du backoffice invalide (http:// ou https://)'],
 				Http::STATUS_BAD_REQUEST);
+		}
+		// Tranche horaire et heure d'envoi verifiees avant toute ecriture :
+		// un envoi pendant la tranche rapporterait une journee incomplete.
+		foreach (['début' => $reportStart, 'fin' => $reportEnd, 'envoi' => $reportSend] as $name => $t) {
+			if (!ReportBuilder::isTime($t)) {
+				return new JSONResponse(['error' => "Rapport : heure de $name invalide (HH:MM)"], Http::STATUS_BAD_REQUEST);
+			}
+		}
+		if (!ReportBuilder::sendAllowed($reportStart, $reportEnd, $reportSend)) {
+			return new JSONResponse(['error' => "Rapport : l'envoi ($reportSend) doit avoir lieu après la fin de la tranche "
+				. "($reportEnd) et avant son début ($reportStart)"], Http::STATUS_BAD_REQUEST);
+		}
+		$emails = [];
+		foreach ($reportEmails as $uid => $email) {
+			$uid = trim((string)$uid);
+			$email = trim((string)$email);
+			if ($uid === '' || $email === '' || !$this->userManager->userExists($uid)) {
+				continue;
+			}
+			if (mb_strlen($email) > 254 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+				$who = $this->userManager->getDisplayName($uid) ?? $uid;
+				return new JSONResponse(['error' => "Rapport : adresse e-mail invalide pour $who"], Http::STATUS_BAD_REQUEST);
+			}
+			$emails[$uid] = $email;
 		}
 		// Champ vide : la cle enregistree est conservee (elle n'est jamais
 		// renvoyee au navigateur).
@@ -120,6 +147,8 @@ class AdminController extends Controller {
 		$recipients = array_values(array_filter($this->cleanList($reportRecipients),
 			fn ($uid) => $this->userManager->userExists($uid)));
 		$this->settings->setReportRecipients($recipients);
+		$this->settings->setReportEmails($emails);
+		$this->settings->setReportWindow(['start' => $reportStart, 'end' => $reportEnd, 'send' => $reportSend]);
 		$this->settings->setReportEnabled($reportEnabled);
 		$data = $check->getData();
 		$data['rules'] = $clean;
@@ -157,37 +186,79 @@ class AdminController extends Controller {
 		if ($user === null) {
 			return new JSONResponse(['error' => 'Session expiree'], Http::STATUS_UNAUTHORIZED);
 		}
-		$result = $this->reports->sendTo($user, new \DateTimeImmutable('now'));
+		// Adresse saisie pour l'administrateur dans le tableau, sinon profil.
+		$email = $this->settings->getReportEmails()[$user->getUID()] ?? null;
+		$result = $this->reports->sendTo($user, new \DateTimeImmutable('now'), $email);
 		if ($result !== true) {
 			return new JSONResponse(['error' => 'Aperçu non envoyé : ' . $result], Http::STATUS_BAD_GATEWAY);
 		}
-		return new JSONResponse(['sent' => $user->getEMailAddress()]);
+		return new JSONResponse(['sent' => $email ?? $user->getEMailAddress()]);
 	}
 
 	/**
-	 * Etat du rapport pour l'interface : destinataires avec nom, presence
-	 * d'une adresse e-mail et nombre de commercants accessibles (null =
-	 * administrateur, tous), pour signaler qui ne recevra rien.
+	 * Etat du rapport pour l'interface : tranche horaire, et chaque
+	 * utilisateur qui a acces a l'app (membres des groupes attribues,
+	 * utilisateurs attribues, administrateurs) avec son adresse de profil,
+	 * l'adresse saisie pour lui, s'il recoit le rapport et le nombre de
+	 * commercants qu'il voit (null = administrateur, tous). Avant, il
+	 * fallait chercher chaque destinataire par son nom ; desormais la liste
+	 * est celle des personnes qui ont acces, a cocher.
 	 *
-	 * @return array{enabled: bool, lastDate: string, recipients: list<array<string, mixed>>}
+	 * @return array{enabled: bool, lastDate: string, window: array<string, string>, users: list<array<string, mixed>>}
 	 */
 	private function reportState(): array {
+		$recipients = $this->settings->getReportRecipients();
+		$emails = $this->settings->getReportEmails();
 		$out = [];
-		foreach ($this->settings->getReportRecipients() as $uid) {
-			$user = $this->userManager->get($uid);
-			if ($user === null) {
-				continue;
-			}
+		foreach ($this->reportCandidates($recipients) as $user) {
+			$uid = $user->getUID();
 			$merchants = $this->access->merchantsFor($user);
 			$out[] = [
 				'id' => $uid,
 				'name' => $user->getDisplayName(),
-				'email' => (string)($user->getEMailAddress() ?? '') !== '',
+				'profileEmail' => (string)($user->getEMailAddress() ?? ''),
+				'email' => $emails[$uid] ?? '',
+				'receives' => in_array($uid, $recipients, true),
 				'merchants' => $merchants === null ? null : count($merchants),
 			];
 		}
+		usort($out, fn ($a, $b) => strcasecmp($a['name'], $b['name']));
 		return ['enabled' => $this->settings->isReportEnabled(),
-			'lastDate' => $this->settings->getReportLastDate(), 'recipients' => $out];
+			'lastDate' => $this->settings->getReportLastDate(),
+			'window' => $this->settings->getReportWindow(), 'users' => $out];
+	}
+
+	/**
+	 * Utilisateurs qui ont acces a l'app, plus les destinataires deja
+	 * enregistres (meme s'ils ont perdu leurs droits : l'administrateur doit
+	 * les voir pour les decocher). 500 au plus.
+	 *
+	 * @param list<string> $recipients
+	 * @return list<\OCP\IUser>
+	 */
+	private function reportCandidates(array $recipients): array {
+		$users = [];
+		$add = function ($user) use (&$users) {
+			if ($user !== null && count($users) < 500) {
+				$users[$user->getUID()] = $user;
+			}
+		};
+		$groups = ['admin'];
+		foreach ($this->settings->getRules() as $rule) {
+			$groups = array_merge($groups, $rule['groups'] ?? []);
+			foreach ($rule['users'] ?? [] as $uid) {
+				$add($this->userManager->get($uid));
+			}
+		}
+		foreach (array_unique($groups) as $gid) {
+			foreach ($this->groupManager->get($gid)?->getUsers() ?? [] as $user) {
+				$add($user);
+			}
+		}
+		foreach ($recipients as $uid) {
+			$add($this->userManager->get($uid));
+		}
+		return array_values($users);
 	}
 
 	/**

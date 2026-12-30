@@ -47,11 +47,11 @@
 
 	<h3>Rapport quotidien par e-mail</h3>
 	<p class="settings-hint">
-		Chaque matin à 6 h 30 (heure de Paris), chaque collaborateur choisi ci-dessous reçoit la
-		ventilation « favori » : par commerçant, service de 6 h 30 la veille à 6 h 30,
-		CB / Visa / Mastercard et Amex fusionnés, limitée aux commerçants auxquels il a accès.
-		L'envoi passe par la messagerie de Nextcloud (Paramètres de base, serveur e-mail) et
-		l'adresse e-mail du profil de chacun.
+		Chaque jour, à l'heure d'envoi, chaque utilisateur coché ci-dessous reçoit la ventilation
+		« favori » de la tranche horaire terminée : par commerçant, limitée aux commerçants auxquels
+		il a accès, avec ses propres fusions. La tranche est la même pour tous les commerçants ;
+		l'envoi a lieu après sa fin. L'envoi passe par la messagerie de Nextcloud (Paramètres de base,
+		serveur e-mail), à l'adresse saisie ou, si elle est vide, à celle du profil.
 	</p>
 	<?php /* Case native, dans son libelle. Avant, la classe "checkbox" de
 	   Nextcloud cachait la vraie case a 10 000 px a gauche de l'ecran et
@@ -63,11 +63,22 @@
 			Envoyer le rapport quotidien
 		</label>
 	</p>
-	<div class="nepting-field nepting-report-users">
-		<label>Collaborateurs destinataires</label>
-		<div id="nepting-report-users"></div>
-		<ul id="nepting-report-warn" class="nepting-report-warn"></ul>
-	</div>
+	<fieldset class="nepting-window">
+		<legend>Tranche horaire (heure de Paris)</legend>
+		<label>Du <input type="time" id="nepting-report-start" step="60" required></label>
+		<label>au <input type="time" id="nepting-report-end" step="60" required></label>
+		<label>— envoi à <input type="time" id="nepting-report-send" step="60" required></label>
+		<p id="nepting-window-hint" class="nepting-window-hint" role="status"></p>
+	</fieldset>
+	<table class="nepting-report grid">
+		<thead>
+			<tr><th>Recevoir</th><th>Utilisateur</th><th>Accès</th><th>Adresse e-mail de réception</th></tr>
+		</thead>
+		<tbody id="nepting-report-body">
+			<tr><td colspan="4" class="nepting-empty">Chargement…</td></tr>
+		</tbody>
+	</table>
+	<ul id="nepting-report-warn" class="nepting-report-warn"></ul>
 	<p>
 		<button id="nepting-report-test" class="button" type="button">M'envoyer un aperçu maintenant</button>
 		<span id="nepting-report-msg" class="nepting-msg" role="status"></span>

@@ -14,7 +14,8 @@ use Psr\Log\LoggerInterface;
 
 /**
  * Rapport quotidien par e-mail : a chaque collaborateur valide par
- * l'administrateur, la ventilation "favori" de SES commercants (droits de
+ * l'administrateur, a l'adresse qu'il a saisie pour lui (a defaut celle du
+ * profil), la ventilation "favori" de SES commercants (droits de
  * l'app : AccessService), envoyee par la messagerie de Nextcloud (reglages
  * de base, serveur SMTP). Les journaux ne portent que des compteurs.
  */
@@ -38,9 +39,10 @@ class DailyReportService {
 	 */
 	public function sendAll(\DateTimeImmutable $now): array {
 		$stats = ['sent' => 0, 'skipped' => 0, 'failed' => 0];
+		$emails = $this->settings->getReportEmails();
 		foreach ($this->settings->getReportRecipients() as $uid) {
 			$user = $this->userManager->get($uid);
-			$result = $user === null ? 'utilisateur introuvable' : $this->sendTo($user, $now);
+			$result = $user === null ? 'utilisateur introuvable' : $this->sendTo($user, $now, $emails[$uid] ?? null);
 			if ($result === true) {
 				$stats['sent']++;
 			} elseif (str_starts_with($result, 'echec')) {
@@ -55,15 +57,19 @@ class DailyReportService {
 	}
 
 	/**
+	 * @param string|null $email adresse saisie par l'administrateur ; null ou
+	 *                           vide : celle du profil Nextcloud
 	 * @return true|string true si envoye, sinon la raison (en francais).
 	 */
-	public function sendTo(IUser $user, \DateTimeImmutable $now): bool|string {
+	public function sendTo(IUser $user, \DateTimeImmutable $now, ?string $email = null): bool|string {
 		if (!$this->backoffice->isConfigured()) {
 			return 'backoffice non configure';
 		}
-		$email = $user->getEMailAddress();
 		if ($email === null || $email === '') {
-			return 'pas d\'adresse e-mail dans le profil Nextcloud';
+			$email = $user->getEMailAddress();
+		}
+		if ($email === null || $email === '') {
+			return 'pas d\'adresse e-mail (ni saisie, ni dans le profil Nextcloud)';
 		}
 		// Droits relus a chaque envoi : un collaborateur retire d'un
 		// commercant ne recoit plus ses chiffres des le lendemain.
@@ -71,7 +77,10 @@ class DailyReportService {
 		if ($merchants !== null && count($merchants) === 0) {
 			return 'aucun commercant attribue';
 		}
-		$period = ReportBuilder::period($now);
+		// Tranche reglee par l'administrateur, la meme pour tous les
+		// commercants : la derniere terminee a l'instant de l'envoi.
+		$window = $this->settings->getReportWindow();
+		$period = ReportBuilder::period($now, $window['start'], $window['end']);
 		$query = http_build_query(['by' => 'merchant', 'split' => 'contract',
 			'from' => $period['from'], 'to' => $period['to']]);
 		$result = $this->backoffice->get('stats/breakdown', $query, $merchants, $user->getUID());

@@ -135,28 +135,96 @@
 			return data;
 		}
 
-		// Rapport quotidien : interrupteur, destinataires (meme selecteur que
-		// les regles), et avertissement pour qui ne recevra rien (pas d'e-mail
-		// dans son profil, aucun commercant attribue).
+		// Rapport quotidien : interrupteur, tranche horaire commune a tous les
+		// commercants avec son heure d'envoi, et tableau des utilisateurs qui
+		// ont acces (case Recevoir + adresse). Avant, les destinataires se
+		// cherchaient un par un et l'adresse etait forcement celle du profil.
 		const reportOn = document.getElementById('nepting-report-on');
-		const reportBox = document.getElementById('nepting-report-users');
+		const reportBody = document.getElementById('nepting-report-body');
 		const reportWarn = document.getElementById('nepting-report-warn');
-		function renderReport(report) {
-			report = report || { enabled: false, recipients: [] };
-			reportOn.checked = !!report.enabled;
-			report.recipients.forEach(r => { userNames[r.id] = r.name; });
-			reportBox.textContent = '';
-			reportBox.appendChild(userPicker(report.recipients.map(r => r.id), 'le rapport quotidien'));
-			reportWarn.textContent = '';
-			report.recipients.forEach(r => {
-				const why = !r.email ? 'pas d\'adresse e-mail dans son profil'
-					: (r.merchants === 0 ? 'aucun commerçant attribué' : '');
-				if (why) reportWarn.appendChild(el('li', {}, r.name + ' ne recevra rien : ' + why + '.'));
-			});
-			if (report.lastDate) {
-				reportWarn.appendChild(el('li', { class: 'nepting-report-last' }, 'Dernier envoi : ' +
-					report.lastDate.split('-').reverse().join('/') + '.'));
+		const tStart = document.getElementById('nepting-report-start');
+		const tEnd = document.getElementById('nepting-report-end');
+		const tSend = document.getElementById('nepting-report-send');
+		const windowHint = document.getElementById('nepting-window-hint');
+		let lastDate = '';
+		const minutes = t => /^\d{2}:\d{2}$/.test(t) ? (+t.slice(0, 2)) * 60 + (+t.slice(3, 5)) : null;
+		// Meme regle que ReportBuilder::sendAllowed : envoi dans [fin, debut)
+		// (circulaire), toute heure pour une tranche de 24 h.
+		function windowError() {
+			const [s, e, x] = [minutes(tStart.value), minutes(tEnd.value), minutes(tSend.value)];
+			if (s === null || e === null || x === null) return 'Renseignez les trois heures.';
+			if (s !== e && ((x - e + 1440) % 1440) >= ((s - e + 1440) % 1440)) {
+				return 'L\'envoi doit avoir lieu après la fin de la tranche (' + tEnd.value +
+					') et avant son début (' + tStart.value + ').';
 			}
+			return '';
+		}
+		function updateWindowHint() {
+			const err = windowError();
+			windowHint.className = 'nepting-window-hint' + (err ? ' nepting-msg--error' : '');
+			if (err) { windowHint.textContent = err; return; }
+			const [s, e, x] = [minutes(tStart.value), minutes(tEnd.value), minutes(tSend.value)];
+			let what;
+			if (s === e) what = 'des 24 h terminées à ' + tEnd.value;
+			else if (s < e) what = (x >= e ? 'de la journée' : 'de la veille') + ', de ' + tStart.value + ' à ' + tEnd.value;
+			else what = 'de la veille ' + tStart.value + ' au jour même ' + tEnd.value;
+			windowHint.textContent = 'Chaque jour à ' + tSend.value + ' : rapport ' + what + '.';
+		}
+		[tStart, tEnd, tSend].forEach(i => i.addEventListener('input', updateWindowHint));
+
+		function updateWarn() {
+			reportWarn.textContent = '';
+			reportBody.querySelectorAll('tr[data-uid]').forEach(tr => {
+				if (!tr.querySelector('.nepting-receive').checked) return;
+				const typed = tr.querySelector('.nepting-email').value.trim();
+				const why = !typed && !tr.dataset.profileEmail ? 'aucune adresse (ni saisie, ni dans son profil)'
+					: (tr.dataset.merchants === '0' ? 'aucun commerçant attribué' : '');
+				if (why) reportWarn.appendChild(el('li', {}, tr.dataset.name + ' ne recevra rien : ' + why + '.'));
+			});
+			if (lastDate) {
+				reportWarn.appendChild(el('li', { class: 'nepting-report-last' }, 'Dernier envoi : ' +
+					lastDate.split('-').reverse().join('/') + '.'));
+			}
+		}
+
+		function renderReport(report) {
+			report = report || { enabled: false, users: [], window: {} };
+			reportOn.checked = !!report.enabled;
+			const w = report.window || {};
+			tStart.value = w.start || '06:30';
+			tEnd.value = w.end || '06:30';
+			tSend.value = w.send || '06:30';
+			updateWindowHint();
+			lastDate = report.lastDate || '';
+			reportBody.textContent = '';
+			const users = report.users || [];
+			if (!users.length) {
+				reportBody.appendChild(el('tr')).appendChild(el('td', { colspan: '4', class: 'nepting-empty' },
+					'Aucun utilisateur n\'a accès à l\'app (attribuez des groupes ci-dessus).'));
+			}
+			users.forEach(u => {
+				const tr = el('tr', { 'data-uid': u.id, 'data-name': u.name || u.id,
+					'data-profile-email': u.profileEmail || '',
+					'data-merchants': u.merchants === null ? 'all' : String(u.merchants) });
+				const box = el('input', { type: 'checkbox', class: 'nepting-receive',
+					'aria-label': 'Envoyer le rapport à ' + (u.name || u.id) });
+				box.checked = !!u.receives;
+				tr.appendChild(el('td', { class: 'nepting-center' })).appendChild(box);
+				const who = el('td', {}, u.name || u.id);
+				if (u.name && u.name !== u.id) who.appendChild(el('span', { class: 'nepting-id' }, ' ' + u.id));
+				tr.appendChild(who);
+				tr.appendChild(el('td', {}, u.merchants === null ? 'Tous (administrateur)'
+					: u.merchants + ' commerçant' + (u.merchants > 1 ? 's' : '')));
+				const mail = el('input', { type: 'email', class: 'nepting-email', maxlength: '254',
+					placeholder: u.profileEmail || 'Adresse à saisir', 'aria-label': 'Adresse de réception pour ' + (u.name || u.id) });
+				mail.value = u.email || '';
+				tr.appendChild(el('td')).appendChild(mail);
+				// Saisir une adresse coche la case : c'est l'intention la plus probable.
+				mail.addEventListener('input', () => { if (mail.value.trim()) box.checked = true; updateWarn(); });
+				box.addEventListener('change', updateWarn);
+				reportBody.appendChild(tr);
+			});
+			updateWarn();
 		}
 
 		document.getElementById('nepting-report-test').addEventListener('click', async () => {
@@ -173,6 +241,8 @@
 			}
 		});
 
+		const reportRows = () => [...reportBody.querySelectorAll('tr[data-uid]')];
+
 		async function load() {
 			try {
 				const data = await call(root.dataset.merchantsUrl);
@@ -183,6 +253,9 @@
 				body.textContent = '';
 				body.appendChild(el('tr')).appendChild(el('td', { colspan: '4', class: 'nepting-empty' },
 					'Commerçants indisponibles : ' + e.message));
+				reportBody.textContent = '';
+				reportBody.appendChild(el('tr')).appendChild(el('td', { colspan: '4', class: 'nepting-empty' },
+					'Indisponible : ' + e.message));
 			}
 		}
 
@@ -194,6 +267,10 @@
 				groups: split(tr.querySelector('.nepting-groups').value),
 				users: [...tr.querySelectorAll('.nepting-chip')].map(c => c.dataset.uid)
 			}));
+			const werr = windowError();
+			if (werr) { say('Rapport : ' + werr, 'error'); return; }
+			const badMail = reportRows().find(tr => !tr.querySelector('.nepting-email').checkValidity());
+			if (badMail) { say('Rapport : adresse e-mail invalide pour ' + badMail.dataset.name, 'error'); return; }
 			say('Enregistrement…');
 			try {
 				const data = await call(root.dataset.saveUrl, { method: 'POST', body: JSON.stringify({
@@ -201,7 +278,14 @@
 					apiKey: document.getElementById('nepting-key').value,
 					rules,
 					reportEnabled: reportOn.checked,
-					reportRecipients: [...reportBox.querySelectorAll('.nepting-chip')].map(c => c.dataset.uid)
+					reportRecipients: reportRows().filter(tr => tr.querySelector('.nepting-receive').checked)
+						.map(tr => tr.dataset.uid),
+					reportEmails: Object.fromEntries(reportRows()
+						.map(tr => [tr.dataset.uid, tr.querySelector('.nepting-email').value.trim()])
+						.filter(([, v]) => v)),
+					reportStart: tStart.value,
+					reportEnd: tEnd.value,
+					reportSend: tSend.value
 				}) });
 				document.getElementById('nepting-key').value = '';
 				userNames = Object.assign(userNames, data.userNames || {});

@@ -79,6 +79,59 @@ class SettingsService {
 		$this->config->setAppValue(Application::APP_ID, 'report_recipients', json_encode(array_values($uids)));
 	}
 
+	/**
+	 * Adresses de reception saisies par l'administrateur, par utilisateur
+	 * (uid -> e-mail). Absente : l'adresse du profil Nextcloud.
+	 *
+	 * @return array<string, string>
+	 */
+	public function getReportEmails(): array {
+		$map = json_decode($this->config->getAppValue(Application::APP_ID, 'report_emails', '{}'), true);
+		if (!is_array($map)) {
+			return [];
+		}
+		// Un uid numerique devient une cle entiere au decodage : il est
+		// garde (PHP retrouve la meme cle avec la chaine "123").
+		$out = [];
+		foreach ($map as $k => $v) {
+			if (is_string($v) && $v !== '') {
+				$out[(string)$k] = $v;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * @param array<string, string> $map
+	 */
+	public function setReportEmails(array $map): void {
+		$this->config->setAppValue(Application::APP_ID, 'report_emails', json_encode((object)$map));
+	}
+
+	/**
+	 * Tranche horaire du rapport (commune a tous les commercants) et heure
+	 * d'envoi, HH:MM heure de Paris. Par defaut 06:30 -> 06:30, envoi 06:30 :
+	 * le fonctionnement d'avant le reglage.
+	 *
+	 * @return array{start: string, end: string, send: string}
+	 */
+	public function getReportWindow(): array {
+		$w = json_decode($this->config->getAppValue(Application::APP_ID, 'report_window', '{}'), true);
+		$out = [];
+		foreach (['start', 'end', 'send'] as $k) {
+			$out[$k] = is_array($w) && ReportBuilder::isTime($w[$k] ?? null) ? $w[$k] : ReportBuilder::DEFAULT_TIME;
+		}
+		return $out;
+	}
+
+	/**
+	 * @param array{start: string, end: string, send: string} $window
+	 */
+	public function setReportWindow(array $window): void {
+		$this->config->setAppValue(Application::APP_ID, 'report_window',
+			json_encode(['start' => $window['start'], 'end' => $window['end'], 'send' => $window['send']]));
+	}
+
 	/** Dernier jour d'envoi (AAAA-MM-JJ, heure de Paris). */
 	public function getReportLastDate(): string {
 		return $this->config->getAppValue(Application::APP_ID, 'report_last_date', '');
