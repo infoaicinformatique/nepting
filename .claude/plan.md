@@ -564,23 +564,28 @@ version d'`appinfo/info.xml` doit augmenter quand les routes changent).
 
 ### Rapport quotidien par e-mail (app 1.4.0)
 
-Chaque matin a 06:30 (Europe/Paris), chaque collaborateur choisi par
-l'administrateur (Parametres d'administration > Nepting TPE > Rapport
-quotidien) recoit la vue "favori" de la Ventilation, limitee a SES
+Chaque jour a l'heure d'envoi reglee (Europe/Paris, 06:30 par defaut),
+chaque utilisateur coche par l'administrateur (Parametres d'administration >
+Nepting TPE > Rapport quotidien) recoit la vue "favori" de la Ventilation
+sur la derniere tranche horaire terminee, limitee a SES
 commercants (`AccessService::merchantsFor`, relu a chaque envoi ; un admin
 recoit tout) :
 
 - `BackgroundJob/DailyReportJob` (TimedJob 5 min, `TIME_SENSITIVE`, declare
-  dans info.xml) : n'envoie qu'au premier passage a partir de 06:30, une fois
+  dans info.xml) : n'envoie qu'au premier passage a partir de l'heure d'envoi
+  (`report_window.send`), une fois
   par jour ; le jour (`report_last_date`) est note avant l'envoi, un envoi
   interrompu n'est pas rejoue (pas de doublon). Depend du cron de Nextcloud
   (AIO : toutes les 5 minutes).
 - `Service/DailyReportService` : lit `/api/stats/breakdown?by=merchant&split=contract`
   avec le perimetre du destinataire, envoie par `IMailer` (serveur SMTP des
-  Parametres de base de Nextcloud) a l'adresse du profil. Journaux : compteurs
+  Parametres de base de Nextcloud) a l'adresse saisie pour l'utilisateur
+  (`report_emails`), a defaut celle du profil. Journaux : compteurs
   et raisons d'omission seulement.
-- `Service/ReportBuilder` (PHP pur) : periode (06:30 la veille -> 06:29 le
-  jour meme, comme le bouton favori ; a 06:30 ce service est complet), fusions
+- `Service/ReportBuilder` (PHP pur) : periode = derniere tranche COMPLETE
+  (`period($now, $start, $end)`, heure murale, tranche a cheval sur minuit
+  si debut >= fin, 24 h si egaux ; fin a `end` - 1 min comme le bouton
+  favori), `sendAllowed()` (envoi dans [fin, debut), libre pour 24 h), fusions
   du favori du destinataire (`build($data, $merges)`, defaut `MERGES`) et
   libelles (copies de `BD_FAVORITE` et `contractLabel()` d'app.js : les garder alignes), teintes `TONES` (Amex
   bleu, CB / Visa / Mastercard vert, couleurs d'impression de la
@@ -591,8 +596,16 @@ recoit tout) :
   "page x/y") et `csv()` (format d'`exportBreakdown()` : BOM, ";", virgule
   decimale, sous-totaux, total), nommees
   `ventilation-contrats-merchant-<from>-<to>.pdf|csv`. Verifie par `php scripts/report-check.php` (CI).
-- Reglages : `report_enabled`, `report_recipients` (uid), avertissement a
-  l'ecran pour un destinataire sans e-mail ou sans commercant ; bouton
+- Reglages (app 1.4.22) : `report_enabled`, `report_window` (`start`, `end`,
+  `send` en HH:MM, commune a tous les commercants, refusee si l'envoi tombe
+  pendant la tranche, cote navigateur et serveur), `report_recipients`
+  (uid coches), `report_emails` (uid -> adresse saisie, vide = profil) et
+  `report_attachments` (uid -> `{pdf, csv}`, colonnes PDF / Excel du
+  tableau ; seuls les choix differents de "les deux" sont stockes).
+  Le tableau liste les utilisateurs qui ont acces (membres des groupes des
+  regles, utilisateurs des regles, groupe admin) plus les destinataires deja
+  enregistres, 500 au plus ; avertissement a l'ecran pour un destinataire
+  sans adresse ou sans commercant ; bouton
   "M'envoyer un apercu maintenant" (`admin#reportTest`) qui envoie le
   rapport de l'administrateur connecte.
 

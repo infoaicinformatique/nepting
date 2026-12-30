@@ -6,7 +6,8 @@ namespace OCA\Nepting\Service;
 
 /**
  * Contenu du rapport quotidien : la vue "favori" de la rubrique Ventilations
- * (par commercant, service de 06:30 la veille a 06:30, fusions du favori du
+ * (par commercant, sur la tranche horaire reglee par l'administrateur,
+ * 06:30 la veille a 06:30 par defaut, fusions du favori du
  * destinataire, par defaut CB / Visa / Mastercard et Amex), recalculee cote
  * serveur a partir de /api/stats/breakdown.
  *
@@ -39,22 +40,70 @@ class ReportBuilder {
 
 	private const SUMS = ['count', 'accepted', 'refused', 'debit', 'refund', 'net', 'tips'];
 
+	public const DEFAULT_TIME = '06:30';
+
 	/**
-	 * Periode du favori a l'instant $now : de 06:30 la veille a 06:29 le
-	 * jour meme (bornes a la minute, incluses, comme le bouton favori). A
-	 * 06:30, heure d'envoi du rapport, ce service de la veille est complet.
+	 * Derniere tranche horaire COMPLETE a l'instant $now : elle finit a la
+	 * plus recente occurrence de $end (heure de Paris) au plus tard $now et
+	 * commence a $start, la veille si $start >= $end (tranche a cheval sur
+	 * minuit ; $start = $end : 24 h). Bornes a la minute, incluses (fin a
+	 * $end - 1 min), comme le bouton favori.
+	 *
+	 * Avant, la tranche etait figee (06:30 la veille -> 06:29) et prise le
+	 * jour meme quelle que soit l'heure : avant 06:30 elle n'etait pas finie.
+	 * Desormais l'administrateur la regle, et une tranche en cours n'est
+	 * jamais rapportee. Calcul en heure murale (setTime) : une tranche de
+	 * 06:30 a 06:30 le reste au changement d'heure.
 	 *
 	 * @return array{from: string, to: string, start: \DateTimeImmutable, end: \DateTimeImmutable}
 	 */
-	public static function period(\DateTimeImmutable $now): array {
-		$day = $now->setTimezone(new \DateTimeZone(self::TIMEZONE))->setTime(6, 30);
-		$start = $day->modify('-1 day');
+	public static function period(\DateTimeImmutable $now, string $start = self::DEFAULT_TIME,
+		string $end = self::DEFAULT_TIME): array {
+		[$sh, $sm] = self::hm($start);
+		[$eh, $em] = self::hm($end);
+		$local = $now->setTimezone(new \DateTimeZone(self::TIMEZONE));
+		$endAt = $local->setTime($eh, $em);
+		if ($endAt > $local) {
+			$endAt = $endAt->modify('-1 day');
+		}
+		$startAt = $endAt->setTime($sh, $sm);
+		if ($sh * 60 + $sm >= $eh * 60 + $em) {
+			$startAt = $endAt->modify('-1 day')->setTime($sh, $sm);
+		}
 		return [
-			'from' => $start->format('Ymd') . '0630',
-			'to' => $day->format('Ymd') . '0629',
-			'start' => $start,
-			'end' => $day,
+			'from' => $startAt->format('YmdHi'),
+			'to' => $endAt->modify('-1 minute')->format('YmdHi'),
+			'start' => $startAt,
+			'end' => $endAt,
 		];
+	}
+
+	/** Heure HH:MM valide (00:00 a 23:59). */
+	public static function isTime(mixed $v): bool {
+		return is_string($v) && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $v) === 1;
+	}
+
+	/**
+	 * L'envoi doit tomber APRES la tranche, avant la suivante : dans
+	 * l'intervalle [fin, debut) (circulaire sur 24 h). Une tranche de 24 h
+	 * (debut = fin) n'a pas d'intervalle : tout horaire convient, le rapport
+	 * couvre la tranche terminee au dernier passage de la fin.
+	 */
+	public static function sendAllowed(string $start, string $end, string $send): bool {
+		$m = fn (string $t) => self::hm($t)[0] * 60 + self::hm($t)[1];
+		[$s, $e, $x] = [$m($start), $m($end), $m($send)];
+		if ($s === $e) {
+			return true;
+		}
+		return (($x - $e + 1440) % 1440) < (($s - $e + 1440) % 1440);
+	}
+
+	/** @return array{int, int} */
+	private static function hm(string $t): array {
+		if (!self::isTime($t)) {
+			$t = self::DEFAULT_TIME;
+		}
+		return [(int)substr($t, 0, 2), (int)substr($t, 3, 2)];
 	}
 
 	public static function contractLabel(?string $c): string {
@@ -148,8 +197,8 @@ class ReportBuilder {
 	}
 
 	public static function subject(array $period): string {
-		return 'Nepting TPE – ventilation du ' . $period['start']->format('d/m') . ' 06:30 au '
-			. $period['end']->format('d/m') . ' 06:30';
+		return 'Nepting TPE – ventilation du ' . $period['start']->format('d/m H:i') . ' au '
+			. $period['end']->format('d/m H:i');
 	}
 
 	/**

@@ -37,6 +37,24 @@ check('periode ete, horloge UTC : jour de Paris', $p2['from'] === '202606300630'
 $p3 = RB::period(new DateTimeImmutable('2026-03-01 06:30', new DateTimeZone('Europe/Paris')));
 check('changement de mois', $p3['from'] === '202602280630');
 
+// Tranche reglee par l'administrateur : derniere tranche COMPLETE.
+$paris = new DateTimeZone('Europe/Paris');
+$t = RB::period(new DateTimeImmutable('2026-12-09 05:00', $paris));
+check('avant la fin (05:00) : tranche de la veille, pas celle en cours', $t['from'] === '202612070630' && $t['to'] === '202612080629', $t['from'] . ' ' . $t['to']);
+$t = RB::period(new DateTimeImmutable('2026-12-09 23:30', $paris), '10:00', '23:00');
+check('tranche dans la journee (10:00-23:00, envoi 23:30)', $t['from'] === '202612091000' && $t['to'] === '202612092259', $t['from'] . ' ' . $t['to']);
+$t = RB::period(new DateTimeImmutable('2026-12-09 08:00', $paris), '18:00', '05:00');
+check('tranche a cheval sur minuit (18:00-05:00, envoi 08:00)', $t['from'] === '202612081800' && $t['to'] === '202612090459', $t['from'] . ' ' . $t['to']);
+$t = RB::period(new DateTimeImmutable('2026-03-29 06:30', $paris));
+check('changement d\'heure : 06:30 -> 06:30 en heure murale', $t['from'] === '202603280630' && $t['to'] === '202603290629', $t['from'] . ' ' . $t['to']);
+check('objet avec la tranche', RB::subject(RB::period(new DateTimeImmutable('2026-12-09 23:30', $paris), '10:00', '23:00'))
+	=== 'Nepting TPE – ventilation du 09/12 10:00 au 09/12 23:00');
+check('envoi apres la tranche accepte', RB::sendAllowed('10:00', '23:00', '23:00') && RB::sendAllowed('10:00', '23:00', '07:00')
+	&& RB::sendAllowed('18:00', '05:00', '08:00') && RB::sendAllowed('06:30', '06:30', '09:00'));
+check('envoi pendant la tranche refuse', !RB::sendAllowed('10:00', '23:00', '12:00') && !RB::sendAllowed('10:00', '23:00', '10:00')
+	&& !RB::sendAllowed('18:00', '05:00', '02:00') && !RB::sendAllowed('18:00', '05:00', '18:30'));
+check('heure HH:MM', RB::isTime('00:00') && RB::isTime('23:59') && !RB::isTime('24:00') && !RB::isTime('6:30') && !RB::isTime(null));
+
 check('libelle contrat', RB::contractLabel('CB/SANS_CONTACT') === 'CB sans contact' && RB::contractLabel('AMERICAN_EXPRESS/CONTACT') === 'AMERICAN EXPRESS contact'
 	&& RB::contractLabel('CB') === 'CB (mode inconnu)' && RB::contractLabel(null) === 'Type inconnu');
 check('fusions du favori', RB::mergeName('VISA/CONTACT') === 'CB / Visa / Mastercard' && RB::mergeName('AMEX/SANS_CONTACT') === 'Amex'

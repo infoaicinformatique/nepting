@@ -20,7 +20,6 @@
 #nepting-admin .nepting-suggest li { padding: 6px 10px; cursor: pointer; }
 #nepting-admin .nepting-suggest li:hover, #nepting-admin .nepting-suggest li:focus { background: var(--color-background-hover); outline: none; }
 #nepting-admin .nepting-suggest .nepting-suggest-empty { color: var(--color-text-maxcontrast); cursor: default; }
-#nepting-admin .nepting-report-users { max-width: 640px; }
 #nepting-admin .nepting-report-warn { margin: 6px 0 0; padding: 0; list-style: none; color: var(--color-warning-text, var(--color-warning)); }
 #nepting-admin .nepting-report-warn .nepting-report-last { color: var(--color-text-maxcontrast); }
 /* Case a cocher native (pas la classe "checkbox" de Nextcloud, qui place
@@ -28,3 +27,17 @@
    hauteur minimale) est neutralise. */
 #nepting-admin .nepting-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 #nepting-admin .nepting-check input[type=checkbox] { width: 18px; height: 18px; min-height: 0; margin: 0; cursor: pointer; accent-color: var(--color-primary-element); }
+/* Rapport quotidien : tranche horaire et tableau des destinataires. */
+#nepting-admin .nepting-window { margin: 8px 0 12px; padding: 0; border: 0; }
+#nepting-admin .nepting-window legend { font-weight: bold; margin-bottom: 4px; }
+#nepting-admin .nepting-window label { margin-right: 12px; }
+#nepting-admin .nepting-window input[type="time"] { width: auto; }
+#nepting-admin .nepting-window-hint { margin: 4px 0 0; color: var(--color-text-maxcontrast); }
+#nepting-admin .nepting-window-hint.nepting-msg--error { color: var(--color-error-text, var(--color-error)); }
+#nepting-admin .nepting-report { max-width: 900px; }
+#nepting-admin .nepting-report .nepting-center { text-align: center; }
+#nepting-admin .nepting-report .nepting-email { width: 100%; min-width: 220px; }
+#nepting-admin table.nepting-report { width: 100%; margin: 4px 0 8px; border-collapse: collapse; }
+#nepting-admin table.nepting-report th { text-align: left; color: var(--color-text-maxcontrast); font-weight: normal; padding: 6px 8px; }
+#nepting-admin table.nepting-report td { padding: 6px 8px; border-top: 1px solid var(--color-border); vertical-align: middle; }
+#nepting-admin table.nepting-report input[type=checkbox] { width: 18px; height: 18px; min-height: 0; margin: 0; cursor: pointer; accent-color: var(--color-primary-element); }
