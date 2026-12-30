@@ -9,15 +9,11 @@
 	<p class="settings-hint">
 		Chaque jour, la ventilation des transactions des établissements auxquels vous avez accès,
 		classée par établissement (un bloc par commerçant, sous-total, puis total), avec vos fusions
-		de contrats. Par défaut, la tranche horaire et l'heure d'envoi sont celles de
-		l'administrateur ; vous pouvez choisir les vôtres.
+		de contrats. Chaque établissement a sa tranche horaire ; le rapport part en un seul envoi,
+		après la fin de toutes. Par défaut, tranches et heure d'envoi sont celles de l'administrateur.
 	</p>
 	<p id="nepting-my-scope" class="nepting-my-scope"></p>
 	<p id="nepting-my-window" class="nepting-my-window" role="status"></p>
-	<p id="nepting-my-off" class="nepting-window-hint" hidden>
-		L'envoi du rapport est actuellement suspendu par l'administrateur : vos réglages sont
-		conservés et s'appliqueront à sa reprise.
-	</p>
 	<p>
 		<label class="nepting-check">
 			<input type="checkbox" id="nepting-my-receives">
@@ -29,16 +25,28 @@
 		<input id="nepting-my-email" type="email" class="nepting-email" autocomplete="email" maxlength="254">
 	</div>
 	<fieldset class="nepting-window">
-		<legend>Tranche horaire et envoi (heure de Paris)</legend>
+		<legend>Tranches par établissement et envoi (heure de Paris)</legend>
 		<p>
 			<label class="nepting-check">
 				<input type="checkbox" id="nepting-my-custom">
-				Utiliser ma propre tranche horaire
+				Régler mes propres tranches et mon heure d'envoi
 			</label>
 		</p>
-		<label>Du <input type="time" id="nepting-my-start" step="60"></label>
-		<label>au <input type="time" id="nepting-my-end" step="60"></label>
-		<label>— envoi à <input type="time" id="nepting-my-send" step="60"></label>
+		<p>
+			<label>Envoi unique, chaque jour à <input type="time" id="nepting-my-send" step="60"></label>
+			<span class="nepting-my-note">après la fin des tranches de tous vos établissements</span>
+		</p>
+		<p class="nepting-my-all">
+			<label>Même tranche pour tous : du <input type="time" id="nepting-my-all-start" step="60"></label>
+			<label>au <input type="time" id="nepting-my-all-end" step="60"></label>
+			<button id="nepting-my-all-apply" class="button" type="button">Appliquer à tous</button>
+		</p>
+		<table class="nepting-my-merchants grid">
+			<thead><tr><th>Établissement</th><th>Du</th><th>Au</th><th>Période rapportée</th></tr></thead>
+			<tbody id="nepting-my-merchants">
+				<tr><td colspan="4" class="nepting-empty">Chargement…</td></tr>
+			</tbody>
+		</table>
 	</fieldset>
 	<fieldset class="nepting-window">
 		<legend>Pièces jointes</legend>

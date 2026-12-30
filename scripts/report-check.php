@@ -53,6 +53,12 @@ check('envoi apres la tranche accepte', RB::sendAllowed('10:00', '23:00', '23:00
 	&& RB::sendAllowed('18:00', '05:00', '08:00') && RB::sendAllowed('06:30', '06:30', '09:00'));
 check('envoi pendant la tranche refuse', !RB::sendAllowed('10:00', '23:00', '12:00') && !RB::sendAllowed('10:00', '23:00', '10:00')
 	&& !RB::sendAllowed('18:00', '05:00', '02:00') && !RB::sendAllowed('18:00', '05:00', '18:30'));
+$pa = RB::period(new DateTimeImmutable('2026-12-31 23:35', new DateTimeZone('Europe/Paris')), '10:00', '23:00');
+$pb = RB::period(new DateTimeImmutable('2026-12-31 23:35', new DateTimeZone('Europe/Paris')));
+$env = RB::envelope([$pa, $pb]);
+check('periode d ensemble de plusieurs tranches', $env['from'] === '202612300630' && $env['to'] === '202612312259' && $env['mixed'] === true
+	&& RB::envelope([$pb])['mixed'] === false);
+check('libelle de tranche (tiret WinAnsi)', RB::windowLabel($pa) === '31/12 10:00 – 31/12 23:00');
 check('heure HH:MM', RB::isTime('00:00') && RB::isTime('23:59') && !RB::isTime('24:00') && !RB::isTime('6:30') && !RB::isTime(null));
 
 check('libelle contrat', RB::contractLabel('CB/SANS_CONTACT') === 'CB sans contact' && RB::contractLabel('AMERICAN_EXPRESS/CONTACT') === 'AMERICAN EXPRESS contact'

@@ -21,3 +21,11 @@
 #nepting-personal .nepting-merge-name { flex: 1; max-width: 320px; }
 #nepting-personal .nepting-merge-line { margin: 4px 0; }
 #nepting-personal .nepting-merge-line > span:first-child { display: inline-block; min-width: 70px; color: var(--color-text-maxcontrast); }
+#nepting-personal .nepting-my-note { color: var(--color-text-maxcontrast); }
+#nepting-personal table.nepting-my-merchants { border-collapse: collapse; margin-top: 8px; max-width: 760px; width: 100%; }
+#nepting-personal table.nepting-my-merchants th,
+#nepting-personal table.nepting-my-merchants td { padding: 4px 8px; text-align: left; border-bottom: 1px solid var(--color-border); }
+#nepting-personal table.nepting-my-merchants th { color: var(--color-text-maxcontrast); font-weight: normal; }
+#nepting-personal .nepting-my-period { color: var(--color-text-maxcontrast); }
+#nepting-personal .nepting-my-period.nepting-msg--error { color: var(--color-error-text, var(--color-error)); }
+#nepting-personal .nepting-empty { color: var(--color-text-maxcontrast); }

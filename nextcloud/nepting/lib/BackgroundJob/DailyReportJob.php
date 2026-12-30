@@ -12,11 +12,12 @@ use OCP\BackgroundJob\IJob;
 use OCP\BackgroundJob\TimedJob;
 
 /**
- * Rapport quotidien, a l'heure d'envoi de chaque destinataire : la sienne
- * (parametres personnels) ou celle de l'administrateur (heure de Paris,
- * 06:30 par defaut). Avant, l'heure etait figee a 06:30 ; desormais
- * elle suit le reglage, qui tombe forcement apres la tranche horaire
- * rapportee (ReportBuilder::sendAllowed) : la tranche est alors complete.
+ * Rapport quotidien, en un seul envoi par jour a l'heure de chaque
+ * destinataire : la sienne (parametres personnels) ou celle de
+ * l'administrateur (heure de Paris, 06:30 par defaut). Avant, l'heure etait
+ * figee a 06:30 ; desormais elle suit le reglage, qui tombe forcement apres
+ * la fin de toutes ses tranches (ReportBuilder::sendAllowed, une tranche
+ * par commercant) : elles sont alors toutes completes.
  *
  * Nextcloud n'offre pas d'heure fixe : la tache passe toutes les 5 minutes
  * (cron de Nextcloud, AIO compris) et n'envoie qu'au premier passage a
@@ -35,9 +36,9 @@ class DailyReportJob extends TimedJob {
 	}
 
 	protected function run($argument): void {
-		if (!$this->settings->isReportEnabled()) {
-			return;
-		}
+		// Plus d'interrupteur general : chaque utilisateur s'abonne et se
+		// desabonne lui-meme (parametres personnels). Avant, l'administrateur
+		// pouvait suspendre tous les envois.
 		$now = $this->time->getDateTime('now', new \DateTimeZone(ReportBuilder::TIMEZONE));
 		$now = \DateTimeImmutable::createFromInterface($now);
 		$today = $now->format('Y-m-d');
@@ -50,7 +51,7 @@ class DailyReportJob extends TimedJob {
 		$due = [];
 		foreach ($this->settings->getReportRecipients() as $uid) {
 			$last = $dates === null ? $common : ($dates[$uid] ?? '');
-			if ($last !== $today && $hm >= $this->settings->getReportWindowFor($uid)['send']) {
+			if ($last !== $today && $hm >= $this->settings->getReportSendFor($uid)) {
 				$due[] = $uid;
 			}
 		}

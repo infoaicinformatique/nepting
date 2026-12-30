@@ -78,6 +78,36 @@ class ReportBuilder {
 		];
 	}
 
+	/**
+	 * Periode d'ensemble d'un rapport a plusieurs tranches (une par
+	 * commercant) : du debut le plus ancien a la fin la plus recente, pour
+	 * l'objet, l'entete et le nom des pieces jointes. mixed : les tranches
+	 * different, chaque commercant affiche alors la sienne (windowLabel).
+	 *
+	 * @param list<array{from: string, to: string, start: \DateTimeImmutable, end: \DateTimeImmutable}> $periods
+	 * @return array{from: string, to: string, start: \DateTimeImmutable, end: \DateTimeImmutable, mixed: bool}
+	 */
+	public static function envelope(array $periods): array {
+		$out = $periods[0];
+		foreach ($periods as $p) {
+			if ($p['start'] < $out['start']) {
+				$out['start'] = $p['start'];
+				$out['from'] = $p['from'];
+			}
+			if ($p['end'] > $out['end']) {
+				$out['end'] = $p['end'];
+				$out['to'] = $p['to'];
+			}
+		}
+		$out['mixed'] = count(array_unique(array_map(fn ($p) => $p['from'] . '-' . $p['to'], $periods))) > 1;
+		return $out;
+	}
+
+	/** Tranche d'un commercant, en clair : "29/12 10:00 – 29/12 23:00" (tiret present en WinAnsi, pour le PDF). */
+	public static function windowLabel(array $period): string {
+		return $period['start']->format('d/m H:i') . ' – ' . $period['end']->format('d/m H:i');
+	}
+
 	/** Heure HH:MM valide (00:00 a 23:59). */
 	public static function isTime(mixed $v): bool {
 		return is_string($v) && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $v) === 1;
@@ -223,7 +253,8 @@ class ReportBuilder {
 		$h = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222;max-width:900px">';
 		$h .= '<h2 style="margin:0 0 4px;font-size:20px">Ventilation du service</h2>';
 		$h .= '<p style="margin:0 0 4px;color:#555">Du ' . $e($period['start']->format('d/m/Y H:i')) . ' au '
-			. $e($period['end']->format('d/m/Y H:i')) . ' (heure de Paris) · par commerçant · '
+			. $e($period['end']->format('d/m/Y H:i')) . ' (heure de Paris)'
+			. (!empty($period['mixed']) ? ', une tranche par établissement' : '') . ' · par commerçant · '
 			. 'CB / Visa / Mastercard et Amex fusionnés</p>';
 		$h .= '<p style="margin:0 0 16px;color:#555">Bonjour ' . $e($name) . ', voici la ventilation des établissements '
 			. 'auxquels vous avez accès.</p>';
@@ -251,6 +282,8 @@ class ReportBuilder {
 					. ($first ? '' : ';border-top:3px solid #444') . '">'
 					. $e($g['label']) . ($g['detail'] !== '' && $g['detail'] !== $g['label']
 						? ' <span style="font-weight:400;color:#777;font-size:12px">' . $e($g['detail']) . '</span>' : '')
+					. (isset($g['window']) ? ' <span style="font-weight:400;color:#0082c9;font-size:12px">· '
+						. $e($g['window']) . '</span>' : '')
 					. '</td></tr>';
 				foreach ($g['lines'] as $l) {
 					// Teinte sur toute la ligne (fond), libelle dans la couleur foncee.
@@ -269,8 +302,8 @@ class ReportBuilder {
 		if ($link !== '') {
 			$h .= '<p style="margin:20px 0 0"><a href="' . $e($link) . '" style="color:#0082c9">Ouvrir le tableau de bord Nepting TPE</a></p>';
 		}
-		$h .= '<p style="margin:16px 0 0;color:#999;font-size:11px">Envoi automatique quotidien, paramétré par '
-			. 'l\'administrateur de Nextcloud.</p></div>';
+		$h .= '<p style="margin:16px 0 0;color:#999;font-size:11px">Envoi automatique quotidien, réglable dans vos '
+			. 'Paramètres personnels Nextcloud &gt; Nepting TPE.</p></div>';
 		return $h;
 	}
 
@@ -278,7 +311,8 @@ class ReportBuilder {
 	public static function text(array $report, array $period, string $name, string $link): string {
 		$t = $report['totals'];
 		$out = 'Ventilation du service du ' . $period['start']->format('d/m/Y H:i') . ' au '
-			. $period['end']->format('d/m/Y H:i') . " (heure de Paris)\n"
+			. $period['end']->format('d/m/Y H:i') . ' (heure de Paris)'
+			. (!empty($period['mixed']) ? ', une tranche par établissement' : '') . "\n"
 			. "Par commerçant, CB / Visa / Mastercard et Amex fusionnés.\n\n"
 			. 'Bonjour ' . $name . ",\n\nTotal : " . self::euros($t['net']) . ' net, ' . $t['count'] . ' transaction(s), '
 			. $t['refused'] . " refusée(s)\n";
@@ -286,7 +320,8 @@ class ReportBuilder {
 			$out .= "\nAucune transaction sur la période.\n";
 		}
 		foreach ($report['groups'] as $g) {
-			$out .= "\n" . $g['label'] . ($g['detail'] !== '' && $g['detail'] !== $g['label'] ? ' (' . $g['detail'] . ')' : '') . "\n";
+			$out .= "\n" . $g['label'] . ($g['detail'] !== '' && $g['detail'] !== $g['label'] ? ' (' . $g['detail'] . ')' : '')
+				. (isset($g['window']) ? ' - ' . $g['window'] : '') . "\n";
 			foreach ($g['lines'] as $l) {
 				$out .= '  - ' . $l['label'] . ' : ' . $l['count'] . ' trans., net ' . self::euros($l['net'])
 					. ($l['tips'] ? ', pourboires ' . self::euros($l['tips']) : '') . "\n";
@@ -325,7 +360,10 @@ class ReportBuilder {
 			foreach ($g['lines'] as $l) {
 				$lines[] = array_merge([$g['label'], $g['key'], self::partsLabel($l)], $nums($l));
 			}
-			$lines[] = array_merge([$g['label'], $g['key'], 'Sous-total'], $nums($g['sub']));
+			// Tranche propre au commercant : rappelee sur son sous-total, les
+			// colonnes restent celles de l'export de la Ventilation.
+			$lines[] = array_merge([$g['label'], $g['key'], 'Sous-total' . (isset($g['window']) ? ' (' . $g['window'] . ')' : '')],
+				$nums($g['sub']));
 		}
 		$lines[] = array_merge(['Total', '', ''], $nums($report['totals']));
 		return "\u{FEFF}" . implode("\r\n", array_map(fn ($l) => implode(';', array_map($cell, $l)), $lines)) . "\r\n";
@@ -406,7 +444,8 @@ class ReportBuilder {
 			}
 			$ident = $g['key'] === '' || $g['key'] === $g['label'] ? '' : '  ·  ' . $g['key'];
 			$rows[] = ['span' => ($g['label'] !== '' ? $g['label'] : '—') . $ident
-				. ($g['detail'] !== '' && $g['detail'] !== $g['key'] ? '  ·  ' . $g['detail'] : ''),
+				. ($g['detail'] !== '' && $g['detail'] !== $g['key'] ? '  ·  ' . $g['detail'] : '')
+				. (isset($g['window']) ? '  ·  ' . $g['window'] : ''),
 				'bold' => true, 'rule' => count($rows) > 0, 'keep' => 2 + count($g['lines'])];
 			foreach ($g['lines'] as $l) {
 				$anyMerged = $anyMerged || $l['merged'];
@@ -420,7 +459,8 @@ class ReportBuilder {
 		}
 		$t = $report['totals'];
 		$lines = ['Ventilation par contrat, par ID commerçant (favori)' . ($anyMerged ? ' · fusions appliquées' : ''),
-			'Période : ' . $period['start']->format('d/m/Y H:i') . ' – ' . $period['end']->format('d/m/Y H:i'),
+			'Période : ' . $period['start']->format('d/m/Y H:i') . ' – ' . $period['end']->format('d/m/Y H:i')
+				. (!empty($period['mixed']) ? ' (une tranche par établissement)' : ''),
 			$t['count'] . ' transaction' . ($t['count'] !== 1 ? 's' : '') . ' · net ' . $amount($t['net'])];
 		$now = ($now ?? new \DateTimeImmutable('now'))->setTimezone(new \DateTimeZone(self::TIMEZONE));
 		$footer = 'Nepting TPE · édité le ' . $now->format('d/m/Y H:i:s');

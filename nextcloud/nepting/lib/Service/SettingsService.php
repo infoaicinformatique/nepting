@@ -54,13 +54,9 @@ class SettingsService {
 
 	// --- Rapport quotidien par e-mail ---
 
-	public function isReportEnabled(): bool {
-		return $this->config->getAppValue(Application::APP_ID, 'report_enabled', 'no') === 'yes';
-	}
-
-	public function setReportEnabled(bool $on): void {
-		$this->config->setAppValue(Application::APP_ID, 'report_enabled', $on ? 'yes' : 'no');
-	}
+	// Plus de report_enabled (interrupteur general de l'administrateur) :
+	// chaque utilisateur gere son abonnement. La cle peut subsister en base,
+	// elle n'est plus lue.
 
 	/**
 	 * Collaborateurs valides pour le rapport (identifiants Nextcloud).
@@ -163,45 +159,68 @@ class SettingsService {
 	}
 
 	/**
-	 * Tranches propres a certains utilisateurs (parametres personnels),
-	 * uid -> {start, end, send}. Une tranche invalide (heure mal formee,
-	 * envoi pendant la tranche) est ignoree : la tranche par defaut
-	 * s'applique.
+	 * Plans d'envoi des utilisateurs (parametres personnels), uid ->
+	 * {send, base, merchants} : une heure d'envoi unique par jour et une
+	 * tranche par commercant (merchants : id -> {start, end}). base :
+	 * tranche commune heritee de l'app 1.4.23 (une seule tranche pour tous
+	 * les commercants), relue telle quelle. Avant, la tranche etait la meme
+	 * pour tous les commercants de l'utilisateur ; desormais chacun a la
+	 * sienne, et l'envoi part en une fois, apres la fin de toutes.
+	 * Les heures mal formees sont ignorees (tranche par defaut).
 	 *
-	 * @return array<string, array{start: string, end: string, send: string}>
+	 * @return array<string, array{send: string, base: array{start: string, end: string}|null, merchants: array<string, array{start: string, end: string}>}>
 	 */
-	public function getReportUserWindows(): array {
+	public function getReportUserPlans(): array {
 		$map = json_decode($this->config->getAppValue(Application::APP_ID, 'report_windows', '{}'), true);
+		$pair = fn ($w) => is_array($w) && ReportBuilder::isTime($w['start'] ?? null) && ReportBuilder::isTime($w['end'] ?? null)
+			? ['start' => $w['start'], 'end' => $w['end']] : null;
 		$out = [];
-		foreach (is_array($map) ? $map : [] as $uid => $w) {
-			if (is_array($w) && ReportBuilder::isTime($w['start'] ?? null) && ReportBuilder::isTime($w['end'] ?? null)
-				&& ReportBuilder::isTime($w['send'] ?? null) && ReportBuilder::sendAllowed($w['start'], $w['end'], $w['send'])) {
-				$out[(string)$uid] = ['start' => $w['start'], 'end' => $w['end'], 'send' => $w['send']];
+		foreach (is_array($map) ? $map : [] as $uid => $p) {
+			if (!is_array($p) || !ReportBuilder::isTime($p['send'] ?? null)) {
+				continue;
 			}
+			$merchants = [];
+			foreach (is_array($p['merchants'] ?? null) ? $p['merchants'] : [] as $mid => $w) {
+				if (($w = $pair($w)) !== null) {
+					$merchants[(string)$mid] = $w;
+				}
+			}
+			// Format 1.4.23 : {start, end, send} a plat.
+			$base = $pair(is_array($p['base'] ?? null) ? $p['base'] : $p);
+			$out[(string)$uid] = ['send' => $p['send'], 'base' => $base, 'merchants' => $merchants];
 		}
 		return $out;
 	}
 
 	/**
-	 * @param array{start: string, end: string, send: string}|null $window null : tranche par defaut
+	 * @param array{send: string, merchants: array<string, array{start: string, end: string}>}|null $plan
+	 *        null : tranche et heure d'envoi par defaut (administrateur)
 	 */
-	public function setReportUserWindow(string $uid, ?array $window): void {
-		$map = $this->getReportUserWindows();
+	public function setReportUserPlan(string $uid, ?array $plan): void {
+		$map = $this->getReportUserPlans();
 		unset($map[$uid]);
-		if ($window !== null) {
-			$map[$uid] = ['start' => $window['start'], 'end' => $window['end'], 'send' => $window['send']];
+		if ($plan !== null) {
+			$map[$uid] = ['send' => $plan['send'], 'base' => null, 'merchants' => (object)$plan['merchants']];
 		}
 		$this->config->setAppValue(Application::APP_ID, 'report_windows', json_encode((object)$map));
 	}
 
+	/** Heure d'envoi de l'utilisateur : la sienne, sinon celle de l'administrateur. */
+	public function getReportSendFor(string $uid): string {
+		return $this->getReportUserPlans()[$uid]['send'] ?? $this->getReportWindow()['send'];
+	}
+
 	/**
-	 * Tranche qui s'applique a l'utilisateur : la sienne, sinon celle de
+	 * Tranche d'un commercant pour l'utilisateur : la sienne pour ce
+	 * commercant, sinon sa tranche commune (1.4.23), sinon celle de
 	 * l'administrateur.
 	 *
-	 * @return array{start: string, end: string, send: string}
+	 * @return array{start: string, end: string}
 	 */
-	public function getReportWindowFor(string $uid): array {
-		return $this->getReportUserWindows()[$uid] ?? $this->getReportWindow();
+	public function getReportMerchantWindow(string $uid, string $merchant): array {
+		$plan = $this->getReportUserPlans()[$uid] ?? null;
+		$admin = $this->getReportWindow();
+		return $plan['merchants'][$merchant] ?? $plan['base'] ?? ['start' => $admin['start'], 'end' => $admin['end']];
 	}
 
 	/**

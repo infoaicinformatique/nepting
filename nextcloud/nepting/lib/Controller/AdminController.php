@@ -68,7 +68,7 @@ class AdminController extends Controller {
 	 * @param array<int, array<string, mixed>> $rules
 	 */
 	public function save(string $backofficeUrl = '', string $apiKey = '', array $rules = [],
-		bool $reportEnabled = false, array $reportRecipients = [], string $reportStart = ReportBuilder::DEFAULT_TIME,
+		array $reportRecipients = [], string $reportStart = ReportBuilder::DEFAULT_TIME,
 		string $reportEnd = ReportBuilder::DEFAULT_TIME, string $reportSend = ReportBuilder::DEFAULT_TIME,
 		array $reportEmails = [], array $reportAttachments = []): JSONResponse {
 		$url = rtrim(trim($backofficeUrl), '/');
@@ -158,7 +158,6 @@ class AdminController extends Controller {
 		}
 		$this->settings->setReportAttachments($attachments);
 		$this->settings->setReportWindow(['start' => $reportStart, 'end' => $reportEnd, 'send' => $reportSend]);
-		$this->settings->setReportEnabled($reportEnabled);
 		$data = $check->getData();
 		$data['rules'] = $clean;
 		$data['userNames'] = $this->userNames($clean);
@@ -214,13 +213,13 @@ class AdminController extends Controller {
 	 * fallait chercher chaque destinataire par son nom ; desormais la liste
 	 * est celle des personnes qui ont acces, a cocher.
 	 *
-	 * @return array{enabled: bool, lastDate: string, window: array<string, string>, users: list<array<string, mixed>>}
+	 * @return array{lastDate: string, window: array<string, string>, users: list<array<string, mixed>>}
 	 */
 	private function reportState(): array {
 		$recipients = $this->settings->getReportRecipients();
 		$emails = $this->settings->getReportEmails();
 		$attachments = $this->settings->getReportAttachments();
-		$windows = $this->settings->getReportUserWindows();
+		$plans = $this->settings->getReportUserPlans();
 		$out = [];
 		foreach ($this->reportCandidates($recipients) as $user) {
 			$uid = $user->getUID();
@@ -233,12 +232,13 @@ class AdminController extends Controller {
 				'receives' => in_array($uid, $recipients, true),
 				'pdf' => $attachments[$uid]['pdf'] ?? true,
 				'csv' => $attachments[$uid]['csv'] ?? true,
-				'window' => $windows[$uid] ?? null,
+				'plan' => isset($plans[$uid])
+					? ['send' => $plans[$uid]['send'], 'merchants' => count($plans[$uid]['merchants'])] : null,
 				'merchants' => $merchants === null ? null : count($merchants),
 			];
 		}
 		usort($out, fn ($a, $b) => strcasecmp($a['name'], $b['name']));
-		return ['enabled' => $this->settings->isReportEnabled(),
+		return [
 			'lastDate' => $this->settings->getReportLastDate(),
 			'window' => $this->settings->getReportWindow(), 'users' => $out];
 	}

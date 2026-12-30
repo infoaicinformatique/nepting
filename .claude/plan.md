@@ -596,7 +596,7 @@ recoit tout) :
   "page x/y") et `csv()` (format d'`exportBreakdown()` : BOM, ";", virgule
   decimale, sous-totaux, total), nommees
   `ventilation-contrats-merchant-<from>-<to>.pdf|csv`. Verifie par `php scripts/report-check.php` (CI).
-- Reglages (app 1.4.22) : `report_enabled`, `report_window` (`start`, `end`,
+- Reglages (app 1.4.22) : `report_window` (`start`, `end`,
   `send` en HH:MM, commune a tous les commercants, refusee si l'envoi tombe
   pendant la tranche, cote navigateur et serveur), `report_recipients`
   (uid coches), `report_emails` (uid -> adresse saisie, vide = profil) et
@@ -609,15 +609,23 @@ recoit tout) :
   Nepting TPE (app 1.4.23 : `Settings/Personal` + `PersonalSection`,
   `MyReportController` : GET/PUT `/my-report`, POST `/my-report/test`
   limite a un apercu par minute via la preference `report_test_at`), ainsi
-  que sa propre tranche et heure d'envoi (`report_windows`, uid ->
-  {start, end, send}, memes regles ; absente = tranche de l'administrateur,
-  qui devient la tranche par defaut) et ses fusions (editeur branche sur
-  `/favorite-merges`, defauts fournis par `ReportBuilder::MERGES`). La
-  tache envoie a chacun a son heure : `report_last_dates` (uid -> jour),
-  le jour commun `report_last_date` servant tant que cette cle n'existe
-  pas (pas de renvoi le jour de la mise a jour). L'interrupteur general
-  reste a l'administrateur, dont l'enregistrement reecrit tout le tableau
-  des abonnes (recharger avant) mais jamais les tranches personnelles. Avertissement a l'ecran pour un destinataire
+  qu'une tranche par commercant et une seule heure d'envoi, apres la fin
+  de toutes (app 1.4.24 ; `report_windows`, uid -> {send, base,
+  merchants: id -> {start, end}} ; `base` = tranche commune de la 1.4.23,
+  relue ; commercant sans tranche = tranche de l'administrateur, qui sert
+  de defaut et est verifiee aussi). Liste des commercants : libelles des
+  regles d'acces. Envoi : une lecture de `stats/breakdown` par tranche
+  distincte, lignes reunies et totaux additionnes, un seul courriel ;
+  periode d'ensemble (`ReportBuilder::envelope`) pour l'objet et les
+  fichiers, tranche de chaque commercant (`windowLabel`) dans l'entete de
+  son bloc (mail, PDF) et sur son sous-total (CSV) quand elles different.
+  Fusions : editeur branche sur `/favorite-merges`, defauts fournis par
+  `ReportBuilder::MERGES`. La tache envoie a chacun a son heure :
+  `report_last_dates` (uid -> jour), le jour commun `report_last_date`
+  servant tant que cette cle n'existe pas. Plus d'interrupteur general
+  (`report_enabled` n'est plus lu) : chacun gere son abonnement.
+  L'enregistrement de l'administrateur reecrit le tableau des abonnes
+  (recharger avant) mais jamais les plans personnels. Avertissement a l'ecran pour un destinataire
   sans adresse ou sans commercant ; bouton
   "M'envoyer un apercu maintenant" (`admin#reportTest`) qui envoie le
   rapport de l'administrateur connecte.

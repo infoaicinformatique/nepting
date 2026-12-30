@@ -21,8 +21,8 @@ use OCP\IUserSession;
 /**
  * Rapport quotidien regle par l'utilisateur lui-meme (parametres
  * personnels) : s'abonner ou non, adresse de reception, pieces jointes,
- * et sa propre tranche horaire avec son heure d'envoi (a defaut celle de
- * l'administrateur).
+ * une tranche horaire par commercant et une seule heure d'envoi, apres
+ * toutes ses tranches (a defaut celles de l'administrateur).
  * Il ne touche que SA ligne des reglages (report_recipients,
  * report_emails, report_attachments), les memes que le tableau de
  * l'administrateur, qui garde la vue d'ensemble et la tranche par defaut.
@@ -55,7 +55,7 @@ class MyReportController extends Controller {
 
 	#[NoAdminRequired]
 	public function save(bool $receives = false, string $email = '', bool $pdf = true, bool $csv = true,
-		bool $custom = false, string $start = '', string $end = '', string $send = ''): JSONResponse {
+		bool $custom = false, string $send = '', array $windows = []): JSONResponse {
 		$user = $this->allowedUser();
 		if ($user === null) {
 			return new JSONResponse(['error' => 'Accès refusé'], Http::STATUS_FORBIDDEN);
@@ -69,16 +69,32 @@ class MyReportController extends Controller {
 			return new JSONResponse(['error' => 'Saisissez une adresse : votre profil Nextcloud n\'en a pas'],
 				Http::STATUS_BAD_REQUEST);
 		}
-		// Tranche personnelle : memes regles que celle de l'administrateur.
+		// Tranches personnelles : une par commercant et une seule heure
+		// d'envoi, qui doit tomber apres la fin de TOUTES les tranches
+		// (memes regles que celle de l'administrateur). Un commercant sans
+		// tranche saisie garde celle de l'administrateur, verifiee aussi.
+		$plan = null;
 		if ($custom) {
-			foreach (['début' => $start, 'fin' => $end, 'envoi' => $send] as $name => $t) {
-				if (!ReportBuilder::isTime($t)) {
-					return new JSONResponse(['error' => "Heure de $name invalide (HH:MM)"], Http::STATUS_BAD_REQUEST);
-				}
+			if (!ReportBuilder::isTime($send)) {
+				return new JSONResponse(['error' => "Heure d'envoi invalide (HH:MM)"], Http::STATUS_BAD_REQUEST);
 			}
-			if (!ReportBuilder::sendAllowed($start, $end, $send)) {
-				return new JSONResponse(['error' => "L'envoi ($send) doit avoir lieu après la fin de la tranche ($end) "
-					. "et avant son début ($start)"], Http::STATUS_BAD_REQUEST);
+			$admin = $this->settings->getReportWindow();
+			$plan = ['send' => $send, 'merchants' => []];
+			foreach ($this->merchantList($user) as $m) {
+				$w = $windows[$m['id']] ?? null;
+				if ($w !== null) {
+					$w = ['start' => (string)($w['start'] ?? ''), 'end' => (string)($w['end'] ?? '')];
+					if (!ReportBuilder::isTime($w['start']) || !ReportBuilder::isTime($w['end'])) {
+						return new JSONResponse(['error' => $m['label'] . ' : heure de tranche invalide (HH:MM)'],
+							Http::STATUS_BAD_REQUEST);
+					}
+					$plan['merchants'][$m['id']] = $w;
+				}
+				$check = $w ?? ['start' => $admin['start'], 'end' => $admin['end']];
+				if (!ReportBuilder::sendAllowed($check['start'], $check['end'], $send)) {
+					return new JSONResponse(['error' => $m['label'] . " : l'envoi ($send) doit avoir lieu après la fin "
+						. "de la tranche ({$check['end']}) et avant son début ({$check['start']})"], Http::STATUS_BAD_REQUEST);
+				}
 			}
 		}
 		// Relecture juste avant l'ecriture : seule la ligne de l'utilisateur
@@ -97,7 +113,7 @@ class MyReportController extends Controller {
 		$attachments = $this->settings->getReportAttachments();
 		$attachments[$uid] = ['pdf' => $pdf, 'csv' => $csv];
 		$this->settings->setReportAttachments($attachments);
-		$this->settings->setReportUserWindow($uid, $custom ? ['start' => $start, 'end' => $end, 'send' => $send] : null);
+		$this->settings->setReportUserPlan($uid, $plan);
 		return new JSONResponse($this->state($user));
 	}
 
@@ -128,13 +144,16 @@ class MyReportController extends Controller {
 		$merchants = $this->access->merchantsFor($user);
 		$attach = $this->settings->getReportAttachmentsFor($uid);
 		return [
-			'enabled' => $this->settings->isReportEnabled(),
-			'window' => $this->settings->getReportWindowFor($uid),
+			'send' => $this->settings->getReportSendFor($uid),
 			'defaultWindow' => $this->settings->getReportWindow(),
+			// Tranche de chaque commercant de l'utilisateur (la sienne ou
+			// celle de l'administrateur).
+			'merchantWindows' => array_map(fn ($m) => $m + $this->settings->getReportMerchantWindow($uid, $m['id']),
+				$this->merchantList($user)),
 			// Fusions par defaut, pour l'editeur de la page personnelle (pas
 			// de troisieme copie de BD_FAVORITE cote navigateur).
 			'defaultMerges' => ReportBuilder::MERGES,
-			'custom' => isset($this->settings->getReportUserWindows()[$uid]),
+			'custom' => isset($this->settings->getReportUserPlans()[$uid]),
 			'receives' => in_array($uid, $this->settings->getReportRecipients(), true),
 			'email' => $this->settings->getReportEmails()[$uid] ?? '',
 			'profileEmail' => (string)($user->getEMailAddress() ?? ''),
@@ -142,6 +161,29 @@ class MyReportController extends Controller {
 			'csv' => $attach['csv'],
 			'merchants' => $merchants === null ? null : count($merchants),
 		];
+	}
+
+	/**
+	 * Commercants de l'utilisateur, avec le libelle des regles d'acces
+	 * (Administration > Nepting TPE), tries par libelle. Administrateur :
+	 * tous les commercants qui ont une regle.
+	 *
+	 * @return list<array{id: string, label: string}>
+	 */
+	private function merchantList(IUser $user): array {
+		$mine = $this->access->merchantsFor($user);
+		$out = [];
+		foreach ($this->settings->getRules() as $rule) {
+			$id = (string)($rule['merchant'] ?? '');
+			if ($id === '' || isset($out[$id]) || ($mine !== null && !in_array($id, $mine, true))) {
+				continue;
+			}
+			$label = trim((string)($rule['label'] ?? ''));
+			$out[$id] = ['id' => $id, 'label' => $label !== '' ? $label : $id];
+		}
+		$out = array_values($out);
+		usort($out, fn ($a, $b) => strcasecmp($a['label'], $b['label']));
+		return $out;
 	}
 
 	private function allowedUser(): ?IUser {
