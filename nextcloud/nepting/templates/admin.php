@@ -54,20 +54,13 @@
 		serveur e-mail), à l'adresse saisie ou, si elle est vide, à celle du profil. Pièces jointes
 		au choix par personne : PDF et Excel (CSV), avec les mêmes fusions. Chaque utilisateur peut
 		aussi régler lui-même sa ligne (abonnement, adresse, pièces jointes, fusions, sa propre
-		tranche et son heure d'envoi) dans ses Paramètres
+		tranche par établissement et son heure d'envoi) dans ses Paramètres
 		personnels &gt; Nepting TPE : rechargez cette page avant d'enregistrer pour ne pas écraser
 		un changement récent.
 	</p>
-	<?php /* Case native, dans son libelle. Avant, la classe "checkbox" de
-	   Nextcloud cachait la vraie case a 10 000 px a gauche de l'ecran et
-	   dessinait une fausse case : au clic, la page de reglages devenait
-	   entierement vide chez un administrateur (Nextcloud 35). */ ?>
-	<p>
-		<label class="nepting-check">
-			<input type="checkbox" id="nepting-report-on">
-			Envoyer le rapport quotidien
-		</label>
-	</p>
+	<?php /* Plus d'interrupteur "Envoyer le rapport quotidien" : chaque
+	   utilisateur s'abonne et se desabonne lui-meme. Avant, l'administrateur
+	   suspendait les envois de tous. */ ?>
 	<fieldset class="nepting-window">
 		<legend>Tranche horaire par défaut (heure de Paris)</legend>
 		<label>Du <input type="time" id="nepting-report-start" step="60" required></label>

@@ -25,13 +25,15 @@
 		const pdf = $('nepting-my-pdf');
 		const csv = $('nepting-my-csv');
 		const custom = $('nepting-my-custom');
-		const tStart = $('nepting-my-start');
-		const tEnd = $('nepting-my-end');
 		const tSend = $('nepting-my-send');
+		const allStart = $('nepting-my-all-start');
+		const allEnd = $('nepting-my-all-end');
+		const mBody = $('nepting-my-merchants');
 		const mergesBox = $('nepting-my-merges');
 		const msg = $('nepting-my-msg');
 		let profileEmail = '';
 		let defaultWindow = { start: '06:30', end: '06:30', send: '06:30' };
+		let merchantWindows = [];
 		let defaultMerges = [];
 		// Fusions : envoyees seulement si l'utilisateur y a touche ; "reset"
 		// les rend aux regles par defaut (preference effacee).
@@ -53,54 +55,112 @@
 			return data;
 		}
 
-		// --- Tranche horaire ---
+		// --- Tranches par etablissement et heure d'envoi ---
+		// Une tranche par etablissement, un seul envoi par jour, apres la fin
+		// de toutes. Avant, une seule tranche pour tous les etablissements.
 
-		// Meme libelle que la page d'administration (updateWindowHint).
-		function windowText(w) {
-			const s = w.start, e = w.end, x = w.send;
-			if (s === e) return 'Chaque jour à ' + x + ' : rapport des 24 h terminées à ' + e + '.';
-			if (s < e) return 'Chaque jour à ' + x + ' : rapport ' + (x < e ? 'de la veille' : 'de la journée')
-				+ ', de ' + s + ' à ' + e + '.';
-			return 'Chaque jour à ' + x + ' : rapport de la veille ' + s + ' au jour même ' + e + '.';
-		}
+		const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+		const minutes = t => +t.slice(0, 2) * 60 + +t.slice(3);
 
 		// Meme regle que ReportBuilder::sendAllowed : envoi dans [fin, debut).
-		function windowError(w) {
-			const re = /^([01]\d|2[0-3]):[0-5]\d$/;
-			if (![w.start, w.end, w.send].every(t => re.test(t))) return 'Heures à compléter (HH:MM).';
-			const m = t => +t.slice(0, 2) * 60 + +t.slice(3);
-			const s = m(w.start), e = m(w.end), x = m(w.send);
+		function windowError(start, end, send) {
+			if (![start, end, send].every(t => TIME_RE.test(t))) return 'Heures à compléter (HH:MM).';
+			const s = minutes(start), e = minutes(end), x = minutes(send);
 			if (s === e) return '';
 			return ((x - e + 1440) % 1440) < ((s - e + 1440) % 1440) ? ''
-				: 'L\'envoi doit avoir lieu après la fin de la tranche (' + w.end + ') et avant son début (' + w.start + ').';
+				: 'L\'envoi (' + send + ') tombe pendant la tranche ' + start + '–' + end + '.';
 		}
 
-		function currentWindow() {
-			return custom.checked ? { start: tStart.value, end: tEnd.value, send: tSend.value } : defaultWindow;
+		// Periode rapportee par l'envoi de "send", en clair.
+		function periodText(start, end, send) {
+			if (start === end) return '24 h terminées à ' + end;
+			if (start < end) return (send < end ? 'la veille' : 'le jour même') + ', de ' + start + ' à ' + end;
+			return 'de la veille ' + start + ' au jour même ' + end;
 		}
 
-		function updateWindow() {
-			[tStart, tEnd, tSend].forEach(i => { i.disabled = !custom.checked; });
-			const w = currentWindow();
-			const err = custom.checked ? windowError(w) : '';
+		function rows() {
+			return [...mBody.querySelectorAll('tr[data-merchant]')];
+		}
+
+		// Met a jour chaque ligne et le resume ; renvoie la premiere erreur.
+		function updateWindows() {
+			const on = custom.checked;
+			[tSend, allStart, allEnd, $('nepting-my-all-apply')].forEach(i => { i.disabled = !on; });
+			const send = tSend.value;
+			let first = '';
+			rows().forEach(tr => {
+				const [ts, te] = tr.querySelectorAll('input[type="time"]');
+				ts.disabled = te.disabled = !on;
+				const err = windowError(ts.value, te.value, send);
+				const cell = tr.querySelector('.nepting-my-period');
+				cell.textContent = err || periodText(ts.value, te.value, send);
+				cell.className = 'nepting-my-period' + (err ? ' nepting-msg--error' : '');
+				if (err && !first) first = tr.dataset.label + ' : ' + err;
+			});
 			const hint = $('nepting-my-window');
-			hint.textContent = err || (windowText(w) + (custom.checked ? '' : ' (tranche de l\'administrateur)'));
-			hint.className = 'nepting-my-window' + (err ? ' nepting-msg--error' : '');
-			return err;
+			hint.textContent = first || ('Chaque jour à ' + send + ' : un seul envoi, avec la dernière tranche terminée de chaque '
+				+ 'établissement' + (on ? '.' : ' (réglages de l\'administrateur).'));
+			hint.className = 'nepting-my-window' + (first ? ' nepting-msg--error' : '');
+			return first;
 		}
 
-		function setWindowFields(w) {
-			tStart.value = w.start;
-			tEnd.value = w.end;
-			tSend.value = w.send;
+		// Toujours textContent : les libelles viennent des regles d'acces.
+		function renderMerchants(list) {
+			mBody.textContent = '';
+			if (!list.length) {
+				mBody.appendChild(el('tr')).appendChild(el('td', { colspan: '4', class: 'nepting-empty' }, 'Aucun établissement.'));
+				return;
+			}
+			list.forEach(m => {
+				const tr = el('tr', { 'data-merchant': m.id, 'data-label': m.label });
+				const name = el('td', {}, m.label);
+				if (m.label !== m.id) name.appendChild(el('span', { class: 'nepting-my-note' }, ' ' + m.id));
+				tr.appendChild(name);
+				[['start', 'Début'], ['end', 'Fin']].forEach(([k, what]) => {
+					const i = el('input', { type: 'time', step: '60', 'aria-label': what + ' de la tranche de ' + m.label });
+					i.value = m[k];
+					i.addEventListener('input', updateWindows);
+					tr.appendChild(el('td')).appendChild(i);
+				});
+				tr.appendChild(el('td', { class: 'nepting-my-period' }));
+				mBody.appendChild(tr);
+			});
 		}
 
-		[tStart, tEnd, tSend].forEach(i => i.addEventListener('input', updateWindow));
+		function setDefaults() {
+			tSend.value = defaultWindow.send;
+			rows().forEach(tr => {
+				const [ts, te] = tr.querySelectorAll('input[type="time"]');
+				ts.value = defaultWindow.start;
+				te.value = defaultWindow.end;
+			});
+		}
+
+		tSend.addEventListener('input', updateWindows);
 		custom.addEventListener('change', () => {
-			// Decoche : les champs reprennent la tranche de l'administrateur.
-			if (!custom.checked) setWindowFields(defaultWindow);
-			updateWindow();
+			// Decoche : retour aux tranches et a l'heure de l'administrateur.
+			if (!custom.checked) setDefaults();
+			updateWindows();
 		});
+		$('nepting-my-all-apply').addEventListener('click', () => {
+			if (!TIME_RE.test(allStart.value) || !TIME_RE.test(allEnd.value)) {
+				say('Tranche commune : heures à compléter (HH:MM).', 'error');
+				return;
+			}
+			rows().forEach(tr => {
+				const [ts, te] = tr.querySelectorAll('input[type="time"]');
+				ts.value = allStart.value;
+				te.value = allEnd.value;
+			});
+			updateWindows();
+		});
+
+		function collectWindows() {
+			return Object.fromEntries(rows().map(tr => {
+				const [ts, te] = tr.querySelectorAll('input[type="time"]');
+				return [tr.dataset.merchant, { start: ts.value, end: te.value }];
+			}));
+		}
 
 		// --- Fusions de contrats ---
 
@@ -194,19 +254,21 @@
 			$('nepting-my-scope').textContent = st.merchants === null
 				? 'Accès : tous les établissements (administrateur).'
 				: 'Accès : ' + st.merchants + ' établissement' + (st.merchants > 1 ? 's' : '') + '.';
-			$('nepting-my-off').hidden = !!st.enabled;
-			defaultWindow = st.defaultWindow || st.window;
+			defaultWindow = st.defaultWindow || defaultWindow;
 			defaultMerges = st.defaultMerges || [];
+			merchantWindows = st.merchantWindows || [];
 			custom.checked = !!st.custom;
-			setWindowFields(st.window);
-			updateWindow();
+			renderMerchants(merchantWindows);
+			tSend.value = st.send || defaultWindow.send;
+			if (!allStart.value) { allStart.value = defaultWindow.start; allEnd.value = defaultWindow.end; }
+			updateWindows();
 		}
 
 		// Saisir une adresse coche la case : c'est l'intention la plus probable.
 		email.addEventListener('input', () => { if (email.value.trim()) receives.checked = true; });
 
 		$('nepting-my-save').addEventListener('click', async () => {
-			const werr = updateWindow();
+			const werr = custom.checked ? updateWindows() : '';
 			if (werr) { say(werr, 'error'); return; }
 			const value = email.value.trim();
 			if (value && !email.checkValidity()) { say('Adresse e-mail invalide', 'error'); return; }
@@ -231,7 +293,7 @@
 				}
 				show(await call(root.dataset.stateUrl, { method: 'PUT', body: JSON.stringify({
 					receives: receives.checked, email: value, pdf: pdf.checked, csv: csv.checked,
-					custom: custom.checked, start: tStart.value, end: tEnd.value, send: tSend.value }) }));
+					custom: custom.checked, send: tSend.value, windows: custom.checked ? collectWindows() : {} }) }));
 				say(receives.checked ? 'Enregistré : vous recevrez le rapport.' : 'Enregistré : vous ne recevrez plus le rapport.', 'ok');
 			} catch (e) {
 				say(e.message, 'error');

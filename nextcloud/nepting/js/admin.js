@@ -135,11 +135,10 @@
 			return data;
 		}
 
-		// Rapport quotidien : interrupteur, tranche horaire commune a tous les
+		// Rapport quotidien : tranche horaire par defaut commune a tous les
 		// commercants avec son heure d'envoi, et tableau des utilisateurs qui
 		// ont acces (case Recevoir + adresse). Avant, les destinataires se
 		// cherchaient un par un et l'adresse etait forcement celle du profil.
-		const reportOn = document.getElementById('nepting-report-on');
 		const reportBody = document.getElementById('nepting-report-body');
 		const reportWarn = document.getElementById('nepting-report-warn');
 		const tStart = document.getElementById('nepting-report-start');
@@ -188,8 +187,7 @@
 		}
 
 		function renderReport(report) {
-			report = report || { enabled: false, users: [], window: {} };
-			reportOn.checked = !!report.enabled;
+			report = report || { users: [], window: {} };
 			const w = report.window || {};
 			tStart.value = w.start || '06:30';
 			tEnd.value = w.end || '06:30';
@@ -215,11 +213,12 @@
 				tr.appendChild(who);
 				const scope = tr.appendChild(el('td', {}, u.merchants === null ? 'Tous (administrateur)'
 					: u.merchants + ' commerçant' + (u.merchants > 1 ? 's' : '')));
-				// Tranche choisie par l'utilisateur dans ses parametres personnels.
-				if (u.window) {
+				// Plan choisi par l'utilisateur dans ses parametres personnels.
+				if (u.plan) {
 					scope.appendChild(el('br'));
-					scope.appendChild(el('span', { class: 'nepting-id' }, 'Sa tranche : ' + u.window.start + '–'
-						+ u.window.end + ', envoi ' + u.window.send));
+					scope.appendChild(el('span', { class: 'nepting-id' }, 'Ses tranches : envoi ' + u.plan.send
+						+ (u.plan.merchants ? ', ' + u.plan.merchants + ' établissement' + (u.plan.merchants > 1 ? 's' : '') + ' réglé'
+							+ (u.plan.merchants > 1 ? 's' : '') : '')));
 				}
 				const mail = el('input', { type: 'email', class: 'nepting-email', maxlength: '254',
 					placeholder: u.profileEmail || 'Adresse à saisir', 'aria-label': 'Adresse de réception pour ' + (u.name || u.id) });
@@ -290,7 +289,6 @@
 					backofficeUrl: document.getElementById('nepting-url').value,
 					apiKey: document.getElementById('nepting-key').value,
 					rules,
-					reportEnabled: reportOn.checked,
 					reportRecipients: reportRows().filter(tr => tr.querySelector('.nepting-receive').checked)
 						.map(tr => tr.dataset.uid),
 					reportEmails: Object.fromEntries(reportRows()

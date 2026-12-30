@@ -6,8 +6,8 @@
     <summary>Suivi des transactions et remises des terminaux de paiement Nepting</summary>
     <description><![CDATA[Affiche dans Nextcloud le tableau de bord du backoffice Nepting (transactions, remises, statistiques).
 
-Chaque utilisateur ne voit que les commerçants que l'administrateur lui attribue, par groupe ou par compte (LDAP compris). Un rapport quotidien par e-mail (PDF et Excel) est envoyé à l'heure réglée par l'administrateur ; chaque utilisateur s'y abonne et choisit son adresse dans ses paramètres personnels. Le serveur Nextcloud relaie les lectures vers le backoffice : le navigateur ne le contacte jamais directement.]]></description>
-    <version>1.4.23</version>
+Chaque utilisateur ne voit que les commerçants que l'administrateur lui attribue, par groupe ou par compte (LDAP compris). Chaque utilisateur peut recevoir un rapport quotidien par e-mail (PDF et Excel), classé par établissement : il s'y abonne dans ses paramètres personnels, règle une tranche horaire par établissement et une heure d'envoi unique, après toutes ses tranches. Le serveur Nextcloud relaie les lectures vers le backoffice : le navigateur ne le contacte jamais directement.]]></description>
+    <version>1.4.24</version>
     <licence>agpl</licence>
     <author mail="info@aic-informatique.net">AIC Informatique</author>
     <namespace>Nepting</namespace>

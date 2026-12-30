@@ -87,23 +87,70 @@ class DailyReportService {
 		if ($merchants !== null && count($merchants) === 0) {
 			return 'aucun commercant attribue';
 		}
-		// Tranche du destinataire (la sienne, sinon celle de
-		// l'administrateur), la meme pour tous ses commercants : la
-		// derniere terminee a l'instant de l'envoi.
-		$window = $this->settings->getReportWindowFor($user->getUID());
-		$period = ReportBuilder::period($now, $window['start'], $window['end']);
-		$query = http_build_query(['by' => 'merchant', 'split' => 'contract',
-			'from' => $period['from'], 'to' => $period['to']]);
-		$result = $this->backoffice->get('stats/breakdown', $query, $merchants, $user->getUID());
-		$data = json_decode($result['body'], true);
-		if ($result['status'] !== 200 || !is_array($data)) {
-			$this->logger->warning('Rapport Nepting : backoffice en erreur',
-				['app' => 'nepting', 'uid' => $user->getUID(), 'status' => $result['status']]);
-			return 'echec : backoffice HTTP ' . $result['status'];
+		// Une tranche par commercant (celle de l'utilisateur, sinon celle de
+		// l'administrateur), chacune la derniere terminee a l'instant de
+		// l'envoi. Les commercants de meme tranche sont lus ensemble : une
+		// lecture du backoffice par tranche distincte, puis un seul rapport.
+		$uid = $user->getUID();
+		$plan = $this->settings->getReportUserPlans()[$uid] ?? null;
+		$admin = $this->settings->getReportWindow();
+		$ids = $merchants;
+		if ($ids === null && $plan !== null) {
+			// Administrateur avec des tranches a lui : il faut la liste de
+			// ses commercants (tous) pour les repartir.
+			$list = $this->backoffice->get('merchants', '', null, $uid);
+			$decoded = $list['status'] === 200 ? json_decode($list['body'], true) : null;
+			if (is_array($decoded)) {
+				$ids = array_values(array_filter(array_map(fn ($m) => (string)($m['merchant_id'] ?? ''), $decoded)));
+			}
 		}
+		$batches = [];
+		if ($ids === null) {
+			// Tous les commercants, tranche de l'administrateur : une lecture.
+			$p = ReportBuilder::period($now, $admin['start'], $admin['end']);
+			$batches[$p['from'] . '-' . $p['to']] = ['period' => $p, 'merchants' => null];
+		} else {
+			foreach ($ids as $mid) {
+				$w = $this->settings->getReportMerchantWindow($uid, $mid);
+				$p = ReportBuilder::period($now, $w['start'], $w['end']);
+				$k = $p['from'] . '-' . $p['to'];
+				$batches[$k] ??= ['period' => $p, 'merchants' => []];
+				$batches[$k]['merchants'][] = $mid;
+			}
+		}
+		$data = ['rows' => [], 'totals' => []];
+		$windowOf = [];
+		foreach ($batches as $batch) {
+			$p = $batch['period'];
+			$query = http_build_query(['by' => 'merchant', 'split' => 'contract', 'from' => $p['from'], 'to' => $p['to']]);
+			$result = $this->backoffice->get('stats/breakdown', $query, $batch['merchants'], $uid);
+			$part = json_decode($result['body'], true);
+			if ($result['status'] !== 200 || !is_array($part)) {
+				$this->logger->warning('Rapport Nepting : backoffice en erreur',
+					['app' => 'nepting', 'uid' => $uid, 'status' => $result['status']]);
+				return 'echec : backoffice HTTP ' . $result['status'];
+			}
+			foreach ($part['rows'] ?? [] as $row) {
+				$data['rows'][] = $row;
+				$windowOf[(string)($row['key'] ?? '')] = $p;
+			}
+			foreach ($part['totals'] ?? [] as $f => $v) {
+				$data['totals'][$f] = ($data['totals'][$f] ?? 0) + (int)$v;
+			}
+		}
+		$period = ReportBuilder::envelope(array_column($batches, 'period'));
 		// Fusions du favori du destinataire, comme a son ecran (defaut si
 		// jamais reglees).
-		$report = ReportBuilder::build($data, WorkspaceController::storedFavoriteMerges($this->config, $user->getUID()));
+		$report = ReportBuilder::build($data, WorkspaceController::storedFavoriteMerges($this->config, $uid));
+		// Tranches differentes : chaque commercant porte la sienne.
+		if (count($batches) > 1) {
+			foreach ($report['groups'] as &$g) {
+				if (isset($windowOf[$g['key']])) {
+					$g['window'] = ReportBuilder::windowLabel($windowOf[$g['key']]);
+				}
+			}
+			unset($g);
+		}
 		$name = $user->getDisplayName();
 		$link = $this->url->linkToRouteAbsolute('nepting.page.index');
 		try {
