@@ -70,7 +70,7 @@ class AdminController extends Controller {
 	public function save(string $backofficeUrl = '', string $apiKey = '', array $rules = [],
 		bool $reportEnabled = false, array $reportRecipients = [], string $reportStart = ReportBuilder::DEFAULT_TIME,
 		string $reportEnd = ReportBuilder::DEFAULT_TIME, string $reportSend = ReportBuilder::DEFAULT_TIME,
-		array $reportEmails = []): JSONResponse {
+		array $reportEmails = [], array $reportAttachments = []): JSONResponse {
 		$url = rtrim(trim($backofficeUrl), '/');
 		if (!preg_match('~^https?://[^\s/?#]+(:\d+)?(/[^\s?#]*)?$~', $url)) {
 			return new JSONResponse(['error' => 'Adresse du backoffice invalide (http:// ou https://)'],
@@ -148,6 +148,15 @@ class AdminController extends Controller {
 			fn ($uid) => $this->userManager->userExists($uid)));
 		$this->settings->setReportRecipients($recipients);
 		$this->settings->setReportEmails($emails);
+		// Pieces jointes par destinataire (PDF, Excel) ; absent = les deux.
+		$attachments = [];
+		foreach ($reportAttachments as $uid => $a) {
+			$uid = trim((string)$uid);
+			if ($uid !== '' && is_array($a) && $this->userManager->userExists($uid)) {
+				$attachments[$uid] = ['pdf' => ($a['pdf'] ?? true) !== false, 'csv' => ($a['csv'] ?? true) !== false];
+			}
+		}
+		$this->settings->setReportAttachments($attachments);
 		$this->settings->setReportWindow(['start' => $reportStart, 'end' => $reportEnd, 'send' => $reportSend]);
 		$this->settings->setReportEnabled($reportEnabled);
 		$data = $check->getData();
@@ -188,7 +197,8 @@ class AdminController extends Controller {
 		}
 		// Adresse saisie pour l'administrateur dans le tableau, sinon profil.
 		$email = $this->settings->getReportEmails()[$user->getUID()] ?? null;
-		$result = $this->reports->sendTo($user, new \DateTimeImmutable('now'), $email);
+		$result = $this->reports->sendTo($user, new \DateTimeImmutable('now'), $email,
+			$this->settings->getReportAttachmentsFor($user->getUID()));
 		if ($result !== true) {
 			return new JSONResponse(['error' => 'Aperçu non envoyé : ' . $result], Http::STATUS_BAD_GATEWAY);
 		}
@@ -209,6 +219,7 @@ class AdminController extends Controller {
 	private function reportState(): array {
 		$recipients = $this->settings->getReportRecipients();
 		$emails = $this->settings->getReportEmails();
+		$attachments = $this->settings->getReportAttachments();
 		$out = [];
 		foreach ($this->reportCandidates($recipients) as $user) {
 			$uid = $user->getUID();
@@ -219,6 +230,8 @@ class AdminController extends Controller {
 				'profileEmail' => (string)($user->getEMailAddress() ?? ''),
 				'email' => $emails[$uid] ?? '',
 				'receives' => in_array($uid, $recipients, true),
+				'pdf' => $attachments[$uid]['pdf'] ?? true,
+				'csv' => $attachments[$uid]['csv'] ?? true,
 				'merchants' => $merchants === null ? null : count($merchants),
 			];
 		}

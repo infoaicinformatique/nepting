@@ -599,7 +599,9 @@ recoit tout) :
 - Reglages (app 1.4.22) : `report_enabled`, `report_window` (`start`, `end`,
   `send` en HH:MM, commune a tous les commercants, refusee si l'envoi tombe
   pendant la tranche, cote navigateur et serveur), `report_recipients`
-  (uid coches) et `report_emails` (uid -> adresse saisie, vide = profil).
+  (uid coches), `report_emails` (uid -> adresse saisie, vide = profil) et
+  `report_attachments` (uid -> `{pdf, csv}`, colonnes PDF / Excel du
+  tableau ; seuls les choix differents de "les deux" sont stockes).
   Le tableau liste les utilisateurs qui ont acces (membres des groupes des
   regles, utilisateurs des regles, groupe admin) plus les destinataires deja
   enregistres, 500 au plus ; avertissement a l'ecran pour un destinataire

@@ -42,7 +42,8 @@ class DailyReportService {
 		$emails = $this->settings->getReportEmails();
 		foreach ($this->settings->getReportRecipients() as $uid) {
 			$user = $this->userManager->get($uid);
-			$result = $user === null ? 'utilisateur introuvable' : $this->sendTo($user, $now, $emails[$uid] ?? null);
+			$result = $user === null ? 'utilisateur introuvable'
+				: $this->sendTo($user, $now, $emails[$uid] ?? null, $this->settings->getReportAttachmentsFor($uid));
 			if ($result === true) {
 				$stats['sent']++;
 			} elseif (str_starts_with($result, 'echec')) {
@@ -59,9 +60,12 @@ class DailyReportService {
 	/**
 	 * @param string|null $email adresse saisie par l'administrateur ; null ou
 	 *                           vide : celle du profil Nextcloud
+	 * @param array{pdf: bool, csv: bool} $attach pieces jointes choisies par
+	 *                                            l'administrateur pour lui
 	 * @return true|string true si envoye, sinon la raison (en francais).
 	 */
-	public function sendTo(IUser $user, \DateTimeImmutable $now, ?string $email = null): bool|string {
+	public function sendTo(IUser $user, \DateTimeImmutable $now, ?string $email = null,
+		array $attach = ['pdf' => true, 'csv' => true]): bool|string {
 		if (!$this->backoffice->isConfigured()) {
 			return 'backoffice non configure';
 		}
@@ -103,11 +107,16 @@ class DailyReportService {
 			$message->setPlainBody(ReportBuilder::text($report, $period, $name, $link));
 			// Le meme contenu en pieces jointes, aux formats des exports PDF
 			// et CSV de la Ventilation : a classer ou a retraiter sans
-			// recopier le courriel.
-			$message->attach($this->mailer->createAttachment(ReportBuilder::pdf($report, $period, $now),
-				ReportBuilder::fileName($period, 'pdf'), 'application/pdf'));
-			$message->attach($this->mailer->createAttachment(ReportBuilder::csv($report),
-				ReportBuilder::fileName($period, 'csv'), 'text/csv; charset=utf-8'));
+			// recopier le courriel. Chacune peut etre retiree par
+			// destinataire (reglages : colonnes PDF et Excel).
+			if ($attach['pdf'] ?? true) {
+				$message->attach($this->mailer->createAttachment(ReportBuilder::pdf($report, $period, $now),
+					ReportBuilder::fileName($period, 'pdf'), 'application/pdf'));
+			}
+			if ($attach['csv'] ?? true) {
+				$message->attach($this->mailer->createAttachment(ReportBuilder::csv($report),
+					ReportBuilder::fileName($period, 'csv'), 'text/csv; charset=utf-8'));
+			}
 			$failed = $this->mailer->send($message);
 			if ($failed) {
 				return 'echec : adresse refusee par le serveur de messagerie';

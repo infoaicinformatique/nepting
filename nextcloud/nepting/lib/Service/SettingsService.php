@@ -109,6 +109,36 @@ class SettingsService {
 	}
 
 	/**
+	 * Pieces jointes du rapport par utilisateur : PDF et Excel (CSV), toutes
+	 * deux par defaut. Seuls les choix differents du defaut sont stockes.
+	 *
+	 * @return array<string, array{pdf: bool, csv: bool}>
+	 */
+	public function getReportAttachments(): array {
+		$map = json_decode($this->config->getAppValue(Application::APP_ID, 'report_attachments', '{}'), true);
+		$out = [];
+		foreach (is_array($map) ? $map : [] as $uid => $a) {
+			if (is_array($a)) {
+				$out[(string)$uid] = ['pdf' => ($a['pdf'] ?? true) !== false, 'csv' => ($a['csv'] ?? true) !== false];
+			}
+		}
+		return $out;
+	}
+
+	/** @return array{pdf: bool, csv: bool} */
+	public function getReportAttachmentsFor(string $uid): array {
+		return $this->getReportAttachments()[$uid] ?? ['pdf' => true, 'csv' => true];
+	}
+
+	/**
+	 * @param array<string, array{pdf: bool, csv: bool}> $map
+	 */
+	public function setReportAttachments(array $map): void {
+		$keep = array_filter($map, fn ($a) => !$a['pdf'] || !$a['csv']);
+		$this->config->setAppValue(Application::APP_ID, 'report_attachments', json_encode((object)$keep));
+	}
+
+	/**
 	 * Tranche horaire du rapport (commune a tous les commercants) et heure
 	 * d'envoi, HH:MM heure de Paris. Par defaut 06:30 -> 06:30, envoi 06:30 :
 	 * le fonctionnement d'avant le reglage.

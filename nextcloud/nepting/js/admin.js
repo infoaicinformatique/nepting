@@ -199,7 +199,7 @@
 			reportBody.textContent = '';
 			const users = report.users || [];
 			if (!users.length) {
-				reportBody.appendChild(el('tr')).appendChild(el('td', { colspan: '4', class: 'nepting-empty' },
+				reportBody.appendChild(el('tr')).appendChild(el('td', { colspan: '6', class: 'nepting-empty' },
 					'Aucun utilisateur n\'a accès à l\'app (attribuez des groupes ci-dessus).'));
 			}
 			users.forEach(u => {
@@ -219,6 +219,13 @@
 					placeholder: u.profileEmail || 'Adresse à saisir', 'aria-label': 'Adresse de réception pour ' + (u.name || u.id) });
 				mail.value = u.email || '';
 				tr.appendChild(el('td')).appendChild(mail);
+				// Pieces jointes au choix, les deux par defaut.
+				[['pdf', 'PDF'], ['csv', 'Excel']].forEach(([k, label]) => {
+					const c = el('input', { type: 'checkbox', class: 'nepting-attach-' + k,
+						'aria-label': 'Pièce jointe ' + label + ' pour ' + (u.name || u.id) });
+					c.checked = u[k] !== false;
+					tr.appendChild(el('td', { class: 'nepting-center' })).appendChild(c);
+				});
 				// Saisir une adresse coche la case : c'est l'intention la plus probable.
 				mail.addEventListener('input', () => { if (mail.value.trim()) box.checked = true; updateWarn(); });
 				box.addEventListener('change', updateWarn);
@@ -254,7 +261,7 @@
 				body.appendChild(el('tr')).appendChild(el('td', { colspan: '4', class: 'nepting-empty' },
 					'Commerçants indisponibles : ' + e.message));
 				reportBody.textContent = '';
-				reportBody.appendChild(el('tr')).appendChild(el('td', { colspan: '4', class: 'nepting-empty' },
+				reportBody.appendChild(el('tr')).appendChild(el('td', { colspan: '6', class: 'nepting-empty' },
 					'Indisponible : ' + e.message));
 			}
 		}
@@ -283,6 +290,9 @@
 					reportEmails: Object.fromEntries(reportRows()
 						.map(tr => [tr.dataset.uid, tr.querySelector('.nepting-email').value.trim()])
 						.filter(([, v]) => v)),
+					reportAttachments: Object.fromEntries(reportRows().map(tr => [tr.dataset.uid, {
+						pdf: tr.querySelector('.nepting-attach-pdf').checked,
+						csv: tr.querySelector('.nepting-attach-csv').checked }])),
 					reportStart: tStart.value,
 					reportEnd: tEnd.value,
 					reportSend: tSend.value
