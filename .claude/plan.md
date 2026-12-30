@@ -604,7 +604,13 @@ recoit tout) :
   tableau ; seuls les choix differents de "les deux" sont stockes).
   Le tableau liste les utilisateurs qui ont acces (membres des groupes des
   regles, utilisateurs des regles, groupe admin) plus les destinataires deja
-  enregistres, 500 au plus ; avertissement a l'ecran pour un destinataire
+  enregistres, 500 au plus. Chaque utilisateur qui a acces regle aussi SA
+  ligne (abonnement, adresse, pieces jointes) dans Parametres personnels >
+  Nepting TPE (app 1.4.23 : `Settings/Personal` + `PersonalSection`,
+  `MyReportController` : GET/PUT `/my-report`, POST `/my-report/test`
+  limite a un apercu par minute via la preference `report_test_at`) ; la
+  tranche et l'interrupteur general restent a l'administrateur, dont
+  l'enregistrement reecrit tout le tableau (recharger avant). Avertissement a l'ecran pour un destinataire
   sans adresse ou sans commercant ; bouton
   "M'envoyer un apercu maintenant" (`admin#reportTest`) qui envoie le
   rapport de l'administrateur connecte.

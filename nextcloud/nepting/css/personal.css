@@ -1,0 +1,12 @@
+/* Parametres personnels : "Mon rapport quotidien" (memes reperes que admin.css). */
+#nepting-personal .nepting-field { display: flex; flex-direction: column; max-width: 480px; margin-bottom: 12px; }
+#nepting-personal .nepting-field input { width: 100%; }
+#nepting-personal .nepting-msg { margin-left: 12px; }
+#nepting-personal .nepting-msg--error { color: var(--color-error); }
+#nepting-personal .nepting-msg--ok { color: var(--color-success); }
+#nepting-personal .nepting-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; margin-right: 16px; }
+#nepting-personal .nepting-check input[type=checkbox] { width: 18px; height: 18px; min-height: 0; margin: 0; cursor: pointer; accent-color: var(--color-primary-element); }
+#nepting-personal .nepting-window { margin: 8px 0 12px; padding: 0; border: 0; }
+#nepting-personal .nepting-window legend { font-weight: bold; margin-bottom: 4px; }
+#nepting-personal .nepting-window-hint { color: var(--color-error-text, var(--color-error)); }
+#nepting-personal .nepting-my-scope { font-weight: bold; }

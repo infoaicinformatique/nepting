@@ -52,7 +52,10 @@
 		il a accès, avec ses propres fusions. La tranche est la même pour tous les commerçants ;
 		l'envoi a lieu après sa fin. L'envoi passe par la messagerie de Nextcloud (Paramètres de base,
 		serveur e-mail), à l'adresse saisie ou, si elle est vide, à celle du profil. Pièces jointes
-		au choix par personne : PDF et Excel (CSV), avec les mêmes fusions.
+		au choix par personne : PDF et Excel (CSV), avec les mêmes fusions. Chaque utilisateur peut
+		aussi régler lui-même sa ligne (abonnement, adresse, pièces jointes) dans ses Paramètres
+		personnels &gt; Nepting TPE : rechargez cette page avant d'enregistrer pour ne pas écraser
+		un changement récent.
 	</p>
 	<?php /* Case native, dans son libelle. Avant, la classe "checkbox" de
 	   Nextcloud cachait la vraie case a 10 000 px a gauche de l'ecran et

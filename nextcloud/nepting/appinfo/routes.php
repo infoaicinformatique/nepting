@@ -25,6 +25,10 @@ return [
 		// Filtre global et espace actif retrouves a la connexion (preferences).
 		['name' => 'workspace#preferences', 'url' => '/view-preferences', 'verb' => 'GET'],
 		['name' => 'workspace#savePreferences', 'url' => '/view-preferences', 'verb' => 'PUT'],
+		// Rapport quotidien regle par l'utilisateur (parametres personnels).
+		['name' => 'my_report#show', 'url' => '/my-report', 'verb' => 'GET'],
+		['name' => 'my_report#save', 'url' => '/my-report', 'verb' => 'PUT'],
+		['name' => 'my_report#test', 'url' => '/my-report/test', 'verb' => 'POST'],
 		['name' => 'admin#merchants', 'url' => '/admin/merchants', 'verb' => 'GET'],
 		['name' => 'admin#users', 'url' => '/admin/users', 'verb' => 'GET'],
 		['name' => 'admin#save', 'url' => '/admin/settings', 'verb' => 'POST'],
