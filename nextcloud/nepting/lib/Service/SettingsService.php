@@ -162,7 +162,85 @@ class SettingsService {
 			json_encode(['start' => $window['start'], 'end' => $window['end'], 'send' => $window['send']]));
 	}
 
-	/** Dernier jour d'envoi (AAAA-MM-JJ, heure de Paris). */
+	/**
+	 * Tranches propres a certains utilisateurs (parametres personnels),
+	 * uid -> {start, end, send}. Une tranche invalide (heure mal formee,
+	 * envoi pendant la tranche) est ignoree : la tranche par defaut
+	 * s'applique.
+	 *
+	 * @return array<string, array{start: string, end: string, send: string}>
+	 */
+	public function getReportUserWindows(): array {
+		$map = json_decode($this->config->getAppValue(Application::APP_ID, 'report_windows', '{}'), true);
+		$out = [];
+		foreach (is_array($map) ? $map : [] as $uid => $w) {
+			if (is_array($w) && ReportBuilder::isTime($w['start'] ?? null) && ReportBuilder::isTime($w['end'] ?? null)
+				&& ReportBuilder::isTime($w['send'] ?? null) && ReportBuilder::sendAllowed($w['start'], $w['end'], $w['send'])) {
+				$out[(string)$uid] = ['start' => $w['start'], 'end' => $w['end'], 'send' => $w['send']];
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * @param array{start: string, end: string, send: string}|null $window null : tranche par defaut
+	 */
+	public function setReportUserWindow(string $uid, ?array $window): void {
+		$map = $this->getReportUserWindows();
+		unset($map[$uid]);
+		if ($window !== null) {
+			$map[$uid] = ['start' => $window['start'], 'end' => $window['end'], 'send' => $window['send']];
+		}
+		$this->config->setAppValue(Application::APP_ID, 'report_windows', json_encode((object)$map));
+	}
+
+	/**
+	 * Tranche qui s'applique a l'utilisateur : la sienne, sinon celle de
+	 * l'administrateur.
+	 *
+	 * @return array{start: string, end: string, send: string}
+	 */
+	public function getReportWindowFor(string $uid): array {
+		return $this->getReportUserWindows()[$uid] ?? $this->getReportWindow();
+	}
+
+	/**
+	 * Dernier jour d'envoi par utilisateur (uid -> AAAA-MM-JJ). Avant, un
+	 * seul jour pour tous (report_last_date) ; desormais chacun a son heure.
+	 * null tant que la cle n'a jamais ete ecrite (app tout juste mise a
+	 * jour) : la tache reprend alors le jour commun, pour ne pas renvoyer
+	 * le rapport deja parti ce jour-la.
+	 *
+	 * @return array<string, string>|null
+	 */
+	public function getReportLastDates(): ?array {
+		$raw = $this->config->getAppValue(Application::APP_ID, 'report_last_dates', '');
+		if ($raw === '') {
+			return null;
+		}
+		$map = json_decode($raw, true);
+		$out = [];
+		foreach (is_array($map) ? $map : [] as $uid => $day) {
+			if (is_string($day)) {
+				$out[(string)$uid] = $day;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * @param list<string> $uids
+	 */
+	public function markReportSent(array $uids, string $day): void {
+		$map = $this->getReportLastDates() ?? [];
+		foreach ($uids as $uid) {
+			$map[$uid] = $day;
+		}
+		$this->config->setAppValue(Application::APP_ID, 'report_last_dates', json_encode((object)$map));
+		$this->setReportLastDate($day);
+	}
+
+	/** Dernier jour d'envoi, tous destinataires confondus (AAAA-MM-JJ, heure de Paris). */
 	public function getReportLastDate(): string {
 		return $this->config->getAppValue(Application::APP_ID, 'report_last_date', '');
 	}

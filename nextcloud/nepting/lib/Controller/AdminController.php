@@ -220,6 +220,7 @@ class AdminController extends Controller {
 		$recipients = $this->settings->getReportRecipients();
 		$emails = $this->settings->getReportEmails();
 		$attachments = $this->settings->getReportAttachments();
+		$windows = $this->settings->getReportUserWindows();
 		$out = [];
 		foreach ($this->reportCandidates($recipients) as $user) {
 			$uid = $user->getUID();
@@ -232,6 +233,7 @@ class AdminController extends Controller {
 				'receives' => in_array($uid, $recipients, true),
 				'pdf' => $attachments[$uid]['pdf'] ?? true,
 				'csv' => $attachments[$uid]['csv'] ?? true,
+				'window' => $windows[$uid] ?? null,
 				'merchants' => $merchants === null ? null : count($merchants),
 			];
 		}
