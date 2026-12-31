@@ -55,7 +55,8 @@ class MyReportController extends Controller {
 
 	#[NoAdminRequired]
 	public function save(bool $receives = false, string $email = '', bool $pdf = true, bool $csv = true,
-		bool $custom = false, string $send = '', array $windows = []): JSONResponse {
+		bool $custom = false, string $send = '', array $windows = [], string $content = 'all',
+		array $profiles = [], array $selected = [], bool $byProfile = false): JSONResponse {
 		$user = $this->allowedUser();
 		if ($user === null) {
 			return new JSONResponse(['error' => 'Accès refusé'], Http::STATUS_FORBIDDEN);
@@ -97,6 +98,20 @@ class MyReportController extends Controller {
 				}
 			}
 		}
+		// Contenu du rapport : tous les etablissements, ou une selection de
+		// profils (ses espaces de travail) et d'etablissements (enseignes).
+		// Seuls ses propres profils et etablissements sont retenus.
+		$choice = ['mode' => 'all', 'profiles' => [], 'merchants' => [], 'byProfile' => false];
+		if ($content === 'select') {
+			$ownProfiles = array_column(WorkspaceController::storedWorkspaces($this->config, $uid), 'id');
+			$ownMerchants = array_column($this->merchantList($user), 'id');
+			$pick = fn (array $v, array $own) => array_values(array_intersect($own, array_map('strval', array_filter($v, 'is_scalar'))));
+			$choice = ['mode' => 'select', 'profiles' => $pick($profiles, $ownProfiles),
+				'merchants' => $pick($selected, $ownMerchants), 'byProfile' => $byProfile];
+			if ($choice['profiles'] === [] && $choice['merchants'] === []) {
+				return new JSONResponse(['error' => 'Cochez au moins un profil ou un établissement'], Http::STATUS_BAD_REQUEST);
+			}
+		}
 		// Relecture juste avant l'ecriture : seule la ligne de l'utilisateur
 		// change, celles des autres restent telles qu'enregistrees.
 		$recipients = array_values(array_filter($this->settings->getReportRecipients(), fn ($u) => $u !== $uid));
@@ -114,6 +129,7 @@ class MyReportController extends Controller {
 		$attachments[$uid] = ['pdf' => $pdf, 'csv' => $csv];
 		$this->settings->setReportAttachments($attachments);
 		$this->settings->setReportUserPlan($uid, $plan);
+		$this->config->setUserValue($uid, Application::APP_ID, 'report_content', json_encode($choice, JSON_UNESCAPED_UNICODE));
 		return new JSONResponse($this->state($user));
 	}
 
@@ -160,6 +176,12 @@ class MyReportController extends Controller {
 			'pdf' => $attach['pdf'],
 			'csv' => $attach['csv'],
 			'merchants' => $merchants === null ? null : count($merchants),
+			// Contenu choisi et profils proposes (espaces de travail crees
+			// dans l'app, avec leur nombre d'etablissements et de TPE).
+			'content' => DailyReportService::content($this->config, $uid),
+			'profiles' => array_map(fn ($w) => ['id' => $w['id'], 'name' => $w['name'],
+				'merchants' => count($w['merchants']), 'terminals' => count($w['terminals'])],
+				WorkspaceController::storedWorkspaces($this->config, $uid)),
 		];
 	}
 

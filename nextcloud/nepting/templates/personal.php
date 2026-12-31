@@ -7,7 +7,7 @@
 	data-merges-url="<?php p($_['mergesUrl']); ?>">
 	<h2>Mon rapport quotidien Nepting</h2>
 	<p class="settings-hint">
-		Chaque jour, la ventilation des transactions des établissements auxquels vous avez accès,
+		Chaque jour, la ventilation des transactions des établissements auxquels vous avez accès (tous, ou les profils et enseignes choisis ci-dessous),
 		classée par établissement (un bloc par commerçant, sous-total, puis total), avec vos fusions
 		de contrats. Chaque établissement a sa tranche horaire ; le rapport part en un seul envoi,
 		après la fin de toutes. Par défaut, tranches et heure d'envoi sont celles de l'administrateur.
@@ -24,6 +24,35 @@
 		<label for="nepting-my-email">Adresse e-mail de réception</label>
 		<input id="nepting-my-email" type="email" class="nepting-email" autocomplete="email" maxlength="254">
 	</div>
+	<fieldset class="nepting-window">
+		<legend>Contenu du rapport</legend>
+		<p>
+			<label class="nepting-check"><input type="radio" name="nepting-my-content" id="nepting-my-content-all" value="all">
+				Tous mes établissements</label>
+			<label class="nepting-check"><input type="radio" name="nepting-my-content" id="nepting-my-content-select" value="select">
+				Seulement les profils et enseignes cochés</label>
+		</p>
+		<div id="nepting-my-select" class="nepting-my-select">
+			<p class="settings-hint">
+				Les profils sont les espaces de travail créés dans l'app (sélecteur de profil en haut de la page).
+				Un établissement présent dans plusieurs profils n'est compté qu'une fois dans le total.
+			</p>
+			<div class="nepting-my-columns">
+				<div>
+					<strong>Profils</strong>
+					<div id="nepting-my-profiles" class="nepting-my-list"></div>
+				</div>
+				<div>
+					<strong>Enseignes (établissements)</strong>
+					<div id="nepting-my-brands" class="nepting-my-list"></div>
+				</div>
+			</div>
+			<p>
+				<label class="nepting-check"><input type="checkbox" id="nepting-my-by-profile">
+					Présenter le rapport par profil (une section et un total par profil, puis le total général)</label>
+			</p>
+		</div>
+	</fieldset>
 	<fieldset class="nepting-window">
 		<legend>Tranches par établissement et envoi (heure de Paris)</legend>
 		<p>

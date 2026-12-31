@@ -624,6 +624,17 @@ recoit tout) :
   `report_last_dates` (uid -> jour), le jour commun `report_last_date`
   servant tant que cette cle n'existe pas. Plus d'interrupteur general
   (`report_enabled` n'est plus lu) : chacun gere son abonnement.
+  Contenu (app 1.4.26, preference `report_content` : {mode all|select,
+  profiles, merchants, byProfile}) : tous ses etablissements, ou une
+  selection de profils (espaces de travail, `WorkspaceController::
+  storedWorkspaces`) et d'enseignes (etablissements). La selection passe
+  par `?wsm=`/`?wst=` (union), par-dessus le perimetre ; byProfile ajoute
+  une lecture par profil -> `$report['sections']` (bandeau + total par
+  profil dans mail, PDF, texte ; colonne Profil en tete du CSV), le total
+  general restant celui de l'union. Profil vide ignore (sans filtre la
+  lecture rendrait tout) ; selection vide = pas d'envoi.
+  `AccessService::merchantsFor` rend des chaines (1.4.25 : `array_keys`
+  convertissait les identifiants numeriques en entiers).
   L'enregistrement de l'administrateur reecrit le tableau des abonnes
   (recharger avant) mais jamais les plans personnels. Avertissement a l'ecran pour un destinataire
   sans adresse ou sans commercant ; bouton

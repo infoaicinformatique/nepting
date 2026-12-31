@@ -162,5 +162,19 @@ check('alerte : objet', AB::subject($t1['fired'], []) === '[Nepting] Alerte : Cl
 check('alerte : echappement HTML', str_contains(AB::html([['key' => 'x', 'title' => '<b>', 'message' => '<i>']], [], ''), '&lt;b&gt;')
 	&& !str_contains(AB::html([['key' => 'x', 'title' => '<b>', 'message' => '<i>']], [], ''), '<i>'));
 
+// Sections par profil (contenu choisi par le destinataire) : bandeau et
+// total par profil, total general = celui de l'ensemble (sans double compte).
+$sec = $r;
+$sec['sections'] = [['name' => 'Plage <b>'] + RB::build($data), ['name' => 'Ville'] + RB::build(['rows' => [], 'totals' => []])];
+$sh = RB::html($sec, $p, 'Test', '');
+check('profils : sections dans le courriel', str_contains($sh, 'Profil : Plage &lt;b&gt;') && str_contains($sh, 'Total profil Plage')
+	&& str_contains($sh, 'Profil : Ville') && str_contains($sh, 'Total général'));
+$sc = RB::csv($sec);
+check('profils : colonne Profil dans le CSV', str_starts_with($sc, "\u{FEFF}Profil;Commerçant;") && str_contains($sc, 'Plage <b>;Total profil')
+	&& str_contains($sc, "Total général;;;;8;"), substr($sc, 0, 120));
+check('profils : PDF', str_starts_with(RB::pdf($sec, $p), '%PDF'));
+check('profils : texte', str_contains(RB::text($sec, $p, 'Test', ''), '=== Profil : Ville ==='));
+check('sans profil : CSV inchange', str_starts_with(RB::csv($r), "\u{FEFF}Commerçant;"));
+
 echo $fail === 0 ? "\nRAPPORT VALIDE\n" : "\n$fail ECHEC(S)\n";
 exit($fail === 0 ? 0 : 1);

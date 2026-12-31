@@ -244,6 +244,45 @@
 		// --- Etat et enregistrement ---
 
 		// Toujours textContent / value : rien n'est interprete comme HTML.
+		// Contenu : tous les etablissements ou une selection de profils
+		// (espaces de travail) et d'enseignes, eventuellement en sections.
+		function checkList(box, items, chosen, empty) {
+			box.textContent = '';
+			if (!items.length) {
+				box.appendChild(el('p', { class: 'nepting-my-note' }, empty));
+				return;
+			}
+			items.forEach(it => {
+				const label = el('label', { class: 'nepting-check' });
+				const c = el('input', { type: 'checkbox', value: it.id });
+				c.checked = chosen.includes(it.id);
+				label.appendChild(c);
+				label.appendChild(document.createTextNode(' ' + it.label));
+				if (it.note) label.appendChild(el('span', { class: 'nepting-my-note' }, ' ' + it.note));
+				box.appendChild(label);
+			});
+		}
+		const picked = box => Array.from(box.querySelectorAll('input:checked')).map(c => c.value);
+		function updateContent() {
+			const sel = $('nepting-my-content-select').checked;
+			$('nepting-my-select').hidden = !sel;
+		}
+		function renderContent(st) {
+			const raw = st.content && typeof st.content === 'object' ? st.content : {};
+			const c = { mode: raw.mode, byProfile: raw.byProfile,
+				profiles: Array.isArray(raw.profiles) ? raw.profiles : [], merchants: Array.isArray(raw.merchants) ? raw.merchants : [] };
+			$('nepting-my-content-' + (c.mode === 'select' ? 'select' : 'all')).checked = true;
+			const plural = (n, w) => n + ' ' + w + (n > 1 ? 's' : '');
+			checkList($('nepting-my-profiles'), (st.profiles || []).map(p => ({ id: p.id, label: p.name,
+				note: '(' + plural(p.merchants, 'établissement') + (p.terminals ? ', ' + p.terminals + ' TPE' : '') + ')' })),
+			c.profiles, 'Aucun profil : créez-en dans l\'app (sélecteur de profil).');
+			checkList($('nepting-my-brands'), (st.merchantWindows || []).map(m => ({ id: m.id, label: m.label })),
+				c.merchants, 'Aucun établissement.');
+			$('nepting-my-by-profile').checked = !!c.byProfile;
+			updateContent();
+		}
+		['nepting-my-content-all', 'nepting-my-content-select'].forEach(id => $(id).addEventListener('change', updateContent));
+
 		function show(st) {
 			profileEmail = st.profileEmail || '';
 			receives.checked = !!st.receives;
@@ -259,6 +298,7 @@
 			merchantWindows = st.merchantWindows || [];
 			custom.checked = !!st.custom;
 			renderMerchants(merchantWindows);
+			renderContent(st);
 			tSend.value = st.send || defaultWindow.send;
 			if (!allStart.value) { allStart.value = defaultWindow.start; allEnd.value = defaultWindow.end; }
 			updateWindows();
@@ -274,6 +314,13 @@
 			if (value && !email.checkValidity()) { say('Adresse e-mail invalide', 'error'); return; }
 			if (receives.checked && !value && !profileEmail) {
 				say('Saisissez une adresse : votre profil Nextcloud n\'en a pas', 'error');
+				return;
+			}
+			const select = $('nepting-my-content-select').checked;
+			const profiles = picked($('nepting-my-profiles'));
+			const selected = picked($('nepting-my-brands'));
+			if (select && !profiles.length && !selected.length) {
+				say('Cochez au moins un profil ou un établissement', 'error');
 				return;
 			}
 			const merges = collectMerges();
@@ -293,7 +340,9 @@
 				}
 				show(await call(root.dataset.stateUrl, { method: 'PUT', body: JSON.stringify({
 					receives: receives.checked, email: value, pdf: pdf.checked, csv: csv.checked,
-					custom: custom.checked, send: tSend.value, windows: custom.checked ? collectWindows() : {} }) }));
+					custom: custom.checked, send: tSend.value, windows: custom.checked ? collectWindows() : {},
+					content: select ? 'select' : 'all', profiles, selected,
+					byProfile: $('nepting-my-by-profile').checked }) }));
 				say(receives.checked ? 'Enregistré : vous recevrez le rapport.' : 'Enregistré : vous ne recevrez plus le rapport.', 'ok');
 			} catch (e) {
 				say(e.message, 'error');

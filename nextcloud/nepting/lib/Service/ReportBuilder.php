@@ -103,6 +103,22 @@ class ReportBuilder {
 		return $out;
 	}
 
+	/**
+	 * Parties du rapport a afficher : ses sections par profil s'il en a
+	 * (nom, commercants, total du profil), sinon un seul bloc sans nom.
+	 * Le total general reste $report['totals'] (un etablissement present
+	 * dans deux profils n'y compte qu'une fois).
+	 *
+	 * @return list<array{name: string|null, groups: list<array<string, mixed>>, totals: array<string, int>|null}>
+	 */
+	public static function parts(array $report): array {
+		if (!empty($report['sections'])) {
+			return array_map(fn ($s) => ['name' => (string)$s['name'], 'groups' => $s['groups'], 'totals' => $s['totals']],
+				$report['sections']);
+		}
+		return [['name' => null, 'groups' => $report['groups'], 'totals' => null]];
+	}
+
 	/** Tranche d'un commercant, en clair : "29/12 10:00 – 29/12 23:00" (tiret present en WinAnsi, pour le PDF). */
 	public static function windowLabel(array $period): string {
 		return $period['start']->format('d/m H:i') . ' – ' . $period['end']->format('d/m H:i');
@@ -271,7 +287,17 @@ class ReportBuilder {
 				. '<th style="' . $th . '">Refusées</th><th style="' . $th . '">Débits</th><th style="' . $th . '">Rembours.</th>'
 				. '<th style="' . $th . '">Net</th><th style="' . $th . '">Pourboires</th></tr>';
 			$first = true;
-			foreach ($report['groups'] as $g) {
+			foreach (self::parts($report) as $part) {
+			// Section par profil : bandeau au nom du profil, total du profil.
+			if ($part['name'] !== null) {
+				$h .= '<tr><td colspan="7" style="padding:18px 8px 8px;font-weight:700;font-size:16px;color:#fff;background:#0082c9">Profil : '
+					. $e($part['name']) . '</td></tr>';
+				$first = true;
+				if (!$part['groups']) {
+					$h .= '<tr><td colspan="7" style="' . $tdl . ';color:#555">Aucune transaction sur la période.</td></tr>';
+				}
+			}
+			foreach ($part['groups'] as $g) {
 				// Ligne vide puis trait epais entre deux commercants (lisible
 				// aussi imprime).
 				if (!$first) {
@@ -296,7 +322,14 @@ class ReportBuilder {
 				$h .= '<tr><td style="' . $tdl . ';font-weight:600;background:#f6f6f6">Sous-total</td>' . $fig($g['sub'], ';background:#f6f6f6') . '</tr>';
 				$first = false;
 			}
-			$h .= '<tr><td style="' . $tdl . ';font-weight:700;border-top:3px solid #444">Total</td>'
+			if ($part['name'] !== null) {
+				$h .= '<tr><td style="' . $tdl . ';font-weight:700;background:#e3f1fa;border-top:2px solid #0082c9">Total profil '
+					. $e($part['name']) . '</td>' . $fig($part['totals'], ';font-weight:700;background:#e3f1fa;border-top:2px solid #0082c9') . '</tr>'
+					. '<tr><td colspan="7" style="height:18px;padding:0;border:0;line-height:18px">&nbsp;</td></tr>';
+			}
+			}
+			$h .= '<tr><td style="' . $tdl . ';font-weight:700;border-top:3px solid #444">'
+				. (!empty($report['sections']) ? 'Total général' : 'Total') . '</td>'
 				. $fig($t, ';font-weight:700;border-top:3px solid #444') . '</tr></table>';
 		}
 		if ($link !== '') {
@@ -319,7 +352,11 @@ class ReportBuilder {
 		if (!$report['groups']) {
 			$out .= "\nAucune transaction sur la période.\n";
 		}
-		foreach ($report['groups'] as $g) {
+		foreach (self::parts($report) as $part) {
+		if ($part['name'] !== null) {
+			$out .= "\n=== Profil : " . $part['name'] . " ===\n";
+		}
+		foreach ($part['groups'] as $g) {
 			$out .= "\n" . $g['label'] . ($g['detail'] !== '' && $g['detail'] !== $g['label'] ? ' (' . $g['detail'] . ')' : '')
 				. (isset($g['window']) ? ' - ' . $g['window'] : '') . "\n";
 			foreach ($g['lines'] as $l) {
@@ -327,6 +364,11 @@ class ReportBuilder {
 					. ($l['tips'] ? ', pourboires ' . self::euros($l['tips']) : '') . "\n";
 			}
 			$out .= '  Sous-total : ' . $g['sub']['count'] . ' trans., net ' . self::euros($g['sub']['net']) . "\n";
+		}
+		if ($part['name'] !== null) {
+			$out .= 'Total profil ' . $part['name'] . ' : ' . $part['totals']['count'] . ' trans., net '
+				. self::euros($part['totals']['net']) . "\n";
+		}
 		}
 		return $out . ($link !== '' ? "\nTableau de bord : " . $link . "\n" : '');
 	}
@@ -354,18 +396,28 @@ class ReportBuilder {
 		$eu = fn (int $c): string => str_replace('.', ',', number_format($c / 100, 2, '.', ''));
 		$nums = fn (array $r): array => [$r['count'], $r['accepted'], $r['refused'], $eu($r['debit']),
 			$eu($r['refund']), $eu($r['net']), $eu($r['tips'])];
-		$lines = [['Commerçant', 'Identifiant', 'Contrat', 'Transactions', 'Acceptees', 'Refusees',
-			'Encaissements', 'Remboursements', 'Net', 'Pourboires']];
-		foreach ($report['groups'] as $g) {
-			foreach ($g['lines'] as $l) {
-				$lines[] = array_merge([$g['label'], $g['key'], self::partsLabel($l)], $nums($l));
+		// Sections par profil : colonne Profil en tete, comme l'export de la
+		// Ventilation par profil > commercant.
+		$byProfile = !empty($report['sections']);
+		$pre = fn (?string $p): array => $byProfile ? [(string)$p] : [];
+		$lines = [array_merge($pre('Profil'), ['Commerçant', 'Identifiant', 'Contrat', 'Transactions', 'Acceptees', 'Refusees',
+			'Encaissements', 'Remboursements', 'Net', 'Pourboires'])];
+		foreach (self::parts($report) as $part) {
+			foreach ($part['groups'] as $g) {
+				foreach ($g['lines'] as $l) {
+					$lines[] = array_merge($pre($part['name']), [$g['label'], $g['key'], self::partsLabel($l)], $nums($l));
+				}
+				// Tranche propre au commercant : rappelee sur son sous-total, les
+				// colonnes restent celles de l'export de la Ventilation.
+				$lines[] = array_merge($pre($part['name']), [$g['label'], $g['key'],
+					'Sous-total' . (isset($g['window']) ? ' (' . $g['window'] . ')' : '')], $nums($g['sub']));
 			}
-			// Tranche propre au commercant : rappelee sur son sous-total, les
-			// colonnes restent celles de l'export de la Ventilation.
-			$lines[] = array_merge([$g['label'], $g['key'], 'Sous-total' . (isset($g['window']) ? ' (' . $g['window'] . ')' : '')],
-				$nums($g['sub']));
+			if ($part['name'] !== null) {
+				$lines[] = array_merge([$part['name'], 'Total profil', '', ''], $nums($part['totals']));
+			}
 		}
-		$lines[] = array_merge(['Total', '', ''], $nums($report['totals']));
+		$lines[] = array_merge($pre($byProfile ? 'Total général' : null), $byProfile ? ['', '', ''] : ['Total', '', ''],
+			$nums($report['totals']));
 		return "\u{FEFF}" . implode("\r\n", array_map(fn ($l) => implode(';', array_map($cell, $l)), $lines)) . "\r\n";
 	}
 
@@ -438,8 +490,15 @@ class ReportBuilder {
 		// Lignes, comme exportBreakdownPdf() pour un seul niveau (commercant).
 		$rows = [];
 		$anyMerged = false;
-		foreach ($report['groups'] as $i => $g) {
-			if ($i) {
+		foreach (self::parts($report) as $part) {
+		if ($part['name'] !== null) {
+			if ($rows) {
+				$rows[] = ['spacer' => true];
+			}
+			$rows[] = ['span' => 'Profil : ' . $part['name'], 'bold' => true, 'rule' => count($rows) > 0, 'fill' => true, 'keep' => 3];
+		}
+		foreach ($part['groups'] as $i => $g) {
+			if ($i || ($part['name'] === null && $rows)) {
 				$rows[] = ['spacer' => true];
 			}
 			$ident = $g['key'] === '' || $g['key'] === $g['label'] ? '' : '  ·  ' . $g['key'];
@@ -454,11 +513,15 @@ class ReportBuilder {
 			}
 			$rows[] = ['cells' => array_merge(['Sous-total'], $nums($g['sub'])), 'bold' => true, 'fill' => true];
 		}
+		if ($part['name'] !== null) {
+			$rows[] = ['cells' => array_merge(['Total profil ' . $part['name']], $nums($part['totals'])), 'bold' => true, 'fill' => true, 'rule' => true];
+		}
+		}
 		if ($rows) {
-			$rows[] = ['cells' => array_merge(['Total'], $nums($report['totals'])), 'bold' => true, 'fill' => true, 'rule' => true];
+			$rows[] = ['cells' => array_merge([!empty($report['sections']) ? 'Total général' : 'Total'], $nums($report['totals'])), 'bold' => true, 'fill' => true, 'rule' => true];
 		}
 		$t = $report['totals'];
-		$lines = ['Ventilation par contrat, par ID commerçant (favori)' . ($anyMerged ? ' · fusions appliquées' : ''),
+		$lines = ['Ventilation par contrat, ' . (!empty($report['sections']) ? 'par profil, ' : '') . 'par ID commerçant (favori)' . ($anyMerged ? ' · fusions appliquées' : ''),
 			'Période : ' . $period['start']->format('d/m/Y H:i') . ' – ' . $period['end']->format('d/m/Y H:i')
 				. (!empty($period['mixed']) ? ' (une tranche par établissement)' : ''),
 			$t['count'] . ' transaction' . ($t['count'] !== 1 ? 's' : '') . ' · net ' . $amount($t['net'])];

@@ -29,3 +29,9 @@
 #nepting-personal .nepting-my-period { color: var(--color-text-maxcontrast); }
 #nepting-personal .nepting-my-period.nepting-msg--error { color: var(--color-error-text, var(--color-error)); }
 #nepting-personal .nepting-empty { color: var(--color-text-maxcontrast); }
+
+/* Contenu du rapport : profils et enseignes cote a cote. */
+#nepting-personal .nepting-my-columns { display: flex; flex-wrap: wrap; gap: 24px; }
+#nepting-personal .nepting-my-columns > div { flex: 1 1 260px; min-width: 0; }
+#nepting-personal .nepting-my-list { max-height: 260px; overflow-y: auto; padding: 4px 0; }
+#nepting-personal .nepting-my-list .nepting-check { display: block; margin: 2px 0; }
