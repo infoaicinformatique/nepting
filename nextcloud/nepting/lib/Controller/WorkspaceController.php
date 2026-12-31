@@ -396,7 +396,18 @@ class WorkspaceController extends Controller {
 	 * @return array<int, array{id: string, name: string, merchants: string[], terminals: string[]}>
 	 */
 	private function load(IUser $user): array {
-		$raw = $this->config->getUserValue($user->getUID(), Application::APP_ID, self::KEY, '[]');
+		return self::storedWorkspaces($this->config, $user->getUID());
+	}
+
+	/**
+	 * Profils (espaces de travail) de l'utilisateur, tries par nom. Partage
+	 * avec le rapport quotidien, qui peut se limiter a certains profils et
+	 * les presenter en sections.
+	 *
+	 * @return array<int, array{id: string, name: string, merchants: string[], terminals: string[]}>
+	 */
+	public static function storedWorkspaces(IConfig $config, string $uid): array {
+		$raw = $config->getUserValue($uid, Application::APP_ID, self::KEY, '[]');
 		$list = json_decode($raw, true);
 		if (!is_array($list)) {
 			return [];
